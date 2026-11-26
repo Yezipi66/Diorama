@@ -50,6 +50,13 @@ dio_core = { path = "../../crates/dio_core" }
 dio_lorebook = { path = "../../crates/dio_lorebook" }
 dio_bg_queue = { path = "../../crates/dio_bg_queue" }
 dio_retrieval = { path = "../../crates/dio_retrieval" }
+# 语义召回模型下载：复用工作区既有的 reqwest 0.12（rustls，无系统 TLS 依赖），
+# blocking 与 dio_app/src/portrait.rs 的用法一致。
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+# 官方运行时包：Linux 是 .tgz（flate2 解 gzip 后按 ustar 头取动态库），
+# Windows 是 .zip（deflate）。两者都已在锁文件里，离线可用。
+flate2 = "1"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
 # 窗口记住上次的大小/位置/是否最大化（#57）。官方插件，不自造。
 tauri-plugin-window-state = "2"

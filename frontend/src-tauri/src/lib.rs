@@ -4,7 +4,7 @@ use dio_app::chat_session::{
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
@@ -8054,8 +8054,776 @@ fn get_card_proposal_raw(cards_dir: String, proposal_id: String) -> Result<Strin
     Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
 }
 
+// ---------------------------------------------------------------------------
+// 语义召回模型（实验性功能）
+//
+// 契约见 docs/design/SEMANTIC_RECALL_MODEL_CONTRACT.md。三样派生物全部落在
+// cache 根；后端两个入口都从环境变量取路径，所以下载完成后必须接线，否则
+// 界面显示已安装而实际仍走词法召回。
+// ---------------------------------------------------------------------------
+
+use dio_retrieval::embedding::real::backend::{BGE_SMALL_ZH_MODEL_ENV, ONNXRUNTIME_DYLIB_ENV};
+
+const SEMANTIC_MODEL_DIR_NAME: &str = "bge-small-zh-v1.5";
+const SEMANTIC_RUNTIME_DIR_NAME: &str = "onnxruntime";
+const REQUIRED_MODEL_FILES: [&str; 3] = ["model.onnx", "tokenizer.json", "config.json"];
+const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-zh-v1.5/resolve/main";
+const ORT_RELEASE_BASE: &str =
+    "https://github.com/microsoft/onnxruntime/releases/download/v1.21.0";
+const SEMANTIC_PROGRESS_EVENT: &str = "semantic-model-progress";
+
+const ERR_CACHE: &str = "缓存目录暂不可用，操作未开始。";
+const ERR_VARIANT: &str = "运行时版本参数无效，下载未开始。";
+const ERR_ANDROID: &str = "安卓端暂不支持语义召回模型下载，当前仅有桌面版方案。";
+const ERR_PLATFORM: &str = "当前系统架构的运行时版本暂未支持，桌面 x86_64 可用。";
+const ERR_WIN_GPU: &str = "Windows 图形加速版运行时没有可直接下载的官方压缩包，CPU 版可用。";
+const ERR_NETWORK: &str = "下载失败：网络连接中断，重新下载可恢复。";
+const ERR_RESPONSE: &str = "下载失败：远端未返回可下载的内容，稍后可再试。";
+const ERR_EXTRACT: &str = "运行时文件解压失败，下载未生效。";
+const ERR_VERIFY: &str = "下载文件校验失败，下载未生效。";
+const ERR_INSTALL: &str = "安装失败：本地文件更新未完成，下载未生效。";
+const ERR_DELETE: &str = "删除失败：本地文件未被清除，稍后可再试。";
+
+/// 契约里的 `SemanticModelStatus`。字段本身就是 snake_case 与 camelCase
+/// 相同的单单词，仍显式标注 camelCase，供前端直接按该约定接。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticModelStatus {
+    pub platform: String,
+    pub supported: bool,
+    pub model: SemanticModelFilesStatus,
+    pub runtime: SemanticRuntimeStatus,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticModelFilesStatus {
+    pub installed: bool,
+    pub path: Option<String>,
+    /// 缺失的必要文件名；全部齐备时为空。
+    pub files: Vec<String>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticRuntimeStatus {
+    pub installed: bool,
+    pub variant: Option<String>,
+    pub path: Option<String>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SemanticProgress {
+    downloaded: u64,
+    total: u64,
+}
+
+fn semantic_platform() -> &'static str {
+    if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "desktop"
+    }
+}
+
+fn semantic_model_paths() -> Result<(PathBuf, PathBuf), String> {
+    let cache = dio_core::paths::cache_dir().map_err(|_| ERR_CACHE.to_string())?;
+    let models = cache.join("models");
+    Ok((
+        models.join(SEMANTIC_MODEL_DIR_NAME),
+        models.join(SEMANTIC_RUNTIME_DIR_NAME),
+    ))
+}
+
+fn missing_model_files(dir: &Path) -> Vec<String> {
+    REQUIRED_MODEL_FILES
+        .iter()
+        .filter(|name| !dir.join(name).is_file())
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
+fn model_installed(dir: &Path) -> bool {
+    REQUIRED_MODEL_FILES.iter().all(|name| dir.join(name).is_file())
+}
+
+fn model_bytes(dir: &Path) -> u64 {
+    REQUIRED_MODEL_FILES
+        .iter()
+        .filter_map(|name| fs::metadata(dir.join(name)).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// 找到运行时动态库。版本化文件名优先，避免把符号链接当实体文件安装。
+fn runtime_dylib(runtime_dir: &Path) -> Option<PathBuf> {
+    let expected = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else {
+        "libonnxruntime.so.1.21.0"
+    };
+    let exact = runtime_dir.join(expected);
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let prefix = if cfg!(windows) {
+        "onnxruntime"
+    } else {
+        "libonnxruntime.so"
+    };
+    fs::read_dir(runtime_dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix))
+        })
+        .max_by_key(|path| path.file_name().map(|name| name.len()).unwrap_or(0))
+}
+
+fn runtime_variant(runtime_dir: &Path, installed: bool) -> Option<String> {
+    if !installed {
+        return None;
+    }
+    match fs::read_to_string(runtime_dir.join("variant.txt")) {
+        Ok(text) if text.trim() == "gpu" => Some("gpu".to_string()),
+        _ => Some("cpu".to_string()),
+    }
+}
+
+/// `active` 的唯一判据：两个环境变量都非空、指向真实存在的路径，且模型目录
+/// 的必要文件齐备。文件装了但变量没接线的场景必须返回 false。
+fn active_from_env(model_env: Option<&str>, runtime_env: Option<&str>) -> bool {
+    let (Some(model), Some(runtime)) = (model_env, runtime_env) else {
+        return false;
+    };
+    if model.is_empty() || runtime.is_empty() {
+        return false;
+    }
+    model_installed(Path::new(model)) && Path::new(runtime).is_file()
+}
+
+/// 纯计算：平台、目录与环境变量都由调用方给，便于在无进程环境副作用下测试。
+fn semantic_status_from(
+    platform: &str,
+    model_dir: &Path,
+    runtime_dir: &Path,
+    model_env: Option<&str>,
+    runtime_env: Option<&str>,
+) -> SemanticModelStatus {
+    let supported = platform != "android";
+    let missing = missing_model_files(model_dir);
+    let installed = missing.is_empty();
+    let dylib = runtime_dylib(runtime_dir);
+    let runtime_installed = dylib.is_some();
+    let runtime_bytes = dylib
+        .as_deref()
+        .and_then(|path| fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    SemanticModelStatus {
+        platform: platform.to_string(),
+        supported,
+        // 安卓端即使本机碰巧有文件，也不会真正启用语义召回。
+        active: supported && active_from_env(model_env, runtime_env),
+        model: SemanticModelFilesStatus {
+            installed,
+            path: installed.then(|| model_dir.to_string_lossy().into_owned()),
+            files: missing,
+            bytes: model_bytes(model_dir),
+        },
+        runtime: SemanticRuntimeStatus {
+            installed: runtime_installed,
+            variant: runtime_variant(runtime_dir, runtime_installed),
+            path: runtime_installed.then(|| runtime_dir.to_string_lossy().into_owned()),
+            bytes: runtime_bytes,
+        },
+    }
+}
+
+/// 把下载好的路径告诉 `dio_retrieval`。只在本程序确实装齐文件时设置，
+/// 不覆盖用户在环境变量里手工指向的其它安装。
+fn wire_env_from_paths(model_dir: &Path, runtime_dir: &Path) -> bool {
+    if model_installed(model_dir) {
+        std::env::set_var(BGE_SMALL_ZH_MODEL_ENV, model_dir);
+    }
+    if let Some(dylib) = runtime_dylib(runtime_dir) {
+        std::env::set_var(ONNXRUNTIME_DYLIB_ENV, &dylib);
+    }
+    active_from_env(
+        std::env::var(BGE_SMALL_ZH_MODEL_ENV).ok().as_deref(),
+        std::env::var(ONNXRUNTIME_DYLIB_ENV).ok().as_deref(),
+    )
+}
+
+/// 启动时接线。位置在 `run()` 的第一段、建立 `AppState` 之前：此时还没有
+/// 任何会话，`shared_bge_from_env()` 的进程级单例不会先被初始化成失败态。
+fn wire_semantic_env_at_startup() {
+    if let Ok((model_dir, runtime_dir)) = semantic_model_paths() {
+        let _ = wire_env_from_paths(&model_dir, &runtime_dir);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveKind {
+    Tgz,
+    Zip,
+}
+
+struct RuntimeAsset {
+    asset_name: &'static str,
+    kind: ArchiveKind,
+    dylib_name: &'static str,
+}
+
+impl RuntimeAsset {
+    fn url(&self) -> String {
+        format!("{ORT_RELEASE_BASE}/{}", self.asset_name)
+    }
+}
+
+/// 版本锁 1.21.x：本地验证过 `libonnxruntime.so.1.21.0` 满足 ort 的 API 17。
+/// 拿不准的官方资产不猜 URL，返回可直接展示的中文说明。
+fn runtime_asset(variant: &str) -> Result<RuntimeAsset, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => {
+            let asset_name = if variant == "gpu" {
+                "onnxruntime-linux-x64-gpu-1.21.0.tgz"
+            } else {
+                "onnxruntime-linux-x64-1.21.0.tgz"
+            };
+            Ok(RuntimeAsset {
+                asset_name,
+                kind: ArchiveKind::Tgz,
+                dylib_name: "libonnxruntime.so.1.21.0",
+            })
+        }
+        ("windows", "x86_64") => {
+            if variant == "gpu" {
+                return Err(ERR_WIN_GPU.to_string());
+            }
+            Ok(RuntimeAsset {
+                asset_name: "onnxruntime-win-x64-1.21.0.zip",
+                kind: ArchiveKind::Zip,
+                dylib_name: "onnxruntime.dll",
+            })
+        }
+        _ => Err(ERR_PLATFORM.to_string()),
+    }
+}
+
+struct WorkDirGuard(PathBuf);
+
+impl Drop for WorkDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 目录级原子落盘：先把旧安装挪到备份，再放入新目录；任一步失败都回滚。
+struct DirSwap {
+    final_dir: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+impl DirSwap {
+    fn install(new_dir: &Path, final_dir: &Path) -> Result<Self, String> {
+        if !final_dir.exists() {
+            fs::rename(new_dir, final_dir).map_err(|_| ERR_INSTALL.to_string())?;
+            return Ok(Self {
+                final_dir: final_dir.to_path_buf(),
+                backup: None,
+            });
+        }
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let backup = final_dir.with_file_name(format!(
+            "{}.bak-{}-{}",
+            final_dir.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id(),
+            stamp
+        ));
+        fs::rename(final_dir, &backup).map_err(|_| ERR_INSTALL.to_string())?;
+        if fs::rename(new_dir, final_dir).is_err() {
+            let _ = fs::rename(&backup, final_dir);
+            return Err(ERR_INSTALL.to_string());
+        }
+        Ok(Self {
+            final_dir: final_dir.to_path_buf(),
+            backup: Some(backup),
+        })
+    }
+
+    fn commit(mut self) {
+        if let Some(backup) = self.backup.take() {
+            let _ = fs::remove_dir_all(backup);
+        }
+    }
+}
+
+impl Drop for DirSwap {
+    fn drop(&mut self) {
+        if let Some(backup) = self.backup.take() {
+            let _ = fs::remove_dir_all(&self.final_dir);
+            let _ = fs::rename(backup, &self.final_dir);
+        }
+    }
+}
+
+fn emit_progress(app: &tauri::AppHandle, downloaded: u64, total: u64) {
+    let _ = app.emit(
+        SEMANTIC_PROGRESS_EVENT,
+        SemanticProgress { downloaded, total },
+    );
+}
+
+fn head_len(client: &reqwest::blocking::Client, url: &str) -> u64 {
+    client
+        .head(url)
+        .send()
+        .ok()
+        .and_then(|response| response.content_length())
+        .unwrap_or(0)
+}
+
+/// 写临时文件并把字节数通过事件报出去。每 1 MiB 一次事件，避免小块刷屏。
+struct ProgressWriter<'a> {
+    app: &'a tauri::AppHandle,
+    file: fs::File,
+    total: u64,
+    downloaded: u64,
+    last_emitted: u64,
+}
+
+impl ProgressWriter<'_> {
+    fn finish(&self) {
+        emit_progress(self.app, self.downloaded, self.total);
+    }
+}
+
+impl std::io::Write for ProgressWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.downloaded += written as u64;
+        if self.downloaded.saturating_sub(self.last_emitted) >= 1024 * 1024 {
+            self.last_emitted = self.downloaded;
+            emit_progress(self.app, self.downloaded, self.total);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn download_file(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    tmp_path: &Path,
+    app: &tauri::AppHandle,
+    base: u64,
+    total: &mut u64,
+) -> Result<u64, String> {
+    let mut response = client
+        .get(url)
+        .send()
+        .map_err(|_| ERR_NETWORK.to_string())?
+        .error_for_status()
+        .map_err(|_| ERR_RESPONSE.to_string())?;
+    if let Some(len) = response.content_length() {
+        if *total < base.saturating_add(len) {
+            *total = base + len;
+            emit_progress(app, base, *total);
+        }
+    }
+    let file = fs::File::create(tmp_path).map_err(|_| ERR_INSTALL.to_string())?;
+    let mut writer = ProgressWriter {
+        app,
+        file,
+        total: *total,
+        downloaded: base,
+        last_emitted: base,
+    };
+    response
+        .copy_to(&mut writer)
+        .map_err(|_| ERR_NETWORK.to_string())?;
+    writer.file.sync_all().map_err(|_| ERR_INSTALL.to_string())?;
+    let written = writer.downloaded - base;
+    writer.finish();
+    Ok(written)
+}
+
+fn tar_field(field: &[u8]) -> String {
+    let end = field.iter().position(|byte| *byte == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+fn tar_size(header: &[u8; 512]) -> Result<u64, String> {
+    let text = tar_field(&header[124..136]);
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(text, 8).map_err(|_| ERR_EXTRACT.to_string())
+}
+
+/// 从 .tgz 里只取动态库。ustar 头足够覆盖官方 release 的包内路径；
+/// 其它成员按长度跳过，不把整包展开到用户目录。
+fn extract_dylib_from_tgz(archive: &Path, target: &Path, wanted: &str) -> Result<(), String> {
+    use std::io::Read as _;
+    let file = fs::File::open(archive).map_err(|_| ERR_EXTRACT.to_string())?;
+    let mut reader = flate2::read::GzDecoder::new(file);
+    let mut header = [0u8; 512];
+    loop {
+        match reader.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(_) => return Err(ERR_EXTRACT.to_string()),
+        }
+        if header.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let size = tar_size(&header)?;
+        let prefix = tar_field(&header[345..500]);
+        let name = tar_field(&header[..100]);
+        let full_name = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let is_file = matches!(header[156], 0 | b'0' | b'7');
+        let base_name = full_name.rsplit('/').next().unwrap_or("");
+        if is_file && base_name == wanted {
+            let mut out = fs::File::create(target).map_err(|_| ERR_EXTRACT.to_string())?;
+            std::io::copy(&mut reader.by_ref().take(size), &mut out)
+                .map_err(|_| ERR_EXTRACT.to_string())?;
+            out.sync_all().map_err(|_| ERR_EXTRACT.to_string())?;
+            return Ok(());
+        }
+        std::io::copy(&mut reader.by_ref().take(size), &mut std::io::sink())
+            .map_err(|_| ERR_EXTRACT.to_string())?;
+        let padding = (512 - size % 512) % 512;
+        std::io::copy(&mut reader.by_ref().take(padding), &mut std::io::sink())
+            .map_err(|_| ERR_EXTRACT.to_string())?;
+    }
+    Err(ERR_EXTRACT.to_string())
+}
+
+fn extract_dylib_from_zip(archive: &Path, target: &Path, wanted: &str) -> Result<(), String> {
+    let file = fs::File::open(archive).map_err(|_| ERR_EXTRACT.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| ERR_EXTRACT.to_string())?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|_| ERR_EXTRACT.to_string())?;
+        if entry.is_file() && entry.name().rsplit('/').next() == Some(wanted) {
+            let mut out = fs::File::create(target).map_err(|_| ERR_EXTRACT.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|_| ERR_EXTRACT.to_string())?;
+            out.sync_all().map_err(|_| ERR_EXTRACT.to_string())?;
+            return Ok(());
+        }
+    }
+    Err(ERR_EXTRACT.to_string())
+}
+
+fn download_semantic_model_blocking(app: &tauri::AppHandle, variant: &str) -> Result<(), String> {
+    let variant = variant.trim().to_ascii_lowercase();
+    if variant != "cpu" && variant != "gpu" {
+        return Err(ERR_VARIANT.to_string());
+    }
+    if semantic_platform() == "android" {
+        return Err(ERR_ANDROID.to_string());
+    }
+    let asset = runtime_asset(&variant)?;
+    let (model_dir, runtime_dir) = semantic_model_paths()?;
+    let models_root = model_dir
+        .parent()
+        .ok_or_else(|| ERR_CACHE.to_string())?
+        .to_path_buf();
+    fs::create_dir_all(&models_root).map_err(|_| ERR_CACHE.to_string())?;
+
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let work = models_root.join(format!(
+        ".semantic-download-{}-{}",
+        std::process::id(),
+        stamp
+    ));
+    let _cleanup = WorkDirGuard(work.clone());
+    let staged_model = work.join("model");
+    let staged_runtime = work.join("runtime");
+    fs::create_dir_all(&staged_model).map_err(|_| ERR_INSTALL.to_string())?;
+    fs::create_dir_all(&staged_runtime).map_err(|_| ERR_INSTALL.to_string())?;
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|_| ERR_NETWORK.to_string())?;
+
+    let model_urls: Vec<String> = REQUIRED_MODEL_FILES
+        .iter()
+        .map(|name| format!("{HF_BGE_BASE}/{name}"))
+        .collect();
+    let runtime_url = asset.url();
+    let mut total = head_len(&client, &runtime_url)
+        + model_urls
+            .iter()
+            .map(|url| head_len(&client, url))
+            .sum::<u64>();
+    emit_progress(app, 0, total);
+
+    let archive_tmp = work.join(format!("{}.tmp", asset.asset_name));
+    let mut downloaded =
+        download_file(&client, &runtime_url, &archive_tmp, app, 0, &mut total)?;
+    let staged_dylib = staged_runtime.join(asset.dylib_name);
+    match asset.kind {
+        ArchiveKind::Tgz => {
+            extract_dylib_from_tgz(&archive_tmp, &staged_dylib, asset.dylib_name)?
+        }
+        ArchiveKind::Zip => {
+            extract_dylib_from_zip(&archive_tmp, &staged_dylib, asset.dylib_name)?
+        }
+    }
+    fs::write(staged_runtime.join("variant.txt"), variant.as_bytes())
+        .map_err(|_| ERR_INSTALL.to_string())?;
+
+    for (name, url) in REQUIRED_MODEL_FILES.iter().zip(model_urls.iter()) {
+        let tmp = staged_model.join(format!("{name}.tmp"));
+        downloaded += download_file(&client, url, &tmp, app, downloaded, &mut total)?;
+        fs::rename(&tmp, staged_model.join(name)).map_err(|_| ERR_INSTALL.to_string())?;
+    }
+
+    if downloaded == 0 || !model_installed(&staged_model) || !staged_dylib.is_file() {
+        return Err(ERR_VERIFY.to_string());
+    }
+
+    // 先把旧安装挪开再放新的；第二个 swap 失败时第一个会自动回滚。
+    let runtime_swap = DirSwap::install(&staged_runtime, &runtime_dir)?;
+    let model_swap = DirSwap::install(&staged_model, &model_dir)?;
+    runtime_swap.commit();
+    model_swap.commit();
+
+    let _ = wire_env_from_paths(&model_dir, &runtime_dir);
+    emit_progress(app, downloaded, total.max(downloaded));
+    Ok(())
+}
+
+/// 只读查询状态，绝不下载。
+#[tauri::command]
+fn get_semantic_model_status() -> Result<SemanticModelStatus, String> {
+    let (model_dir, runtime_dir) = semantic_model_paths()?;
+    Ok(semantic_status_from(
+        semantic_platform(),
+        &model_dir,
+        &runtime_dir,
+        std::env::var(BGE_SMALL_ZH_MODEL_ENV).ok().as_deref(),
+        std::env::var(ONNXRUNTIME_DYLIB_ENV).ok().as_deref(),
+    ))
+}
+
+/// 下载并原子安装；放在 blocking 线程池里，HTTP 等待不占界面线程。
+#[tauri::command]
+async fn download_semantic_model(
+    app: tauri::AppHandle,
+    variant: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        download_semantic_model_blocking(&app, &variant)
+    })
+    .await
+    .map_err(|_| ERR_NETWORK.to_string())?
+}
+
+/// 删除两个目录。不存在视为成功；只清除仍指向这两个目录的环境变量。
+#[tauri::command]
+fn delete_semantic_model() -> Result<(), String> {
+    let (model_dir, runtime_dir) = semantic_model_paths()?;
+    for (key, dir) in [
+        (BGE_SMALL_ZH_MODEL_ENV, &model_dir),
+        (ONNXRUNTIME_DYLIB_ENV, &runtime_dir),
+    ] {
+        if let Some(value) = std::env::var(key).ok() {
+            if Path::new(&value).starts_with(dir) {
+                std::env::remove_var(key);
+            }
+        }
+    }
+    let mut failed = false;
+    for dir in [&model_dir, &runtime_dir] {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => failed = true,
+        }
+    }
+    if failed {
+        Err(ERR_DELETE.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod semantic_model_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "dio-semantic-model-{}-{unique}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("scratch directory");
+            Scratch(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 这些测试改进程环境变量；串行化并在结束时恢复原值。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvRestore {
+        model: Option<OsString>,
+        runtime: Option<OsString>,
+    }
+
+    impl EnvRestore {
+        fn capture() -> Self {
+            Self {
+                model: std::env::var_os(BGE_SMALL_ZH_MODEL_ENV),
+                runtime: std::env::var_os(ONNXRUNTIME_DYLIB_ENV),
+            }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in [
+                (BGE_SMALL_ZH_MODEL_ENV, self.model.take()),
+                (ONNXRUNTIME_DYLIB_ENV, self.runtime.take()),
+            ] {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    fn complete_install(scratch: &Scratch) -> (PathBuf, PathBuf, PathBuf) {
+        let model = scratch.0.join("model");
+        let runtime = scratch.0.join("runtime");
+        fs::create_dir_all(&model).expect("model directory");
+        fs::create_dir_all(&runtime).expect("runtime directory");
+        for name in REQUIRED_MODEL_FILES {
+            fs::write(model.join(name), b"{}").expect("model file");
+        }
+        let dylib = runtime.join("libonnxruntime.so.1.21.0");
+        fs::write(&dylib, b"stub").expect("dylib");
+        (model, runtime, dylib)
+    }
+
+    #[test]
+    fn android_status_is_unsupported_and_inactive() {
+        let scratch = Scratch::new();
+        let (model, runtime, dylib) = complete_install(&scratch);
+        let status = semantic_status_from(
+            "android",
+            &model,
+            &runtime,
+            Some(model.to_str().unwrap()),
+            Some(dylib.to_str().unwrap()),
+        );
+        assert_eq!(status.platform, "android");
+        assert!(!status.supported);
+        assert!(!status.active, "安卓端不启用语义召回");
+        assert!(status.model.installed);
+        assert!(status.runtime.installed);
+
+        let desktop = semantic_status_from(
+            "desktop",
+            &model,
+            &runtime,
+            Some(model.to_str().unwrap()),
+            Some(dylib.to_str().unwrap()),
+        );
+        assert!(desktop.supported);
+        assert!(desktop.active);
+    }
+
+    #[test]
+    fn active_requires_both_env_paths_and_complete_model_files() {
+        let scratch = Scratch::new();
+        let (model, runtime, dylib) = complete_install(&scratch);
+        let model_env = model.to_str().unwrap();
+        let runtime_env = dylib.to_str().unwrap();
+        assert!(active_from_env(Some(model_env), Some(runtime_env)));
+        assert!(!active_from_env(None, Some(runtime_env)));
+        assert!(!active_from_env(Some(model_env), None));
+        assert!(!active_from_env(Some(""), Some(runtime_env)));
+        assert!(!active_from_env(
+            Some(model_env),
+            Some(runtime.join("missing.so").to_str().unwrap())
+        ));
+
+        fs::remove_file(model.join("config.json")).expect("remove config");
+        assert!(!active_from_env(Some(model_env), Some(runtime_env)));
+        let status = semantic_status_from(
+            "desktop",
+            &model,
+            &runtime,
+            Some(model_env),
+            Some(runtime_env),
+        );
+        assert!(!status.active);
+        assert!(!status.model.installed);
+        assert_eq!(status.model.files, vec!["config.json".to_string()]);
+    }
+
+    #[test]
+    fn wiring_sets_both_env_variables_from_a_complete_install() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _restore = EnvRestore::capture();
+        std::env::remove_var(BGE_SMALL_ZH_MODEL_ENV);
+        std::env::remove_var(ONNXRUNTIME_DYLIB_ENV);
+
+        let scratch = Scratch::new();
+        let (model, runtime, dylib) = complete_install(&scratch);
+        assert!(wire_env_from_paths(&model, &runtime));
+        assert_eq!(
+            std::env::var(BGE_SMALL_ZH_MODEL_ENV).unwrap(),
+            model.to_str().unwrap()
+        );
+        assert_eq!(
+            std::env::var(ONNXRUNTIME_DYLIB_ENV).unwrap(),
+            dylib.to_str().unwrap()
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 接线必须在任何会话之前：shared_bge_from_env() 是进程级单例，
+    // 第一次对话之后才设环境变量，单例已经记住失败态。
+    wire_semantic_env_at_startup();
     // Initial LLM statuses: 3 real LLMs (Chat always, Director/State conditional)
     let initial_statuses = vec![
         LLMStatus {
@@ -8266,6 +9034,9 @@ pub fn run() {
             reject_card_proposal,
             approve_and_join,
             get_card_proposal_raw,
+            get_semantic_model_status,
+            download_semantic_model,
+            delete_semantic_model,
         ])
         // 关应用前给还在跑的那场对话一个把这一轮说完的机会（见
         // [`close_chat_for_exit`]）。
