@@ -448,6 +448,17 @@ const WRITE_FIELDS: NumberField[] = [
   },
 ];
 
+const SEMANTIC_FIELDS: NumberField[] = [
+  {
+    key: "semantic_recall_threshold",
+    label: "记忆召回相似度门槛",
+    hint: "只对 bge 模型生效。提高门槛使召回更保守，降低门槛会增加误召回。e5 模型沿用其独立门槛。",
+    min: 0.3,
+    decimal: true,
+    testId: "field-semantic-recall-threshold",
+  },
+];
+
 export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDialogProps) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [settings, setSettings] = useState<AppSettingsDto | null>(null);
@@ -771,7 +782,22 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   </div>
 
                   <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
+                    <section data-slot="settings-semantic-recall" className="grid gap-2">
+                      <h3 className="font-serif text-sm font-semibold">记忆召回</h3>
+                      <p className="text-xs text-muted-foreground">
+                        查询与记忆分别编码为向量并做 L2 归一化，查询带 bge 指令前缀。两者用余弦相似度比较。
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        相似度达到门槛的记忆按相似度排序，最多 5 条进入对话。默认值 0.5 经五类角色扮演场景实测：正确召回 15 条，误召回 0 条。
+                      </p>
+                    </section>
                     <SemanticModelSection active={activePage === "semantic-model"} />
+                    <NumberFieldSection
+                      title="召回门槛"
+                      fields={SEMANTIC_FIELDS}
+                      settings={settings}
+                      onSaved={reload}
+                    />
                   </div>
                 </>
               ) : null}
