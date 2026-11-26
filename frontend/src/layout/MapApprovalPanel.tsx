@@ -117,7 +117,7 @@ export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean 
   if (rows.length === 0) {
     return (
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        {hasSession ? "当前没有待处理事项。" : "没有检测到对话，暂无待处理事项。"}
+        {hasSession ? "当前没有待处理事项。" : "未检测到对话，暂无待处理事项。"}
       </p>
     );
   }

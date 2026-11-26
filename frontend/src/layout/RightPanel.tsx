@@ -78,7 +78,7 @@ export function RightPanel({
             </p>
           ) : (
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              没有检测到对话，暂无待处理的事。
+              未检测到对话，暂无待处理的事。
             </p>
           )
         ) : (
