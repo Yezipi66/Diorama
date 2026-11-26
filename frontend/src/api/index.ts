@@ -1021,6 +1021,59 @@ export async function clearApiKey(role: ApiKeyRole): Promise<void> {
   await invoke<void>("clear_api_key", { role });
 }
 
+// ─── 实验性功能：语义召回模型 ───
+
+/**
+ * 后端 `SemanticModelFilesStatus`（src-tauri/src/lib.rs）的真实形状。
+ *
+ * `files` 是**缺失的必要文件名**，不是已安装清单；全部齐备时为空数组。
+ * `bytes` 是已落盘字节数，未安装时为 0。
+ */
+export interface SemanticModelFilesStatus {
+  installed: boolean;
+  path: string | null;
+  files: string[];
+  bytes: number;
+}
+
+/** 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值。 */
+export interface SemanticRuntimeStatus {
+  installed: boolean;
+  variant: "cpu" | "gpu" | null;
+  path: string | null;
+  bytes: number;
+}
+
+/**
+ * 后端 `SemanticModelStatus` 的真实形状。
+ *
+ * `active` 回答的是「运行时是否真的启用了语义召回」，不是文件是否齐备：
+ * 文件下载完但环境变量没接线时为 false。界面必须照这个值显示，不能拿
+ * `model.installed && runtime.installed` 顶替。
+ */
+export interface SemanticModelStatus {
+  platform: "desktop" | "android";
+  supported: boolean;
+  active: boolean;
+  model: SemanticModelFilesStatus;
+  runtime: SemanticRuntimeStatus;
+}
+
+/** 只读查询，绝不下载。 */
+export async function getSemanticModelStatus(): Promise<SemanticModelStatus> {
+  return invoke<SemanticModelStatus>("get_semantic_model_status", {});
+}
+
+/** 下载模型与运行时；进度走 `semantic-model-progress` 事件，不在返回值里。 */
+export async function downloadSemanticModel(variant: "cpu" | "gpu"): Promise<void> {
+  await invoke<void>("download_semantic_model", { variant });
+}
+
+/** 删除模型与运行时目录；删完后续查询的 `active` 自然变 false。 */
+export async function deleteSemanticModel(): Promise<void> {
+  await invoke<void>("delete_semantic_model", {});
+}
+
 export interface PromptIssue {
   /** `high`：提示词会静默地不再做它的事；`medium`：值得看，但不会静默出错。 */
   severity: "high" | "medium";
