@@ -163,6 +163,7 @@ const DEFAULTS: Record<string, () => unknown> = {
   get_startup_info: () => ({
     cards_dir: "/home/surfacepro7/.local/share/diorama/cards",
     store: "/home/surfacepro7/.local/share/diorama/memory.db",
+    config_dir: "/home/surfacepro7/.config/diorama",
     user_cards: FIXTURE.roster
       .filter((r) => r.character_id.startsWith("user_"))
       .map((r) => ({ character_id: r.character_id, name: r.name, species: "", active: true })),

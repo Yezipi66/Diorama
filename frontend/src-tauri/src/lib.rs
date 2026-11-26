@@ -5183,6 +5183,13 @@ fn default_cards_dir_str() -> Result<String, String> {
 pub struct StartupInfo {
     pub cards_dir: String,
     pub store: String,
+    /// 配置根（`env.conf` 与 `keys.toml` 的父目录）。
+    ///
+    /// 不能在前端写死 `~/.config/diorama`：真实值由 `dio_core::paths` 的四级
+    /// 规则决定 —— 便携包（exe 同级有 `.portable` 或 `data/`）落在 `<exe>/data`，
+    /// Windows 落在 `%LOCALAPPDATA%\diorama`，只有「Linux 且非便携」才是
+    /// `~/.config/diorama`。写死哪一个都会在别的场景说错地方。
+    pub config_dir: String,
     /// 可选的玩家角色卡（`user_` 前缀）。开局要选一个。
     pub user_cards: Vec<CharacterCardSummary>,
     /// 可选的角色卡（非 `user_` 前缀）。
@@ -5202,6 +5209,9 @@ fn get_startup_info() -> Result<StartupInfo, String> {
     std::fs::create_dir_all(&cards_dir)
         .map_err(|e| format!("Failed to create {}: {}", cards_dir.display(), e))?;
     let store = dio_app::store::resolve(None).map_err(|e| e.to_string())?;
+    //  设置页要显示「配置存在哪」：取值与真正写 `env.conf` 的那一处同源
+    //  （`EnvConf::path` 也走 `paths::config_dir`），不另算一份。
+    let config_dir = dio_core::paths::config_dir().map_err(|e| e.to_string())?;
 
     let library = CardLibrary::load_dir(&cards_dir)
         .map_err(|e| format!("Failed to load cards from {}: {}", cards_dir.display(), e))?;
@@ -5226,6 +5236,7 @@ fn get_startup_info() -> Result<StartupInfo, String> {
     Ok(StartupInfo {
         cards_dir: cards_dir.to_string_lossy().to_string(),
         store: store.to_string_lossy().to_string(),
+        config_dir: config_dir.to_string_lossy().to_string(),
         user_cards,
         characters,
     })

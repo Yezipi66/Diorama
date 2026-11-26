@@ -35,6 +35,7 @@ const SESSION: SessionSummaryDto = {
 const INFO: StartupInfoDto = {
   cards_dir: "/tmp/cards",
   store: "/tmp/memory.db",
+  config_dir: "/tmp/config",
   user_cards: [
     { character_id: "user_00000002", name: "旅人", species: "人类", active: true },
   ],

@@ -22,6 +22,15 @@ vi.mock("../api", () => ({
   listPromptTemplates: () => listPromptTemplates(),
   saveSettings: (value: unknown) => saveSettings(value),
   clearApiKey: () => Promise.resolve(),
+  // 设置页用它的 config_dir 显示「设置保存在哪」。
+  getStartupInfo: () =>
+    Promise.resolve({
+      cards_dir: "/home/surfacepro7/.local/share/diorama/cards",
+      store: "/home/surfacepro7/.local/share/diorama/memory.db",
+      config_dir: "/home/surfacepro7/.config/diorama",
+      user_cards: [],
+      characters: [],
+    }),
 }));
 
 const BASE = {
@@ -76,7 +85,10 @@ describe("系统页数值控件接线", () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     await screen.findByRole("button", { name: "连接与模型" });
     expect(screen.getByText("各节分别保存。")).toBeTruthy();
-    const description = screen.getByText(/设置保存在本机配置目录/).textContent ?? "";
+    // 路径来自后端 config_dir，不是写死的 ~/.config/diorama：
+    // 便携包在 <exe>/data，Windows 在 %LOCALAPPDATA%，写死哪一个都会说错。
+    const description = screen.getByText(/设置保存在/).textContent ?? "";
+    expect(description).toContain("/home/surfacepro7/.config/diorama");
     expect(description).toContain("从下一次新建世界或切换世界起生效");
   });
 

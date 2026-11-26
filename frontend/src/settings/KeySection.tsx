@@ -87,6 +87,8 @@ export const KEY_ROLES: readonly {
 ];
 
 export interface KeySectionProps {
+  /** 配置根的真实路径；null = 还没取到，此时不显示具体路径。 */
+  configDir?: string | null;
   /** `get_settings` 的结果；null = 还没读到（表单先空着，不清空任何东西）。 */
   settings: AppSettingsDto | null;
   /** 每路输入框里正在显示的值（读到设置时初始化成掩码或空串）。 */
@@ -102,6 +104,7 @@ export interface KeySectionProps {
 }
 
 export function KeySection({
+  configDir,
   settings,
   drafts,
   onDraft,
@@ -121,7 +124,7 @@ export function KeySection({
         框里的圆点只是遮挡显示，不是真实密钥。要删除密钥，用右侧的「清除」；确认后即删除，之后需要重新填写。
       </p>
       <p className="text-[11px] text-muted-foreground">
-        密钥保存在本机配置目录（默认 <code>~/.config/diorama/keys.toml</code>），仅当前用户可读。
+        密钥保存在{configDir ? <code>{configDir}/keys.toml</code> : "本机配置目录"}，仅当前用户可读。
       </p>
       <p className="text-xs text-foreground">
         保存或清除的结果{APPLIES_NEXT_HINT}，当前对话不受影响。
