@@ -385,6 +385,14 @@ export async function getChatStatus(): Promise<ChatStatusDto> {
 export interface StartupInfoDto {
   cards_dir: string;
   store: string;
+  /**
+   * 配置根（`env.conf` / `keys.toml` 的父目录）。
+   *
+   * 由后端按 `paths` 的四级规则算出：便携包在 `<exe>/data`，Windows 在
+   * `%LOCALAPPDATA%\diorama`，Linux 非便携才是 `~/.config/diorama`。
+   * 界面上不要在文案里写死其中任何一个。
+   */
+  config_dir: string;
   /** 可选的玩家角色（`user_` 前缀）。 */
   user_cards: CharacterSummaryDto[];
   /** 可选的角色。 */
