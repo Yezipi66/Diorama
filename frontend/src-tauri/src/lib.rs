@@ -17,7 +17,7 @@ mod snap_layout;
 /// 前端把它当**状态**而不是错误（`useNarrativeStream` / `MapApprovalPanel`
 /// 各自拿它比对，决定是否静默）。因此它是**接口的一部分**：改这句话要同步
 /// 改前端那两处比对；`frontend/src/api/index.ts` 里有同名常量。
-const NO_ACTIVE_SESSION: &str = "未检测到对话";
+const NO_ACTIVE_SESSION: &str = "未进入世界";
 
 // --- Types ---
 

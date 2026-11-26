@@ -145,7 +145,7 @@ export function TitleBar({
               className="h-6 gap-1 px-1.5 font-serif text-xs font-normal"
               aria-label="切换世界"
             >
-              <span className="max-w-[16rem] truncate">{worldName ?? "未检测到对话"}</span>
+              <span className="max-w-[16rem] truncate">{worldName ?? "未进入世界"}</span>
               <ChevronDown className="size-3 opacity-60" />
             </Button>
           </PopoverTrigger>
@@ -155,7 +155,7 @@ export function TitleBar({
         </Popover>
       ) : (
         <span className="font-serif text-xs text-muted-foreground">
-          {worldName ?? "未检测到对话"}
+          {worldName ?? "未进入世界"}
         </span>
       )}
 
