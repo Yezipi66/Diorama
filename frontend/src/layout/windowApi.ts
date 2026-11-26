@@ -67,6 +67,15 @@ export function isWindowsPlatform(): boolean {
 }
 
 /**
+ * 是不是安卓。设置页用它决定「实验性功能」那几项要不要**生成**——
+ * 不支持的平台不渲染节点，而不是渲染一个点了没反应的入口。
+ * 与 `isWindowsPlatform` 同法：读 userAgent，不引 `@tauri-apps/plugin-os`。
+ */
+export function isAndroidPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+}
+
+/**
  * 打开 Win11 贴靠布局（后端模拟 Win+Z，见 `src-tauri/src/snap_layout.rs`）。
  *
  * 无边框窗口里最大化按钮是网页画的，系统认不出来，悬停时不会自己弹。

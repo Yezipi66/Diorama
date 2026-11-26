@@ -6,13 +6,19 @@ import { SettingsDialog } from "./SettingsDialog";
 
 type ProgressHandler = (event: { payload: { downloaded: number; total: number } }) => void;
 
-const { getSemanticModelStatus, downloadSemanticModel, deleteSemanticModel, progressHandlers } =
+const { getSemanticModelStatus, downloadSemanticModel, deleteSemanticModel, progressHandlers, isAndroid } =
   vi.hoisted(() => ({
     getSemanticModelStatus: vi.fn(),
     downloadSemanticModel: vi.fn(),
     deleteSemanticModel: vi.fn(),
     progressHandlers: [] as ProgressHandler[],
+    isAndroid: { value: false },
   }));
+
+// 设置页按平台能力决定是否**生成**实验性功能节点；这里让测试能控制平台。
+vi.mock("../layout/windowApi", () => ({
+  isAndroidPlatform: () => isAndroid.value,
+}));
 
 // SettingsDialog 整页渲染还要这几路；缺一路它会在读取设置时抛错，新页根本出不来。
 vi.mock("../api", () => ({
@@ -72,6 +78,7 @@ const INSTALLED = makeStatus({
 });
 
 beforeEach(() => {
+  isAndroid.value = false;
   getSemanticModelStatus.mockReset();
   downloadSemanticModel.mockReset();
   deleteSemanticModel.mockReset();
@@ -159,5 +166,29 @@ describe("语义召回模型区块", () => {
     const page = screen.getByTestId("settings-page-semantic-model");
     expect(page.hasAttribute("hidden")).toBe(false);
     expect(await within(page).findByTestId("semantic-model-section")).toBeTruthy();
+  });
+});
+
+describe("实验性功能导航按平台生成", () => {
+  it("桌面端生成「实验性功能」与「语义召回模型」两项", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    expect(await screen.findByRole("button", { name: "实验性功能" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "语义召回模型" })).toBeTruthy();
+    expect(screen.getByTestId("settings-page-semantic-model")).toBeTruthy();
+  });
+
+  it("安卓端不生成那两项，其余设置页照常可用", async () => {
+    isAndroid.value = true;
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+
+    // 不生成节点，不是渲染一个点了没反应的入口。
+    expect(screen.queryByRole("button", { name: "实验性功能" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "语义召回模型" })).toBeNull();
+    expect(screen.queryByTestId("settings-page-semantic-model")).toBeNull();
+
+    // 安卓端仍然能配 LLM 接口与各系统页。
+    expect(await screen.findByRole("button", { name: "连接与模型" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "世界与数据" })).toBeTruthy();
+    expect(screen.getByTestId("settings-page-overview")).toBeTruthy();
   });
 });
