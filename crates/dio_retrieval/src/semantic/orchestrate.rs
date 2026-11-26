@@ -28,6 +28,40 @@ use crate::orchestrate::render_identity;
 
 use crate::attribution::{LexicalScoreEvidence, RetrievalAttribution};
 use crate::embedding::EmbeddingAdapter;
+
+/// Retrieval policy for turning a raw cosine into a comparison score.
+///
+/// This is a *policy*, not part of the embedding contract: it does not change
+/// any vector, so it must never be folded into `EmbeddingConfigDescriptorV1`
+/// (doing so would invalidate every already-cached vector). It follows the
+/// model because the two shipped models have very different score spreads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScorePolicy {
+    pub square: bool,
+    pub threshold: f32,
+}
+
+impl ScorePolicy {
+    pub fn score(self, raw_cosine: f32) -> f32 {
+        if self.square { raw_cosine * raw_cosine } else { raw_cosine }
+    }
+
+    pub fn admits(self, raw_cosine: f32) -> bool {
+        self.score(raw_cosine) >= self.threshold
+    }
+}
+
+/// e5 compresses cosine into [0.80, 0.95]; squaring spreads to [0.64, 0.90].
+pub const E5_SCORE_POLICY: ScorePolicy = ScorePolicy { square: true, threshold: 0.75 };
+/// bge separates cleanly on raw cosine (measured 0.26–0.79); squaring would
+/// crush correct matches below any sensible threshold.
+pub const BGE_SCORE_POLICY: ScorePolicy = ScorePolicy { square: false, threshold: 0.5 };
+
+/// Pick the score policy from the adapter's model identity. Unknown models get
+/// the historical e5 policy rather than silently changing behaviour.
+pub fn score_policy_for(model_id: &str) -> ScorePolicy {
+    if model_id == "BAAI/bge-small-zh-v1.5" { BGE_SCORE_POLICY } else { E5_SCORE_POLICY }
+}
 use crate::error::B6cError;
 use crate::lexical;
 use crate::query::RetrievalQuery;
@@ -251,12 +285,22 @@ where
     }
 
     // Semantic ranked universe (authorized, semantic order).
-    // Apply squared similarity + threshold + top-k to filter noise.
-    // E5-small cosine scores are compressed in [0.80, 0.95] — squaring spreads
-    // them to [0.64, 0.90], making thresholding meaningful. Top-k caps the
-    // number of injected memories per turn.
-    const SEMANTIC_THRESHOLD: f32 = 0.75; // squared cosine threshold
+    //
+    // The score transform belongs to the retrieval policy, not to the embedding
+    // contract — it does not change any vector and must NOT be folded into
+    // `EmbeddingConfigDescriptorV1` (that would invalidate every cached vector).
+    // It follows the model:
+    //
+    // - e5-small compresses cosine into [0.80, 0.95]; squaring spreads it to
+    //   [0.64, 0.90], which is why the historical 0.75 threshold was chosen.
+    // - bge-small-zh already separates cleanly (measured: 0.26–0.79, with
+    //   relevant matches around 0.66–0.79 and irrelevant ones near 0.26).
+    //   Squaring would crush those into [0.07, 0.62] and 0.75 would drop every
+    //   match — a silent retrieval failure. BGE uses raw cosine with a threshold
+    //   fitted to that distribution.
     const SEMANTIC_TOP_K: usize = 5;
+
+    let policy = score_policy_for(adapter.metadata().model_id.as_str());
 
     let mut semantic_ranked_universe = Vec::new();
     let mut semantic_entries: Vec<SemanticEntry> = Vec::new();
@@ -265,7 +309,7 @@ where
         .filter(|h| gate.is_authorized(&h.memory))
     {
         let raw_sim = h.similarity.value();
-        let squared_sim = raw_sim * raw_sim;
+        let scored_sim = policy.score(raw_sim);
 
         // Apply recency penalty based on cooldown windows.
         // Cooldown window (1-5 turns): exclude entirely to force diversity.
@@ -281,12 +325,12 @@ where
             .iter()
             .any(|id| id == h.memory.as_str())
         {
-            squared_sim * 0.9 // Apply penalty multiplier
+            scored_sim * 0.9 // Apply penalty multiplier
         } else {
-            squared_sim
+            scored_sim
         };
 
-        if final_sim < SEMANTIC_THRESHOLD {
+        if final_sim < policy.threshold {
             continue;
         }
         let head = &gate.authorized[&h.memory];
@@ -351,4 +395,51 @@ where
         authority_omissions: gate.omissions,
         diagnostics,
     })
+}
+
+#[cfg(test)]
+mod score_policy_tests {
+    use super::*;
+
+    #[test]
+    fn bge_policy_admits_measured_correct_matches() {
+        // Scores measured against the real bge-small-zh model (see
+        // tests/bge_latency_probe.rs). Under the historical e5 policy these
+        // were ALL rejected after squaring — a silent retrieval failure.
+        let correct = [0.7853f32, 0.6586, 0.6836];
+        for s in correct {
+            assert!(
+                BGE_SCORE_POLICY.admits(s),
+                "bge correct match {s} must be admitted"
+            );
+            assert!(
+                !E5_SCORE_POLICY.admits(s),
+                "the old e5 policy must still reject {s} (proves the policies differ)"
+            );
+        }
+    }
+
+    #[test]
+    fn bge_policy_rejects_unrelated_match() {
+        // Measured 0.2621 for a query with no matching document.
+        assert!(!BGE_SCORE_POLICY.admits(0.2621));
+    }
+
+    #[test]
+    fn e5_policy_unchanged_on_its_measured_scores() {
+        let survives = [0.9307f32, 0.9033, 0.8998];
+        for s in survives {
+            assert!(E5_SCORE_POLICY.admits(s), "e5 score {s} must still survive");
+        }
+        assert_eq!(E5_SCORE_POLICY, ScorePolicy { square: true, threshold: 0.75 });
+        assert_eq!(BGE_SCORE_POLICY, ScorePolicy { square: false, threshold: 0.5 });
+    }
+
+    #[test]
+    fn policy_follows_model_identity() {
+        assert_eq!(score_policy_for("BAAI/bge-small-zh-v1.5"), BGE_SCORE_POLICY);
+        // Unknown and the historical e5 model both keep the old behaviour.
+        assert_eq!(score_policy_for("intfloat/multilingual-e5-small"), E5_SCORE_POLICY);
+        assert_eq!(score_policy_for("some-future-model"), E5_SCORE_POLICY);
+    }
 }
