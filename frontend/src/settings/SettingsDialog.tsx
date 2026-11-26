@@ -598,7 +598,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
           ref={contentRef}
-          className="flex h-[min(860px,90vh)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:w-[min(1180px,94vw)]"
+          className="flex h-[min(860px,90vh)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:w-[min(1180px,94vw)] sm:max-w-none"
         >
           <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
             <DialogTitle>设置</DialogTitle>

@@ -253,6 +253,7 @@ describe("NO_ACTIVE_SESSION 的前后端一致性", () => {
     const fs = require("node:fs") as typeof import("node:fs");
     // @ts-expect-error type error without @types/node package
     const path = require("node:path") as typeof import("node:path");
+    // @ts-expect-error type error without @types/node package
     const rustPath = path.resolve(process.cwd(), "src-tauri/src/lib.rs");
     const rust = fs.readFileSync(rustPath, "utf8");
     const match = rust.match(/const NO_ACTIVE_SESSION: &str = "([^"]*)"/);

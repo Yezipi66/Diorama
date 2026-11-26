@@ -2,6 +2,17 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { SettingsDialog } from "./SettingsDialog";
 
+// Radix Select 在 jsdom 下要这几样：它用 pointer capture 判断「点在外面」。
+// 不补的话展开菜单那一步会抛错，测到的就不是组件行为。
+if (!Element.prototype.hasPointerCapture) {
+  Element.prototype.hasPointerCapture = () => false;
+  Element.prototype.setPointerCapture = () => {};
+  Element.prototype.releasePointerCapture = () => {};
+}
+if (!Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 const getSettings = vi.fn();
 const saveSettings = vi.fn();
 const listPromptTemplates = vi.fn();
@@ -79,19 +90,24 @@ describe("系统页数值控件接线", () => {
 
   it("导演页的发言者选择策略只有两种真正不同的取值", async () => {
     await openPage("导演");
-    const select = screen.getByTestId("field-reply-order");
-    expect(select.tagName).toBe("SELECT");
-    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
-      "按名单顺序",
-      "优先发言少者",
-    ]);
+    // 走 shadcn Select：展开菜单后数可见项，而不是读原生 option。
+    fireEvent.pointerDown(screen.getByTestId("field-reply-order"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    const items = await screen.findAllByRole("option");
+    expect(items.map((o) => o.textContent)).toEqual(["按名单顺序", "优先发言少者"]);
   });
 
   it("切换发言者选择策略后整包回传，只覆盖该字段", async () => {
     await openPage("导演");
-    fireEvent.change(screen.getByTestId("field-reply-order"), {
-      target: { value: "auto" },
+    fireEvent.pointerDown(screen.getByTestId("field-reply-order"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
     });
+    fireEvent.click(await screen.findByRole("option", { name: "优先发言少者" }));
     const save = pageSave("director");
     await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
     fireEvent.click(save);
@@ -263,5 +279,19 @@ describe("设置页草稿的生命周期", () => {
     view.rerender(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
     expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("");
+  });
+});
+
+describe("设置页弹窗尺寸", () => {
+  it("宽度不被 DialogContent 默认的 sm:max-w-lg 压住", async () => {
+    // 回归：DialogContent 自带 `sm:max-w-lg`（512px），设置页只传 `max-w-none`
+    // 覆盖不了不同断点的类，结果整页被卡在 512px，比角色库 / 世界设定窄一半。
+    // 修法是补 `sm:max-w-none`；这里锁住「不能再出现不带 sm: 前缀的 max-w-lg」。
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    const cls = dialog.className;
+    expect(cls).not.toMatch(/(^|\s)max-w-lg(\s|$)/);
+    expect(cls).toContain("sm:max-w-none");
+    expect(cls).toContain("sm:w-[min(1180px,94vw)]");
   });
 });

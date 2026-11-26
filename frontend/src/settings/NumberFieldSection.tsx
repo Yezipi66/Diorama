@@ -3,6 +3,13 @@ import { AlertTriangle } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../components/ui/select";
 import { saveSettings, type AppSettingsDto } from "../api";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 
@@ -164,24 +171,30 @@ export function NumberFieldSection({
                 {field.label}
               </Label>
               {field.options ? (
-                <select
-                  id={`field-${field.key as string}`}
-                  data-testid={field.testId}
+                <Select
                   value={textOf(field)}
-                  onChange={(event) =>
+                  onValueChange={(value) =>
                     setDrafts((prev) => ({
                       ...prev,
-                      [field.key as string]: event.target.value,
+                      [field.key as string]: value,
                     }))
                   }
-                  className="h-9 rounded-md border border-input bg-background px-2 text-xs"
                 >
-                  {field.options.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    id={`field-${field.key as string}`}
+                    data-testid={field.testId}
+                    className="h-9 w-full text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {field.options.map((option) => (
+                      <SelectItem key={option.value} value={option.value} className="text-xs">
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               ) : (
                 <Input
                   id={`field-${field.key as string}`}
