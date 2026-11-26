@@ -20,6 +20,7 @@ import {
   getSessionRoster,
   getWorldLorebook,
   isPlaceholderLine,
+  NO_ACTIVE_SESSION,
 } from "./index";
 
 describe("chatOutputToMessage", () => {
@@ -239,5 +240,23 @@ describe("getWorldLorebook 的形状校验", () => {
     await expect(getWorldLorebook("story_00000042")).rejects.toThrow(
       "返回的数据不完整",
     );
+  });
+});
+
+describe("NO_ACTIVE_SESSION 的前后端一致性", () => {
+  // 这个串是**接口的一部分**：后端拿它当「没有正在运行的世界」的状态返回，
+  // 前端用 `message.includes(...)` 判定并静默处理。只改一边，比对就会失败，
+  // 于是「没进入世界」这个正常状态被当成真错误弹给用户 —— 之前没有任何测试
+  // 守着这条约定，改一边不会被发现。
+  it("前端常量与 Rust 侧逐字一致", () => {
+    // @ts-expect-error type error without @types/node package
+    const fs = require("node:fs") as typeof import("node:fs");
+    // @ts-expect-error type error without @types/node package
+    const path = require("node:path") as typeof import("node:path");
+    const rustPath = path.resolve(process.cwd(), "src-tauri/src/lib.rs");
+    const rust = fs.readFileSync(rustPath, "utf8");
+    const match = rust.match(/const NO_ACTIVE_SESSION: &str = "([^"]*)"/);
+    expect(match).not.toBeNull();
+    expect(NO_ACTIVE_SESSION).toBe(match![1]);
   });
 });

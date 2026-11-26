@@ -127,11 +127,11 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
         // DIORAMA_HISTORY_WINDOW）。写死 20 在这里，等于把设置页那个控件
         // 变成摆设 —— 后端优先用命令行给的值，`Some(20)` 会盖住设置。
       });
-      toast.success("对话已开始");
+      toast.success("世界已创建");
       setOpen(false);
       onStarted?.();
     } catch (e) {
-      toast.error(`开始对话失败：${String(e)}`);
+      toast.error(`新建世界失败：${String(e)}`);
     } finally {
       setStarting(false);
     }

@@ -226,7 +226,7 @@ export function useNarrativeStream(
         // 后端说没有对话在跑 —— 这是后端的判断，比前端的派生值更权威，
         // 让 App 去重新问一次状态，而不是在这一层再造一个会过期的标记。
         if (message.includes(NO_ACTIVE_SESSION)) {
-          setError("当前没有进行中的对话，先新建一个世界再发送。");
+          setError("还没有进入世界。新建或进入一个世界后再发送。");
           onSessionLost?.();
           return;
         }

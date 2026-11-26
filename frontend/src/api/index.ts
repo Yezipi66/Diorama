@@ -16,7 +16,7 @@ import { invoke } from "@tauri-apps/api/core";
  * 改一边必须改另一边，两处都是拿它做字符串比对（`useNarrativeStream`、
  * `MapApprovalPanel`），比对不上会被当成真错误弹给用户。
  */
-export const NO_ACTIVE_SESSION = "未检测到对话";
+export const NO_ACTIVE_SESSION = "未进入世界";
 import type { CharacterCardData } from "../character/types";
 import type { Message } from "../types/Message";
 import type { ToolCallMeta } from "../types/ToolCallMeta";

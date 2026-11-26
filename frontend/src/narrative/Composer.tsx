@@ -239,7 +239,7 @@ export function Composer({
               composingRef.current = false;
             }}
             disabled={disabled || sending}
-            placeholder={disabled ? "当前没有进行中的对话" : "输入消息，Enter 发送 · Shift+Enter 换行"}
+            placeholder={disabled ? "还没有进入世界" : "输入消息，Enter 发送 · Shift+Enter 换行"}
             rows={1}
             className="flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 min-h-6"
           />

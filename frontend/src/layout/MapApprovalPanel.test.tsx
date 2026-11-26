@@ -12,7 +12,7 @@ import {
 vi.mock("@/api", () => ({
   // 面板用它把「没有活跃会话」认成正常状态；整块 mock 也得给出这个常量，
   // 而且必须是**真实常量**的值 —— 写旧值会让失败分支与正常分支判错。
-  NO_ACTIVE_SESSION: "未检测到对话",
+  NO_ACTIVE_SESSION: "未进入世界",
   listPendingChanges: vi.fn(),
   approveMapChange: vi.fn(),
   rejectMapChange: vi.fn(),
@@ -66,7 +66,7 @@ describe("MapApprovalPanel", () => {
     mockedList.mockResolvedValue([]);
     render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("未检测到对话，暂无待处理事项。")).toBeTruthy();
+    expect(await screen.findByText("未进入世界，暂无待处理事项。")).toBeTruthy();
   });
 
   it("names the character who asked, and where it wants to go", async () => {
@@ -120,9 +120,9 @@ describe("MapApprovalPanel", () => {
   });
 
   it("does not treat a missing session as an error", async () => {
-    mockedList.mockRejectedValue("未检测到对话");
+    mockedList.mockRejectedValue("未进入世界");
     render(<MapApprovalPanel hasSession={false} />);
     await waitFor(() => expect(mockedList).toHaveBeenCalled());
-    expect(await screen.findByText("未检测到对话，暂无待处理事项。")).toBeTruthy();
+    expect(await screen.findByText("未进入世界，暂无待处理事项。")).toBeTruthy();
   });
 });

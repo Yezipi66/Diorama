@@ -538,7 +538,7 @@ export function WorldCreationWizard({
     return (
       <div className="space-y-5">
         <h2 className="font-serif text-base">确认并创建</h2>
-        <p className="text-xs text-muted-foreground">创建后写入世界列表，并进入对话。</p>
+        <p className="text-xs text-muted-foreground">创建后写入世界列表，并进入世界。</p>
         <div className="mt-2 overflow-hidden rounded-lg border border-border/60">
           {[
             { key: "名称", value: effectiveName(draft) || "由系统分配", step: 1 as Step },
