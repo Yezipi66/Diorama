@@ -138,6 +138,7 @@ fn the_semantic_path_renders_identities_the_same_way_the_lexical_one_does() {
         &card(),
         inputs(),
         None,
+        None,
     )
     .expect("render ok");
 
@@ -176,6 +177,7 @@ fn healthy_alpha_reports_three_views_and_injects_hybrid() {
         &card(),
         inputs(),
         None,
+        None,
     )
     .expect("render ok");
 
@@ -213,6 +215,7 @@ fn semantic_fault_keeps_lexical_and_keeps_rendering() {
         &ch,
         &card(),
         inputs(),
+        None,
         None,
     )
     .expect("render still ok");
@@ -274,6 +277,7 @@ fn authority_race_r1_is_never_injected() {
         &ch,
         &card(),
         inputs(),
+        None,
         None,
     )
     .expect("render ok");

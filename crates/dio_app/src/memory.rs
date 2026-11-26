@@ -436,6 +436,8 @@ pub fn run_recall(args: &RecallArgs) -> Result<String, AppError> {
                 // dump a worse diagnostic — a reader could not tell a recalled
                 // memory from a standing claim.
                 None,
+                // Diagnostics use the model's measured threshold.
+                None,
             )
             .map_err(|e| AppError::Turn(e.to_string()))?;
             let text = candidate_text(&outcome.render);
