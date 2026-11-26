@@ -53,8 +53,16 @@ impl ScorePolicy {
 
 /// e5 compresses cosine into [0.80, 0.95]; squaring spreads to [0.64, 0.90].
 pub const E5_SCORE_POLICY: ScorePolicy = ScorePolicy { square: true, threshold: 0.75 };
-/// bge separates cleanly on raw cosine (measured 0.26–0.79); squaring would
-/// crush correct matches below any sensible threshold.
+/// bge separates cleanly on raw cosine; squaring would crush correct matches
+/// below any sensible threshold.
+///
+/// Threshold 0.5 is measured, not guessed (`tests/rp_threshold_probe.rs`,
+/// five RP genres, 15 paraphrase positives + 60 same-genre hard negatives):
+/// positives fall in [0.543, 0.840], negatives top out at 0.453. At 0.5 the
+/// probe gets 15/15 positives with 0/60 false recalls — the owner's rule is
+/// "a wrong recall is worse than no recall", and 0.5 is the widest zero-false
+/// point. 0.30 squared also yields zero false recalls but only 14/15 positives
+/// and a much narrower margin, so raw cosine is kept.
 pub const BGE_SCORE_POLICY: ScorePolicy = ScorePolicy { square: false, threshold: 0.5 };
 
 /// Pick the score policy from the adapter's model identity. Unknown models get
