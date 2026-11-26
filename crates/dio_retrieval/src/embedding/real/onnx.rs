@@ -23,12 +23,14 @@
 
 // Re-export from sibling modules for backward compatibility.
 pub use super::backend::{
-    OnnxE5SmallBackend, E5_SMALL_DIMENSION, E5_SMALL_MODEL_ENV, E5_SMALL_MODEL_REVISION,
-    E5_SMALL_TOKENIZER_REVISION, ONNXRUNTIME_DYLIB_ENV,
+    OnnxBgeSmallZhBackend, OnnxE5SmallBackend, OnnxModelSpec, BGE_SMALL_ZH_DIMENSION,
+    BGE_SMALL_ZH_MODEL_ENV, BGE_SMALL_ZH_MODEL_REVISION, BGE_SMALL_ZH_UNVERIFIED_SLOT,
+    E5_SMALL_DIMENSION, E5_SMALL_MODEL_ENV, E5_SMALL_MODEL_REVISION, E5_SMALL_TOKENIZER_REVISION,
+    ONNXRUNTIME_DYLIB_ENV,
 };
 pub use super::tensor_io::{ModelIoContract, TensorSpec};
 
-use crate::embedding::pooling::{pool_normalize_validate, PoolError};
+use crate::embedding::pooling::{pool_normalize_validate_with, PoolError};
 use crate::embedding::real::tensor_io::{classify_input, InputRole};
 use crate::embedding::{Embedding, EmbeddingAdapter, EmbeddingError};
 
@@ -63,9 +65,6 @@ fn map_query_err(e: EmbeddingError) -> EmbeddingError {
         other => other,
     }
 }
-
-const E5_QUERY_PREFIX: &str = "query: ";
-const E5_PASSAGE_PREFIX: &str = "passage: ";
 
 // --- Embedding computation methods on OnnxE5SmallBackend ---
 
@@ -121,7 +120,12 @@ impl OnnxE5SmallBackend {
         // unrecognized input contract rather than guessing (the narrow blocker).
         let io = self.inspect_io();
         let (last_hidden, hidden) = self.run_session(&io, &ids, &mask, batch, seq)?;
-        pool_normalize_validate(
+        // The pooling strategy is part of the model contract, not a property of
+        // the runtime: e5 exports mean-pool, bge exports CLS-pool. Reading it
+        // from metadata is what lets one backend serve both without silently
+        // producing wrong vectors.
+        pool_normalize_validate_with(
+            self.metadata.config.pooling,
             &last_hidden,
             &mask,
             batch,
@@ -257,8 +261,10 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
     }
 
     fn embed_query(&self, text: &str) -> Result<Embedding, EmbeddingError> {
+        // Prefixes are part of the loaded model spec, not of this call site:
+        // e5 supplies "query: " / "passage: ", bge supplies empty strings.
         let mut rows = self
-            .encode_batch(E5_QUERY_PREFIX, &[text])
+            .encode_batch(self.metadata.config.query_prefix.as_str(), &[text])
             .map_err(map_query_err)?;
         let v = rows.pop().ok_or(EmbeddingError::OutputCountMismatch {
             expected: 1,
@@ -274,7 +280,8 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
     }
 
     fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Embedding>, EmbeddingError> {
-        let rows = self.encode_batch(E5_PASSAGE_PREFIX, texts)?;
+        let rows = self
+            .encode_batch(self.metadata.config.document_prefix.as_str(), texts)?;
         if rows.len() != texts.len() {
             return Err(EmbeddingError::OutputCountMismatch {
                 expected: texts.len(),

@@ -35,6 +35,7 @@ import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { KeySection, KEY_ROLES } from "./KeySection";
 import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
+import { SemanticModelSection } from "./SemanticModelSection";
 import { SessionSection } from "./SessionSection";
 import { APPLIES_NEXT_HINT, DELETE_MEMORIES_LABEL } from "./sessionLabels";
 
@@ -50,7 +51,9 @@ type SettingsPage =
   | "state"
   | "write"
   | "card"
-  | "session";
+  | "session"
+  | "experimental"
+  | "semantic-model";
 
 const SETTINGS_PAGES: ReadonlyArray<{ id: SettingsPage; label: string; child?: boolean }> = [
   { id: "overview", label: "连接与模型" },
@@ -60,6 +63,8 @@ const SETTINGS_PAGES: ReadonlyArray<{ id: SettingsPage; label: string; child?: b
   { id: "write", label: "写入", child: true },
   { id: "card", label: "角色卡", child: true },
   { id: "session", label: "世界与数据" },
+  { id: "experimental", label: "实验性功能" },
+  { id: "semantic-model", label: "语义召回模型", child: true },
 ];
 
 /**
@@ -636,7 +641,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
             </nav>
 
             <div className="min-h-0 overflow-y-auto px-6 py-5">
-              {/* 七页都挂着，只切换可见性：切页卸载会丢掉输入到一半的草稿。
+              {/* 九页都挂着，只切换可见性：切页卸载会丢掉输入到一半的草稿。
                   Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
               <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
                 <KeySection
@@ -731,6 +736,19 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   saving={savingSession}
                   error={sessionError}
                 />
+              </div>
+
+              <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
+                <section data-slot="settings-experimental" className="grid gap-2">
+                  <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
+                  <p className="text-xs text-muted-foreground">
+                    以下功能默认关闭，未安装时不影响现有行为。
+                  </p>
+                </section>
+              </div>
+
+              <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
+                <SemanticModelSection active={activePage === "semantic-model"} />
               </div>
             </div>
           </div>

@@ -1,0 +1,163 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { SemanticModelStatus } from "../api";
+import { SemanticModelSection } from "./SemanticModelSection";
+import { SettingsDialog } from "./SettingsDialog";
+
+type ProgressHandler = (event: { payload: { downloaded: number; total: number } }) => void;
+
+const { getSemanticModelStatus, downloadSemanticModel, deleteSemanticModel, progressHandlers } =
+  vi.hoisted(() => ({
+    getSemanticModelStatus: vi.fn(),
+    downloadSemanticModel: vi.fn(),
+    deleteSemanticModel: vi.fn(),
+    progressHandlers: [] as ProgressHandler[],
+  }));
+
+// SettingsDialog 整页渲染还要这几路；缺一路它会在读取设置时抛错，新页根本出不来。
+vi.mock("../api", () => ({
+  getSemanticModelStatus: () => getSemanticModelStatus(),
+  downloadSemanticModel: (variant: "cpu" | "gpu") => downloadSemanticModel(variant),
+  deleteSemanticModel: () => deleteSemanticModel(),
+  getSettings: () =>
+    Promise.resolve({
+      chat_api_key: "",
+      write_api_key: "",
+      director_api_key: "",
+      state_api_key: "",
+      card_api_key: "",
+      history_window: 20,
+      history_records_per_turn: 10,
+      delete_memories_with_session: false,
+    }),
+  listPromptTemplates: () => Promise.resolve([]),
+  getStartupInfo: () =>
+    Promise.resolve({
+      cards_dir: "/cards",
+      store: "/memory.db",
+      config_dir: "/config",
+      user_cards: [],
+      characters: [],
+    }),
+  saveSettings: () => Promise.resolve(),
+  clearApiKey: () => Promise.resolve(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (event: string, handler: ProgressHandler) => {
+    if (event !== "semantic-model-progress") return Promise.resolve(() => {});
+    progressHandlers.push(handler);
+    return Promise.resolve(() => {
+      const index = progressHandlers.indexOf(handler);
+      if (index >= 0) progressHandlers.splice(index, 1);
+    });
+  },
+}));
+
+function makeStatus(overrides: Partial<SemanticModelStatus> = {}): SemanticModelStatus {
+  return {
+    platform: "desktop",
+    supported: true,
+    active: false,
+    model: { installed: false, path: null, files: ["model.onnx"], bytes: 0 },
+    runtime: { installed: false, variant: null, path: null, bytes: 0 },
+    ...overrides,
+  };
+}
+
+const INSTALLED = makeStatus({
+  active: true,
+  model: { installed: true, path: "/cache/models/bge-small-zh-v1.5", files: [], bytes: 1024 },
+  runtime: { installed: true, variant: "cpu", path: "/cache/models/onnxruntime", bytes: 512 },
+});
+
+beforeEach(() => {
+  getSemanticModelStatus.mockReset();
+  downloadSemanticModel.mockReset();
+  deleteSemanticModel.mockReset();
+  progressHandlers.length = 0;
+  getSemanticModelStatus.mockResolvedValue(makeStatus());
+  downloadSemanticModel.mockResolvedValue(undefined);
+  deleteSemanticModel.mockResolvedValue(undefined);
+});
+
+describe("语义召回模型区块", () => {
+  it("安卓端只显示说明，没有下载按钮与变体选择", async () => {
+    getSemanticModelStatus.mockResolvedValue(
+      makeStatus({ platform: "android", supported: false }),
+    );
+    render(<SemanticModelSection />);
+    expect(await screen.findByTestId("semantic-unsupported")).toBeTruthy();
+    expect(screen.queryByTestId("semantic-download")).toBeNull();
+    expect(screen.queryByTestId("semantic-variant-cpu")).toBeNull();
+    expect(screen.queryByTestId("semantic-delete")).toBeNull();
+  });
+
+  it("未安装时显示下载按钮、来源与 CPU/GPU 变体选择", async () => {
+    render(<SemanticModelSection />);
+    expect(await screen.findByTestId("semantic-download")).toBeTruthy();
+    expect((screen.getByTestId("semantic-variant-cpu") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId("semantic-variant-gpu") as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/来源：Hugging Face/)).toBeTruthy();
+    expect(screen.getByText(/体积：/)).toBeTruthy();
+  });
+
+  it("下载中显示进度百分比", async () => {
+    // 让下载 promise 保持挂起：否则它立刻完成，界面在断言前已回到未安装态。
+    let finishDownload!: () => void;
+    downloadSemanticModel.mockImplementation(() => {
+      for (const handler of [...progressHandlers]) {
+        handler({ payload: { downloaded: 50, total: 100 } });
+      }
+      return new Promise<void>((resolve) => {
+        finishDownload = resolve;
+      });
+    });
+    render(<SemanticModelSection />);
+    fireEvent.click(await screen.findByTestId("semantic-download"));
+    const bar = await screen.findByTestId("semantic-progress");
+    expect(bar.getAttribute("aria-valuenow")).toBe("50");
+    expect(screen.getByTestId("semantic-progress-text").textContent).toContain("50%");
+    expect(screen.queryByTestId("semantic-download")).toBeNull();
+    finishDownload();
+    await waitFor(() => expect(downloadSemanticModel).toHaveBeenCalledWith("cpu"));
+  });
+
+  it("已安装但当前未启用时照实显示未启用", async () => {
+    getSemanticModelStatus.mockResolvedValue({ ...INSTALLED, active: false });
+    render(<SemanticModelSection />);
+    const label = await screen.findByTestId("semantic-active");
+    expect(label.textContent).toContain("当前未启用");
+    expect(label.textContent).toContain("已安装");
+    expect(label.textContent).not.toContain("当前已启用");
+  });
+
+  it("已安装且当前启用时显示已启用与运行时版本", async () => {
+    getSemanticModelStatus.mockResolvedValue(INSTALLED);
+    render(<SemanticModelSection />);
+    const label = await screen.findByTestId("semantic-active");
+    expect(label.textContent).toContain("当前已启用");
+    expect(screen.getByText(/运行时：CPU 版/)).toBeTruthy();
+    expect(screen.getByText(/版本：bge-small-zh-v1.5/)).toBeTruthy();
+  });
+
+  it("删除按钮先给出后果说明，确认后调用删除命令", async () => {
+    getSemanticModelStatus.mockResolvedValue(INSTALLED);
+    render(<SemanticModelSection />);
+    fireEvent.click(await screen.findByTestId("semantic-delete"));
+    expect(screen.getByTestId("semantic-delete-warning").textContent).toContain("从本机清除");
+    fireEvent.click(screen.getByTestId("semantic-confirm-delete"));
+    await waitFor(() => expect(deleteSemanticModel).toHaveBeenCalledTimes(1));
+  });
+
+  it("设置页导航能进入实验性功能及其语义召回模型子项", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    await screen.findByRole("button", { name: "连接与模型" });
+    fireEvent.click(screen.getByRole("button", { name: "实验性功能" }));
+    expect(screen.getByTestId("settings-page-experimental").hasAttribute("hidden")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "语义召回模型" }));
+    const page = screen.getByTestId("settings-page-semantic-model");
+    expect(page.hasAttribute("hidden")).toBe(false);
+    expect(await within(page).findByTestId("semantic-model-section")).toBeTruthy();
+  });
+});

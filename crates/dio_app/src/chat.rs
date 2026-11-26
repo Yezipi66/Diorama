@@ -4877,7 +4877,13 @@ where
                 ));
             }
 
-            let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env();
+            // Model preference: bge-small-zh (fast, Chinese-native) first, then
+            // e5-small. Both are optional — the runtime dylib and model dir are
+            // supplied by the user, so absence is a normal state, not an error.
+            // Any semantic failure degrades to lexical below; nothing about the
+            // backend is written into the conversation stream.
+            let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_bge_from_env()
+                .or_else(|_| dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env());
             //  Phase 5.1: kept aside so it can be written once this turn has an
             // id to be filed under. The character's turn row is minted after the
             // model answers, so nothing at this point in the loop knows the turn
@@ -4915,16 +4921,25 @@ where
                             outcome.render
                         }
                         Err(e) => {
-                            writeln!(out, "!! 记忆召回失败：{e}").map_err(io_failed)?;
-                            dio_core::turn_render::render_binding_with_memory_and_role_world(
+                            // A semantic backend that loads but fails at query
+                            // time is still a backend failure: degrade to the
+                            // lexical path instead of emptying memory or
+                            // writing the raw error into the story. The detail
+                            // belongs in the log, never in the conversation.
+                            eprintln!("⚠ 语义召回失败，降级为词法召回：{e}");
+                            let outcome = retrieve_and_render(
+                                &repo,
+                                &library,
+                                &retrieval_query,
                                 &kernel,
                                 &target_character,
                                 &card,
                                 inputs,
-                                Vec::new(),
                                 role_world.clone(),
                             )
-                            .map_err(|e| AppError::Turn(e.to_string()))?
+                            .map_err(|e| AppError::Turn(e.to_string()))?;
+                            pending_attributions = outcome.attributions;
+                            outcome.render
                         }
                     }
                 }

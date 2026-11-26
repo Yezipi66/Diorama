@@ -1120,7 +1120,9 @@ dependencies = [
  "dio_lorebook",
  "dio_retrieval",
  "dio_store",
+ "flate2",
  "image",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tauri",
@@ -1132,6 +1134,7 @@ dependencies = [
  "tokio",
  "toml 0.8.2",
  "windows-sys 0.59.0",
+ "zip",
 ]
 
 [[package]]

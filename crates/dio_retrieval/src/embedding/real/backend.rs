@@ -1,14 +1,21 @@
-//! ONNX e5-small backend: struct definition, construction, and session lifecycle.
+//! ONNX backends: model specs, construction, and session lifecycle.
+//!
+//! The struct originally carried e5-small's numbers inline. They now live in an
+//! [`OnnxModelSpec`], and both the e5 and bge entry points construct the very
+//! same metadata/contract shape from their own spec. e5 keeps byte-identical
+//! values; bge is a distinct, unverified output profile so its vectors can
+//! never be confused with cached e5 vectors.
 
 use std::path::{Path, PathBuf};
 
 use crate::embedding::contract_v2::{
-    ContractDescriptorV2, EffectiveEmbeddingContractV2, OutputCompatibilityProfile,
-    PreprocessingDescriptorV2, VerifiedModelAssets,
+    ContractDescriptorV2, ContractV2Error, EffectiveEmbeddingContractV2,
+    OutputCompatibilityProfile, PreprocessingDescriptorV2, UnverifiedRegistration,
+    VerifiedModelAssets,
 };
 use crate::embedding::metadata::{
-    BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata, MaxSequencePolicy, Normalization,
-    OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
+    ArtifactFingerprint, BackendKind, EmbeddingConfigDescriptorV1, EmbeddingMetadata,
+    MaxSequencePolicy, Normalization, OutputElement, PaddingBehavior, Pooling, TruncationBehavior,
 };
 use crate::embedding::real::tensor_io::ModelIoContract;
 use crate::embedding::real::tokenizer::TokenizerWrapper;
@@ -46,7 +53,82 @@ pub const E5_SMALL_DIMENSION: u32 = 384;
 const E5_QUERY_PREFIX: &str = "query: ";
 const E5_PASSAGE_PREFIX: &str = "passage: ";
 
-/// An offline ONNX-Runtime e5-small backend (spike).
+/// Caller-supplied local directory for the bge-small-zh-v1.5 model.
+///
+/// Deliberately distinct from [`E5_SMALL_MODEL_ENV`]: repointing one backend
+/// must never repoint the other.
+pub const BGE_SMALL_ZH_MODEL_ENV: &str = "DIORAMA_BGE_SMALL_ZH_MODEL_DIR";
+
+/// Placeholder wire-identity revision for the locally supplied bge model.
+///
+/// **The local directory is identified by the content fingerprint of its
+/// assets, not by a fixed upstream commit** — this model was not pulled from a
+/// pinned HuggingFace commit. This revision exists only so the v2 contract has
+/// a stable `model@revision` wire identity; it is never read from disk and
+/// must not be mistaken for a commit hash.
+pub const BGE_SMALL_ZH_MODEL_REVISION: &str = "local-bge-small-zh-v1.5-unpinned";
+
+/// Hidden dimension of `bge-small-zh-v1.5` (from its local `config.json`).
+pub const BGE_SMALL_ZH_DIMENSION: u32 = 512;
+
+/// Reserved unverified-registration slot for the bge implementation.
+///
+/// Slots 1 and 2 appear only in tests; slot 3 is free. bge must never reuse
+/// [`OutputCompatibilityProfile::E5DenseF32V1`], otherwise its vectors would
+/// share a cache identity with already-cached e5 vectors.
+pub const BGE_SMALL_ZH_UNVERIFIED_SLOT: u16 = 3;
+
+/// The frozen, output-affecting specification of one ONNX model.
+///
+/// Every field here participates in metadata and/or the v2 contract identity.
+/// Adding a model means supplying one of these and nothing else changes in the
+/// loading path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnnxModelSpec {
+    pub model_id: &'static str,
+    pub revision: &'static str,
+    pub dimension: u32,
+    pub pooling: Pooling,
+    pub query_prefix: &'static str,
+    pub document_prefix: &'static str,
+    pub tokenizer_id: &'static str,
+    pub tokenizer_revision: &'static str,
+    pub compatibility: OutputCompatibilityProfile,
+}
+
+/// Exactly the e5 values this module shipped before the spec was extracted.
+const E5_SMALL_SPEC: OnnxModelSpec = OnnxModelSpec {
+    model_id: "intfloat/multilingual-e5-small",
+    revision: E5_SMALL_MODEL_REVISION,
+    dimension: E5_SMALL_DIMENSION,
+    pooling: Pooling::Mean,
+    query_prefix: E5_QUERY_PREFIX,
+    document_prefix: E5_PASSAGE_PREFIX,
+    tokenizer_id: "intfloat/multilingual-e5-small",
+    tokenizer_revision: E5_SMALL_TOKENIZER_REVISION,
+    compatibility: OutputCompatibilityProfile::E5DenseF32V1,
+};
+
+/// bge-small-zh-v1.5: 512-dim, CLS pooling, no asymmetric query/passage prefix.
+/// Built at runtime because `UnverifiedRegistration::new` is not a const fn.
+fn bge_small_zh_spec() -> OnnxModelSpec {
+    OnnxModelSpec {
+        model_id: "BAAI/bge-small-zh-v1.5",
+        revision: BGE_SMALL_ZH_MODEL_REVISION,
+        dimension: BGE_SMALL_ZH_DIMENSION,
+        pooling: Pooling::Cls,
+        query_prefix: "",
+        document_prefix: "",
+        tokenizer_id: "BAAI/bge-small-zh-v1.5",
+        tokenizer_revision: BGE_SMALL_ZH_MODEL_REVISION,
+        compatibility: OutputCompatibilityProfile::Unverified(
+            UnverifiedRegistration::new(BGE_SMALL_ZH_UNVERIFIED_SLOT)
+                .expect("slot 3 must be reserved in source"),
+        ),
+    }
+}
+
+/// An offline ONNX-Runtime backend (e5-small spike, also hosts bge).
 pub struct OnnxE5SmallBackend {
     pub(super) metadata: EmbeddingMetadata,
     /// The normalized effective Contract v2 this load satisfies (Slice 2C).
@@ -56,6 +138,20 @@ pub struct OnnxE5SmallBackend {
     /// Loaded ONNX Runtime version, recorded as evaluation evidence where the
     /// runtime exposes it. `None` until the execution spike wires the query.
     pub(super) runtime_version: Option<String>,
+}
+
+/// The bge-small-zh-v1.5 entry point.
+///
+/// An alias, not a second struct: the session lifecycle, tensor binding, and
+/// embedding path are identical; only the [`OnnxModelSpec`] differs. Use
+/// [`OnnxE5SmallBackend::shared_bge_from_env`] to obtain the shared instance.
+pub type OnnxBgeSmallZhBackend = OnnxE5SmallBackend;
+
+/// State held by one process-level singleton (one per model spec).
+struct SharedBackend {
+    backend: &'static OnnxE5SmallBackend,
+    init_fingerprint: String,
+    init_dir: String,
 }
 
 impl OnnxE5SmallBackend {
@@ -74,11 +170,24 @@ impl OnnxE5SmallBackend {
     /// which leaks the value and therefore never drops it. Everything outside
     /// this module goes through the singleton.
     fn from_env() -> Result<Self, EmbeddingError> {
-        let dir =
-            std::env::var(E5_SMALL_MODEL_ENV).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+        Self::from_env_with_loader(E5_SMALL_MODEL_ENV, Self::from_dir)
+    }
+
+    /// bge counterpart of [`Self::from_env`], reading
+    /// [`BGE_SMALL_ZH_MODEL_ENV`] instead. Private for the same leak-safety
+    /// reason; the public entry is [`Self::shared_bge_from_env`].
+    fn from_bge_env() -> Result<Self, EmbeddingError> {
+        Self::from_env_with_loader(BGE_SMALL_ZH_MODEL_ENV, Self::from_bge_dir)
+    }
+
+    fn from_env_with_loader(
+        model_env: &str,
+        load: fn(&Path, &Path) -> Result<Self, EmbeddingError>,
+    ) -> Result<Self, EmbeddingError> {
+        let dir = std::env::var(model_env).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
         let dylib = std::env::var(ONNXRUNTIME_DYLIB_ENV)
             .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
-        Self::from_dir(Path::new(&dir), Path::new(&dylib))
+        load(Path::new(&dir), Path::new(&dylib))
     }
 
     /// The single definition of *what bytes constitute this model's identity*
@@ -174,28 +283,40 @@ impl OnnxE5SmallBackend {
     /// is to compare cheap `(len, mtime)` stats first and only then re-hash --
     /// not to drop the fast path.
     pub fn shared_from_env() -> Result<&'static OnnxE5SmallBackend, EmbeddingError> {
-        struct Shared {
-            backend: &'static OnnxE5SmallBackend,
-            init_fingerprint: String,
-            init_dir: String,
-        }
-
-        static E5_BACKEND: std::sync::OnceLock<Result<Shared, EmbeddingError>> =
+        static E5_BACKEND: std::sync::OnceLock<Result<SharedBackend, EmbeddingError>> =
             std::sync::OnceLock::new();
+        Self::shared_from_env_with(&E5_BACKEND, Self::from_env, E5_SMALL_MODEL_ENV)
+    }
 
-        let cur_dir =
-            std::env::var(E5_SMALL_MODEL_ENV).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+    /// The bge counterpart of [`Self::shared_from_env`], with its **own**
+    /// singleton and its own directory variable. Sharing the e5 `OnceLock`
+    /// would hand back an e5 session under a bge contract -- precisely the
+    /// cross-model vector mixing the unverified profile exists to prevent.
+    pub fn shared_bge_from_env() -> Result<&'static OnnxBgeSmallZhBackend, EmbeddingError> {
+        static BGE_BACKEND: std::sync::OnceLock<Result<SharedBackend, EmbeddingError>> =
+            std::sync::OnceLock::new();
+        Self::shared_from_env_with(&BGE_BACKEND, Self::from_bge_env, BGE_SMALL_ZH_MODEL_ENV)
+    }
 
-        let entry = E5_BACKEND.get_or_init(|| {
-            let backend = OnnxE5SmallBackend::from_env()?;
+    /// The singleton + content-identity guard, shared by both specs.
+    /// See [`Self::shared_from_env`] for the full rationale.
+    fn shared_from_env_with(
+        slot: &'static std::sync::OnceLock<Result<SharedBackend, EmbeddingError>>,
+        load: fn() -> Result<Self, EmbeddingError>,
+        model_env: &str,
+    ) -> Result<&'static OnnxE5SmallBackend, EmbeddingError> {
+        let cur_dir = std::env::var(model_env).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+
+        let entry = slot.get_or_init(|| {
+            let backend = load()?;
             let init_fingerprint = backend.metadata.artifact_fingerprint.0.clone();
-            let init_dir = std::env::var(E5_SMALL_MODEL_ENV)
-                .map_err(|_| EmbeddingError::ArtifactUnavailable)?;
+            let init_dir =
+                std::env::var(model_env).map_err(|_| EmbeddingError::ArtifactUnavailable)?;
             // Deliberate, exactly-once-per-process leak: see the note above.
             // `Box::leak` yields `&'static mut`, which coerces to a shared
             // `&'static` here; no mutable alias is ever handed out.
             let backend: &'static OnnxE5SmallBackend = Box::leak(Box::new(backend));
-            Ok(Shared {
+            Ok(SharedBackend {
                 backend,
                 init_fingerprint,
                 init_dir,
@@ -233,6 +354,19 @@ impl OnnxE5SmallBackend {
     /// owned, droppable instance. Reaching a real backend from outside this
     /// crate is [`Self::shared_from_env`] and nothing else.
     pub(crate) fn from_dir(dir: &Path, runtime_dylib: &Path) -> Result<Self, EmbeddingError> {
+        Self::from_dir_with_spec(dir, runtime_dylib, E5_SMALL_SPEC)
+    }
+
+    /// bge counterpart of [`Self::from_dir`]: same loader, different spec.
+    pub(crate) fn from_bge_dir(dir: &Path, runtime_dylib: &Path) -> Result<Self, EmbeddingError> {
+        Self::from_dir_with_spec(dir, runtime_dylib, bge_small_zh_spec())
+    }
+
+    fn from_dir_with_spec(
+        dir: &Path,
+        runtime_dylib: &Path,
+        spec: OnnxModelSpec,
+    ) -> Result<Self, EmbeddingError> {
         // Offline runtime binding: fail as backend-unavailable if the caller's
         // ONNX Runtime library is absent — never attempt any download fallback.
         if !runtime_dylib.exists() {
@@ -282,61 +416,9 @@ impl OnnxE5SmallBackend {
         // then rather than a fabricated value.
         let runtime_version: Option<String> = None;
 
-        let config = EmbeddingConfigDescriptorV1 {
-            pooling: Pooling::Mean,
-            normalization: Normalization::L2,
-            query_prefix: E5_QUERY_PREFIX.to_string(),
-            document_prefix: E5_PASSAGE_PREFIX.to_string(),
-            tokenizer_id: "intfloat/multilingual-e5-small".to_string(),
-            tokenizer_revision: E5_SMALL_TOKENIZER_REVISION.to_string(),
-            tokenizer_artifact_id: "tokenizer.json".to_string(),
-            // Model-native limit, recorded honestly as model behavior (§3.3),
-            // not a Diorama product limit.
-            max_sequence: MaxSequencePolicy::Fixed(512),
-            truncation: TruncationBehavior::ModelDefault,
-            padding: PaddingBehavior::LongestInBatch,
-            output_element: OutputElement::F32,
-            backend_options: Vec::new(),
-        };
-        let metadata = EmbeddingMetadata::new(
-            BackendKind::Onnx,
-            "intfloat/multilingual-e5-small",
-            E5_SMALL_MODEL_REVISION,
-            artifact_fingerprint,
-            config,
-            E5_SMALL_DIMENSION,
-        );
-
-        // Contract v2. Note what is *not* here: the runtime dylib hash, the dylib
-        // path, the ort crate version, the OS, the execution provider. Those are
-        // provenance, so an ONNX Runtime patch bump does not invalidate a single
-        // cached vector. The compatibility profile is a registered repository
-        // type, so another implementation can share this identity only after
-        // review moves it to the same profile.
-        let contract = EffectiveEmbeddingContractV2::production(
-            &verified_assets,
-            ContractDescriptorV2 {
-                model_asset_identity: format!(
-                    "intfloat/multilingual-e5-small@{E5_SMALL_MODEL_REVISION}"
-                ),
-                model_contract_version: "1".to_string(),
-                output_dimension: E5_SMALL_DIMENSION,
-                tokenizer_compatibility_id: format!(
-                    "intfloat/multilingual-e5-small@{E5_SMALL_TOKENIZER_REVISION}"
-                ),
-                preprocessing: PreprocessingDescriptorV2 {
-                    pooling: Pooling::Mean,
-                    normalization: Normalization::L2,
-                    query_prefix: E5_QUERY_PREFIX.to_string(),
-                    document_prefix: E5_PASSAGE_PREFIX.to_string(),
-                    max_sequence: MaxSequencePolicy::Fixed(512),
-                    truncation: TruncationBehavior::ModelDefault,
-                    padding: PaddingBehavior::LongestInBatch,
-                },
-            },
-            OutputCompatibilityProfile::E5DenseF32V1,
-        )
-        .map_err(|e| EmbeddingError::RuntimeInit(super::safe_msg(&e.to_string())))?;
+        let metadata = build_metadata(spec, artifact_fingerprint);
+        let contract = build_contract(spec, &verified_assets)
+            .map_err(|e| EmbeddingError::RuntimeInit(super::safe_msg(&e.to_string())))?;
 
         Ok(Self {
             metadata,
@@ -393,5 +475,148 @@ impl OnnxE5SmallBackend {
             })
             .collect();
         ModelIoContract { inputs, outputs }
+    }
+}
+
+/// Build the v1 metadata from a spec. Kept pure so the e5 values can be
+/// asserted without loading a real model in unit tests.
+fn build_metadata(
+    spec: OnnxModelSpec,
+    artifact_fingerprint: ArtifactFingerprint,
+) -> EmbeddingMetadata {
+    let config = EmbeddingConfigDescriptorV1 {
+        pooling: spec.pooling,
+        normalization: Normalization::L2,
+        query_prefix: spec.query_prefix.to_string(),
+        document_prefix: spec.document_prefix.to_string(),
+        tokenizer_id: spec.tokenizer_id.to_string(),
+        tokenizer_revision: spec.tokenizer_revision.to_string(),
+        tokenizer_artifact_id: "tokenizer.json".to_string(),
+        // Model-native limit, recorded honestly as model behavior (§3.3),
+        // not a Diorama product limit.
+        max_sequence: MaxSequencePolicy::Fixed(512),
+        truncation: TruncationBehavior::ModelDefault,
+        padding: PaddingBehavior::LongestInBatch,
+        output_element: OutputElement::F32,
+        backend_options: Vec::new(),
+    };
+    EmbeddingMetadata::new(
+        BackendKind::Onnx,
+        spec.model_id,
+        spec.revision,
+        artifact_fingerprint,
+        config,
+        spec.dimension,
+    )
+}
+
+/// Build the v2 contract from a spec and the sealed asset proof.
+///
+/// Contract v2 intentionally excludes the runtime dylib hash, its path, the ort
+/// crate version, the OS, and the execution provider: they are provenance, so
+/// an ONNX Runtime patch bump cannot invalidate a cached vector. The profile is
+/// the registered repository type selected by the spec, which is what keeps
+/// bge's unverified output out of e5's verified cache identity.
+fn build_contract(
+    spec: OnnxModelSpec,
+    verified_assets: &VerifiedModelAssets,
+) -> Result<EffectiveEmbeddingContractV2, ContractV2Error> {
+    EffectiveEmbeddingContractV2::production(
+        verified_assets,
+        ContractDescriptorV2 {
+            model_asset_identity: format!("{}@{}", spec.model_id, spec.revision),
+            model_contract_version: "1".to_string(),
+            output_dimension: spec.dimension,
+            tokenizer_compatibility_id: format!(
+                "{}@{}",
+                spec.tokenizer_id, spec.tokenizer_revision
+            ),
+            preprocessing: PreprocessingDescriptorV2 {
+                pooling: spec.pooling,
+                normalization: Normalization::L2,
+                query_prefix: spec.query_prefix.to_string(),
+                document_prefix: spec.document_prefix.to_string(),
+                max_sequence: MaxSequencePolicy::Fixed(512),
+                truncation: TruncationBehavior::ModelDefault,
+                padding: PaddingBehavior::LongestInBatch,
+            },
+        },
+        spec.compatibility,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same content fingerprint for both specs: any ContractId difference
+    /// is then caused by the spec, not by the assets.
+    fn fixture_assets() -> VerifiedModelAssets {
+        VerifiedModelAssets::sealed_for_tests(
+            ArtifactFingerprint(
+                "aa523705556811ad95adc956fa18fc0f5e60d725ee3a3f1a1aa101a9d5e83dec".to_string(),
+            ),
+            3,
+        )
+    }
+
+    #[test]
+    fn e5_and_bge_contract_ids_differ() {
+        let assets = fixture_assets();
+        let e5 = build_contract(E5_SMALL_SPEC, &assets).expect("e5 contract must build");
+        let bge = build_contract(bge_small_zh_spec(), &assets).expect("bge contract must build");
+
+        assert_ne!(e5.contract_id(), bge.contract_id());
+        assert_eq!(
+            e5.output_compatibility_profile(),
+            OutputCompatibilityProfile::E5DenseF32V1
+        );
+        assert!(matches!(
+            bge.output_compatibility_profile(),
+            OutputCompatibilityProfile::Unverified(r)
+                if r.slot() == BGE_SMALL_ZH_UNVERIFIED_SLOT
+        ));
+    }
+
+    #[test]
+    fn bge_spec_dimension_512_and_pooling_cls() {
+        let spec = bge_small_zh_spec();
+        assert_eq!(spec.dimension, 512);
+        assert_eq!(BGE_SMALL_ZH_DIMENSION, 512);
+        assert_eq!(spec.pooling, Pooling::Cls);
+        assert_eq!(spec.query_prefix, "");
+        assert_eq!(spec.document_prefix, "");
+
+        let contract = build_contract(spec, &fixture_assets()).expect("bge contract must build");
+        assert_eq!(contract.output_dimension(), 512);
+        assert_eq!(contract.preprocessing().pooling, Pooling::Cls);
+        assert_eq!(contract.preprocessing().query_prefix, "");
+        assert_eq!(contract.preprocessing().document_prefix, "");
+    }
+
+    #[test]
+    fn e5_spec_unchanged_by_bge_support() {
+        let spec = E5_SMALL_SPEC;
+        assert_eq!(spec.model_id, "intfloat/multilingual-e5-small");
+        assert_eq!(spec.revision, E5_SMALL_MODEL_REVISION);
+        assert_eq!(spec.dimension, E5_SMALL_DIMENSION);
+        assert_eq!(spec.dimension, 384);
+        assert_eq!(spec.pooling, Pooling::Mean);
+        assert_eq!(spec.query_prefix, "query: ");
+        assert_eq!(spec.document_prefix, "passage: ");
+        assert_eq!(spec.tokenizer_id, "intfloat/multilingual-e5-small");
+        assert_eq!(spec.tokenizer_revision, E5_SMALL_TOKENIZER_REVISION);
+        assert_eq!(
+            spec.compatibility,
+            OutputCompatibilityProfile::E5DenseF32V1
+        );
+
+        let metadata = build_metadata(spec, fixture_assets().fingerprint().clone());
+        assert_eq!(metadata.dimension, 384);
+        assert_eq!(metadata.config.pooling, Pooling::Mean);
+        assert_eq!(metadata.config.query_prefix, "query: ");
+        assert_eq!(metadata.config.document_prefix, "passage: ");
+        assert_eq!(metadata.config.tokenizer_id, "intfloat/multilingual-e5-small");
+        assert_eq!(metadata.config.tokenizer_revision, E5_SMALL_TOKENIZER_REVISION);
     }
 }
