@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1679,6 +1679,44 @@ fn apply_v40(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v41：角色对他人状态的提议，等主人审核后才落地。
+///
+/// 提议自带 before / after：主人点「允许」就把 after 写进客观状态层，
+/// 不必再让 StateLLM 猜一遍；点「交由状态模型」则把提议塞进 job payload
+/// 交给 StateLLM 重新审理。提议本身不是状态变更，所以不碰静默计数 ——
+/// 只有审核真正落地时才由审批路径调用 note_state_change。
+fn apply_v41(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_state_changes (
+             id           INTEGER PRIMARY KEY AUTOINCREMENT,
+             session      TEXT    NOT NULL,
+             target_id    TEXT    NOT NULL,
+             field        TEXT    NOT NULL CHECK (field IN ('health','position')),
+             before_value TEXT    NOT NULL,
+             after_value  TEXT    NOT NULL,
+             reason       TEXT    NOT NULL DEFAULT '',
+             proposed_by  TEXT    NOT NULL,
+             proposed_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_pending_state_changes_session
+             ON pending_state_changes(session);",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v41 快路径守卫：user_version 已是 41，但表被外力删掉时仍需重建。
+fn v41_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pending_state_changes'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
 /// 最早建的世界，没有就 `None`。迁移用它决定旧链的归属。
 fn earliest_session(tx: &rusqlite::Transaction<'_>) -> Result<Option<String>, StoreError> {
     if !table_exists(tx, "sessions")? {
@@ -2506,7 +2544,11 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
         // its own reader. That surfaced as `database is locked` on open rather
         // than on the write that was blocked in the first place, which points
         // at the wrong line entirely.
-        v if v == SCHEMA_VERSION && v18_objects_present(conn)? && v39_objects_present(conn)? => {
+        v if v == SCHEMA_VERSION
+            && v18_objects_present(conn)?
+            && v39_objects_present(conn)?
+            && v41_objects_present(conn)? =>
+        {
             Ok(())
         }
         v if (0..SCHEMA_VERSION).contains(&v) || v == SCHEMA_VERSION => {
@@ -2622,6 +2664,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v38(&tx)?;
                     apply_v39(&tx)?;
                     apply_v40(&tx)?;
+                    apply_v41(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

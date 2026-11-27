@@ -3118,6 +3118,113 @@ impl SqliteCharacterMemoryRepository {
             },
         ))
     }
+
+    /// Stage a character's proposal to change another character's state.
+    /// The proposal is not applied here — only the owner's approval writes
+    /// the objective state layer. Returns the new row id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_pending_state_change(
+        &self,
+        session: &str,
+        target_id: &str,
+        field: &str,
+        before: &str,
+        after: &str,
+        reason: &str,
+        proposed_by: &str,
+    ) -> Result<i64, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO pending_state_changes \
+             (session, target_id, field, before_value, after_value, reason, proposed_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![session, target_id, field, before, after, reason, proposed_by],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// All state proposals in a world, newest first.
+    pub fn list_pending_state_changes(
+        &self,
+        session: &str,
+    ) -> Result<Vec<PendingStateChange>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session, target_id, field, before_value, after_value, \
+                 reason, proposed_by, proposed_at FROM pending_state_changes \
+                 WHERE session = ?1 ORDER BY id DESC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session], |r| {
+                Ok(PendingStateChange {
+                    id: r.get(0)?,
+                    session: r.get(1)?,
+                    target_id: r.get(2)?,
+                    field: r.get(3)?,
+                    before_value: r.get(4)?,
+                    after_value: r.get(5)?,
+                    reason: r.get(6)?,
+                    proposed_by: r.get(7)?,
+                    proposed_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn reject_pending_state_change(
+        &self,
+        session: &str,
+        id: i64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM pending_state_changes WHERE session = ?1 AND id = ?2",
+            params![session, id],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Replace the proposed after-value (the "编辑" branch of approval).
+    pub fn edit_pending_state_change(
+        &self,
+        session: &str,
+        id: i64,
+        after: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE pending_state_changes SET after_value = ?3 WHERE session = ?1 AND id = ?2",
+            params![session, id, after],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+}
+
+/// 一条待主人审核的「角色改他人状态」提议。
+///
+/// before / after 都是字符串：健康存 `Normal/Injured/...`，位置存
+/// `界/域/场[/处]`。提议不落地，只有主人允许或交由状态模型裁决后才写状态层。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingStateChange {
+    pub id: i64,
+    pub session: String,
+    pub target_id: String,
+    pub field: String,
+    pub before_value: String,
+    pub after_value: String,
+    pub reason: String,
+    pub proposed_by: String,
+    pub proposed_at: String,
 }
 
 /// One Chat→Memory mark, as the write LLM sees it.

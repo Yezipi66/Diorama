@@ -552,6 +552,91 @@ pub const SELF_POSITION_MARKER_OPEN: &str = "[[DIO_SELF_POSITION:";
 /// Closing delimiter of the internal move marker.
 pub const SELF_POSITION_MARKER_CLOSE: &str = "]]";
 
+/// Opening delimiter of the cross-character state proposal marker.
+/// Unlike `set_own_*`, a proposal never writes state itself — it is staged
+/// for the owner to allow, edit, reject, or hand to the state model.
+pub const STATE_PROPOSAL_MARKER_OPEN: &str = "[[DIO_STATE_PROPOSAL:";
+/// Closing delimiter of the cross-character state proposal marker.
+pub const STATE_PROPOSAL_MARKER_CLOSE: &str = "]]";
+
+/// Which objective field a proposal asks to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateProposalField {
+    Health,
+    Position,
+}
+
+impl StateProposalField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Health => "health",
+            Self::Position => "position",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "health" => Some(Self::Health),
+            "position" => Some(Self::Position),
+            _ => None,
+        }
+    }
+}
+
+/// One character's proposal to change another character's state.
+///
+/// The proposer is not part of the JSON body: the parser binds it to the
+/// speaking character, so a forged marker cannot claim somebody else asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateProposalAction {
+    pub target: CharacterId,
+    pub field: StateProposalField,
+    pub before: String,
+    pub after: String,
+    pub reason: String,
+}
+
+/// Render a proposal as the marker the engine intercepts.
+pub fn state_proposal_marker(action: &StateProposalAction) -> Option<String> {
+    if action.before.trim().is_empty() || action.after.trim().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{STATE_PROPOSAL_MARKER_OPEN}{}{STATE_PROPOSAL_MARKER_CLOSE}",
+        serde_json::json!({
+            "target_id": action.target.as_str(),
+            "field": action.field.as_str(),
+            "before": action.before,
+            "after": action.after,
+            "reason": action.reason,
+        })
+    ))
+}
+
+/// Parse a proposal marker back into an action. `self_id` is ignored as a
+/// target: a character cannot propose a change to its own state this way.
+pub fn parse_state_proposal_marker(text: &str, self_id: &CharacterId) -> Option<StateProposalAction> {
+    let start = text.find(STATE_PROPOSAL_MARKER_OPEN)? + STATE_PROPOSAL_MARKER_OPEN.len();
+    let end = start + text[start..].rfind(STATE_PROPOSAL_MARKER_CLOSE)?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
+    let target = CharacterId::new(body.get("target_id")?.as_str()?);
+    if target == *self_id {
+        return None;
+    }
+    let field = StateProposalField::parse(body.get("field")?.as_str()?)?;
+    let before = body.get("before")?.as_str()?.trim().to_string();
+    let after = body.get("after")?.as_str()?.trim().to_string();
+    if before.is_empty() || after.is_empty() {
+        return None;
+    }
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(StateProposalAction { target, field, before, after, reason })
+}
+
 /// A character's request to stand somewhere.
 ///
 /// The counterpart of [`SelfStateAction`]: the model says where it is going,
@@ -818,6 +903,42 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                     name: "timing",
                     description: "now 或 after_reply（默认 after_reply）".into(),
                     required: false,
+                    kind: ParamKind::String,
+                },
+            ],
+        ),
+        ToolSpec::with_params(
+            "propose_character_state",
+            "提议改变另一个角色的健康或位置（只登记，等待主人审核；不能改自己）",
+            vec![
+                ParamSpec {
+                    name: "target_id",
+                    description: "要改的角色 ID（如 char_00000102）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "field",
+                    description: "字段：health（健康）或 position（位置）".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "before",
+                    description: "改动前的值；健康写 normal/injured 等，位置写 界/域/场".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "after",
+                    description: "提议改成的值，格式与 before 相同".into(),
+                    required: true,
+                    kind: ParamKind::String,
+                },
+                ParamSpec {
+                    name: "reason",
+                    description: "为什么提议这次改动".into(),
+                    required: true,
                     kind: ParamKind::String,
                 },
             ],
@@ -1148,6 +1269,14 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
                 reason,
             ),
             _ => (false, "缺少 status 或 reason 参数".into()),
+        },
+        "propose_character_state" => match (
+            call.arg_str("target_id"), call.arg_str("field"),
+            call.arg_str("before"), call.arg_str("after"), call.arg_str("reason"),
+        ) {
+            (Some(target), Some(field), Some(before), Some(after), Some(reason)) =>
+                propose_character_state(ctx, target, field, before, after, reason),
+            _ => (false, "缺少 target_id、field、before、after 或 reason 参数".into()),
         },
         "set_own_position" => match (
             call.arg_str("realm"),
@@ -1665,6 +1794,60 @@ fn mark_for_memory(ctx: &ChatToolContext<'_>, text: &str, reason: &str) -> (bool
     {
         Ok(()) => (true, "已标记（记忆系统会在下次回想时评估）".into()),
         Err(e) => (false, format!("标记失败：{e}")),
+    }
+}
+
+/// Stage a proposal to change another character's objective state.
+///
+/// This tool never writes state — it only returns a marker the chat loop
+/// intercepts and files as a pending change. The owner decides: allow (write
+/// the `after` value directly), edit then allow, reject, or hand to the state
+/// model for a fresh review. Keeping the write out of the tool is what makes
+/// "a character cannot change another character" still true at this layer.
+fn propose_character_state(
+    ctx: &ChatToolContext<'_>,
+    target_id: &str,
+    field: &str,
+    before: &str,
+    after: &str,
+    reason: &str,
+) -> (bool, String) {
+    let target = CharacterId::new(target_id.trim());
+    if target == *ctx.self_id {
+        return (false, "不能提议改变自己的状态；修改自己请用 set_own_state".into());
+    }
+    if !ctx.roster.iter().any(|(id, ..)| *id == target) {
+        return (false, format!("这个角色不在当前场景：{target}"));
+    }
+    let Some(parsed_field) = StateProposalField::parse(field) else {
+        return (false, format!("无效字段 '{field}'；只能是 health 或 position"));
+    };
+    match parsed_field {
+        StateProposalField::Health => {
+            if parse_health_status(before).is_none() || parse_health_status(after).is_none() {
+                return (false, format!("无效状态值；合法值：{LEGAL_STATUSES}"));
+            }
+        }
+        StateProposalField::Position => {
+            let valid = |v: &str| {
+                let parts: Vec<&str> = v.trim().split('/').collect();
+                (3..=4).contains(&parts.len()) && parts.iter().take(3).all(|p| !p.trim().is_empty())
+            };
+            if !valid(before) || !valid(after) {
+                return (false, "位置须写成 界/域/场 或 界/域/场/处，前三段不能为空".into());
+            }
+        }
+    }
+    let action = StateProposalAction {
+        target,
+        field: parsed_field,
+        before: before.trim().to_string(),
+        after: after.trim().to_string(),
+        reason: reason.trim().to_string(),
+    };
+    match state_proposal_marker(&action) {
+        Some(marker) => (true, marker),
+        None => (false, "当前构建无法表示该提议".into()),
     }
 }
 
@@ -2606,10 +2789,12 @@ mod tests {
         // 14 → 15 with the role-anchor writer, 15 → 16 with the move, 16 → 17
         // with `request_card_generation`, 17 → 18 with `recall_world_lorebook`
         // (the read-back channel for the stance a character wrote itself — a
-        // writer with no reader is a memory nobody consults). Literal on
-        // purpose: see `pre_speech_self_check.rs` for why a count derived from a
-        // production constant could not catch the commit that added this tool.
-        assert_eq!(specs.len(), 18);
+        // writer with no reader is a memory nobody consults), 18 → 19 with
+        // `propose_character_state` (a proposal about someone else, staged for
+        // the owner — not a state write). Literal on purpose: see
+        // `pre_speech_self_check.rs` for why a count derived from a production
+        // constant could not catch the commit that added this tool.
+        assert_eq!(specs.len(), 19);
         for name in [
             "perceive_nearby",
             "observe_target",
@@ -2626,6 +2811,7 @@ mod tests {
             "set_own_principles",
             "set_own_long_term_goals",
             "set_own_position",
+            "propose_character_state",
         ] {
             assert!(specs.iter().any(|s| s.name == name), "missing spec {name}");
         }
@@ -2663,6 +2849,69 @@ mod tests {
         assert_eq!(action.health, HealthStatus::Injured);
         assert_eq!(action.timing, SelfStateTiming::Now);
         assert_eq!(action.reason, "被刀划伤");
+    }
+
+    #[test]
+    fn a_cross_character_proposal_stages_a_marker_without_writing_state() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let other = CharacterId::new("char_00000102");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("propose_character_state", json!({
+                "target_id": other.as_str(), "field": "health",
+                "before": "normal", "after": "injured", "reason": "他挡了一箭"
+            })),
+        );
+        assert!(ok, "{text}");
+        assert!(text.starts_with(STATE_PROPOSAL_MARKER_OPEN), "{text}");
+
+        let action = parse_state_proposal_marker(&text, &painter)
+            .expect("proposal marker must round-trip");
+        assert_eq!(action.target, other);
+        assert_eq!(action.field, StateProposalField::Health);
+        assert_eq!(action.before, "normal");
+        assert_eq!(action.after, "injured");
+        assert_eq!(action.reason, "他挡了一箭");
+
+        // The tool itself wrote nothing: the repo is a read-only reference,
+        // and the marker is only staged for the chat loop to file.
+        assert!(
+            repo.list_pending_state_changes(session.as_str())
+                .map(|rows| rows.is_empty())
+                .unwrap_or(false),
+            "the tool must not write pending directly"
+        );
+    }
+
+    #[test]
+    fn a_proposal_cannot_target_self_or_use_an_unknown_field() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let other = CharacterId::new("char_00000102");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+
+        let (ok, _) = execute_chat_tool(
+            &mut c,
+            &call("propose_character_state", json!({
+                "target_id": painter.as_str(), "field": "health",
+                "before": "normal", "after": "injured", "reason": "自己"
+            })),
+        );
+        assert!(!ok, "self-target must be refused");
+
+        let (ok, _) = execute_chat_tool(
+            &mut c,
+            &call("propose_character_state", json!({
+                "target_id": other.as_str(), "field": "memory",
+                "before": "a", "after": "b", "reason": "未知字段"
+            })),
+        );
+        assert!(!ok, "unknown field must be refused");
     }
 
     #[test]

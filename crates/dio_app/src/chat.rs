@@ -3237,6 +3237,100 @@ where
             continue;
         }
 
+        // 跨角色状态提议的审核命令。
+        //  `/state pending` 列出；`/state approve <id> [新值]` 允许（可改值）；
+        //  `/state reject <id>` 拒绝。允许时直接用提议带的 after 值落地，
+        //  不经过 StateLLM —— 这是主人裁决，模型只负责提议。
+        if said == "/state" || said == "/state pending" {
+            let pending = repo
+                .list_pending_state_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审核提议: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（没有待审核的状态提议）").map_err(io_failed)?;
+            } else {
+                writeln!(out, "━━━ 待审核状态提议 ━━━").map_err(io_failed)?;
+                for q in &pending {
+                    writeln!(out, "#{} {} → {} / {}：{} → {}（提议人 {}）", q.id,
+                        q.proposed_by, q.target_id, q.field, q.before_value,
+                        q.after_value, q.reason).map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = said.strip_prefix("/state approve ") {
+            let mut parts = rest.splitn(2, ' ');
+            let id = crate::slash::parse_id(parts.next().unwrap_or(""))
+                .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;
+            let edited = parts.next().map(str::trim).filter(|s| !s.is_empty());
+            let pending = repo
+                .list_pending_state_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审核提议: {e}")))?;
+            let Some(q) = pending.into_iter().find(|x| x.id == id) else {
+                writeln!(out, "（没有编号 {} 的提议）", id).map_err(io_failed)?;
+                continue;
+            };
+            let after = edited.unwrap_or(&q.after_value).to_string();
+            let target = dio_core::session::CharacterId::new(&q.target_id);
+            let reason = format!("主人批准状态提议 #{}：{}", q.id, q.reason);
+            let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+            match q.field.as_str() {
+                "health" => {
+                    let health = dio_store::sqlite::health_from_str(&after);
+                    kernel.set_health(&target, health)
+                        .map_err(|e| AppError::Turn(format!("无法设置健康：{e}")))?;
+                    repo.save_character_state(&resolved.session, &target, None, Some(health))
+                        .map_err(|e| AppError::Turn(format!("无法保存健康：{e}")))?;
+                    if let Ok(pos) = kernel.position(&target) {
+                        repo.append_state_history_at(
+                            &resolved.session, &target, health, &pos, &reason, at_seq,
+                        ).map_err(|e| AppError::Turn(format!("无法记录状态历史：{e}")))?;
+                    }
+                    if dio_core::session::position::is_communicative(health) {
+                        director.add_character(target.clone());
+                    } else {
+                        director.remove_character(&target);
+                    }
+                }
+                "position" => {
+                    let parts: Vec<&str> = after.split('/').collect();
+                    if parts.len() < 3 || parts.iter().take(3).any(|p| p.trim().is_empty()) {
+                        writeln!(out, "（位置须写成 界/域/场 或 界/域/场/处）").map_err(io_failed)?;
+                        continue;
+                    }
+                    let mut pos = CharacterPosition::new(parts[0], parts[1], parts[2]);
+                    if parts.len() == 4 {
+                        pos = pos.with_detail(parts[3]);
+                    }
+                    kernel.set_position(&target, pos.clone())
+                        .map_err(|e| AppError::Turn(format!("无法移动：{e}")))?;
+                    repo.save_character_state(&resolved.session, &target, Some(&pos), None)
+                        .map_err(|e| AppError::Turn(format!("无法保存位置：{e}")))?;
+                    let health = kernel.health(&target)
+                        .unwrap_or(dio_core::session::position::HealthStatus::Normal);
+                    repo.append_state_history_at(
+                        &resolved.session, &target, health, &pos, &reason, at_seq,
+                    ).map_err(|e| AppError::Turn(format!("无法记录位置历史：{e}")))?;
+                }
+                _ => {
+                    writeln!(out, "（不支持的提议字段）").map_err(io_failed)?;
+                    continue;
+                }
+            }
+            let _ = repo.note_state_change(&resolved.session);
+            repo.reject_pending_state_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法清除提议：{e}")))?;
+            writeln!(out, "✓ 已批准状态提议 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+        if let Some(rest) = said.strip_prefix("/state reject ") {
+            let id = crate::slash::parse_id(rest.trim())
+                .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;
+            repo.reject_pending_state_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法驳回提议：{e}")))?;
+            writeln!(out, "✗ 已驳回状态提议 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+
         if said == "/pending" {
             let pending = repo
                 .list_pending_map_changes(resolved.session.as_str())
@@ -5048,6 +5142,11 @@ where
             // permanent fact about something the user never saw.
             let mut deferred_self_memory: Option<crate::chat_tools::SelfMemoryWrite> = None;
 
+            // 角色 A 提议改角色 B 的状态：只登记，回复落盘后写 pending。
+            // 与自写状态分开：提议不落地，只有主人审核后才改客观状态层。
+            let mut deferred_state_proposals: Vec<crate::chat_tools::StateProposalAction> =
+                Vec::new();
+
             // Tool call metadata accumulated across all iterations of this
             // reply, persisted with the character turn so the front-end
             // can show what tools were called.
@@ -5515,6 +5614,28 @@ where
                                 continue;
                             }
                         }
+                        // 跨角色状态提议：只 stage，不落地。marker 换成短 ack，
+                        // 回复落盘后才写 pending 表等主人审核。
+                        if ok {
+                            if let Some(proposal) =
+                                crate::chat_tools::parse_state_proposal_marker(
+                                    &result, &target_character,
+                                )
+                            {
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(
+                                        call, true, "（提议已记录，等待主人审核）",
+                                    )
+                                );
+                                if !deferred_state_proposals.iter().any(|x| {
+                                    x.target == proposal.target && x.field == proposal.field
+                                }) {
+                                    deferred_state_proposals.push(proposal);
+                                }
+                                continue;
+                            }
+                        }
                         answer!(ok, crate::tool_call::render_tool_result(call, ok, &result));
                     }
 
@@ -5923,6 +6044,22 @@ where
                     Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
                 }
                 let _ = repo.note_state_change(&resolved.session);
+            }
+
+            // 跨角色状态提议落地为待审核项。提议本身不是状态变更，
+            // 所以这里不 note_state_change —— 只有主人批准落地时才重置计数。
+            for proposal in std::mem::take(&mut deferred_state_proposals) {
+                if let Err(e) = repo.add_pending_state_change(
+                    resolved.session.as_str(),
+                    proposal.target.as_str(),
+                    proposal.field.as_str(),
+                    &proposal.before,
+                    &proposal.after,
+                    &proposal.reason,
+                    target_character.as_str(),
+                ) {
+                    eprintln!("⚠ 无法登记状态提议：{e}");
+                }
             }
 
             //  debt-2 phase 5: apply the owner's own relationship update.
