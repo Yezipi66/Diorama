@@ -397,6 +397,9 @@ pub struct ChatArgs {
     /// time is exactly how a stored preference gets silently ignored. The flag
     /// wins — it is an override for one process, which is what a flag is for.
     pub window: Option<usize>,
+    /// StateLLM 静默触发的轮数阈值。缺省取
+    /// [`crate::config::STATE_LLM_QUIET_ROUNDS`]；测试可设为 1 让结算每轮触发。
+    pub state_quiet_rounds: Option<u32>,
     /// Database path override.
     pub store: Option<String>,
     /// Where to append a readable record of every extraction, if anywhere.
@@ -443,6 +446,7 @@ impl ChatArgs {
         let mut session: Option<String> = None;
         let mut new_story = false;
         let mut window: Option<String> = None;
+        let mut state_quiet_rounds: Option<String> = None;
         let mut store: Option<String> = None;
         let mut dump: Option<String> = None;
         let mut dump_chat: Option<String> = None;
@@ -464,6 +468,10 @@ impl ChatArgs {
                 "--user" => user = Some(crate::value_after(args, i, "--user")?),
                 "--session" => session = Some(crate::value_after(args, i, "--session")?),
                 "--window" => window = Some(crate::value_after(args, i, "--window")?),
+                "--state-quiet-rounds" => {
+                    state_quiet_rounds =
+                        Some(crate::value_after(args, i, "--state-quiet-rounds")?)
+                }
                 "--store" => store = Some(crate::value_after(args, i, "--store")?),
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
                 "--dump-chat" => {
@@ -606,6 +614,13 @@ impl ChatArgs {
             session,
             new_story,
             window,
+            state_quiet_rounds: state_quiet_rounds
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<u32>())
+                .transpose()
+                .map_err(|e| AppError::Usage(format!("--state-quiet-rounds: {e}")))?,
             store,
             dump,
             dump_chat,
@@ -3275,7 +3290,9 @@ where
             let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
             match q.field.as_str() {
                 "health" => {
-                    let health = dio_store::sqlite::health_from_str(&after);
+                    let health = crate::chat_tools::parse_health_status(&after).ok_or_else(|| {
+                        AppError::Turn(format!("无效健康值：{after}"))
+                    })?;
                     kernel.set_health(&target, health)
                         .map_err(|e| AppError::Turn(format!("无法设置健康：{e}")))?;
                     repo.save_character_state(&resolved.session, &target, None, Some(health))
@@ -6527,7 +6544,10 @@ where
                 eprintln!("⚠ 读取状态静默轮数失败：{e}");
                 0
             });
-        let state_due = quiet_rounds >= crate::config::STATE_LLM_QUIET_ROUNDS;
+        let quiet_threshold = args
+            .state_quiet_rounds
+            .unwrap_or(crate::config::STATE_LLM_QUIET_ROUNDS);
+        let state_due = quiet_rounds >= quiet_threshold;
         if !state_due {
             if let Err(e) = repo.bump_quiet_rounds(&resolved.session) {
                 eprintln!("⚠ 记录状态静默轮数失败：{e}");

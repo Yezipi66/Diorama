@@ -96,7 +96,12 @@ const LEGAL_STATUSES: &str = "normal/injured/unconscious/dead/sleeping";
 /// Strict status parser: no silent mapping, no fuzzy matching.
 ///
 /// An unknown status is rejected with the legal values spelled out, never guessed.
-fn parse_health_status(raw: &str) -> Option<HealthStatus> {
+/// Strict, case-insensitive health parser shared with the approval path.
+///
+/// Proposal values come from the model as lowercase (`injured`), while stored
+/// rows spell them capitalized (`Injured`). Both must resolve to the same
+/// status or an approved proposal would silently land as `Normal`.
+pub fn parse_health_status(raw: &str) -> Option<HealthStatus> {
     match raw.trim().to_lowercase().as_str() {
         "normal" => Some(HealthStatus::Normal),
         "injured" => Some(HealthStatus::Injured),
@@ -562,11 +567,14 @@ pub const STATE_PROPOSAL_MARKER_CLOSE: &str = "]]";
 /// Which objective field a proposal asks to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateProposalField {
+    /// 健康：提议把目标改成另一档健康值。
     Health,
+    /// 位置：提议把目标移到另一个地点。
     Position,
 }
 
 impl StateProposalField {
+    /// 存进 pending 表的字段名：health / position。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Health => "health",
@@ -574,6 +582,7 @@ impl StateProposalField {
         }
     }
 
+    /// 严格解析字段名，未知值一律拒绝。
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "health" => Some(Self::Health),
@@ -589,10 +598,15 @@ impl StateProposalField {
 /// speaking character, so a forged marker cannot claim somebody else asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateProposalAction {
+    /// 被提议改动的对象。
     pub target: CharacterId,
+    /// 被提议改动的字段。
     pub field: StateProposalField,
+    /// 改动前的客观值。
     pub before: String,
+    /// 提议改成的客观值。
     pub after: String,
+    /// 角色给出的理由。
     pub reason: String,
 }
 
