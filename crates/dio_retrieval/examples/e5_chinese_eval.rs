@@ -193,6 +193,7 @@ where
         card,
         inputs(),
         None,
+        None,
     )
     .map_err(|e| format!("[{label}] pipeline failed: {e:?}"))?;
 
@@ -306,6 +307,7 @@ where
         &ch,
         card,
         inputs(),
+        None,
         None,
     )
     .map_err(|e| format!("[{label}] repeat pipeline failed: {e:?}"))?;

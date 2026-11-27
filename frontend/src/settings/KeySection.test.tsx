@@ -51,6 +51,7 @@ function settings(overrides: Partial<AppSettingsDto> = {}): AppSettingsDto {
     state_retry_delay_ms: 1000,
     chat_thinking: false,
     no_reply_notice: "此刻没有可回应的角色。",
+    semantic_recall_threshold: 0.5,
 card_tool_enabled: true,
 portrait_endpoint: "",
 portrait_workflow: "",

@@ -16,6 +16,7 @@ if (!Element.prototype.scrollIntoView) {
 const getSettings = vi.fn();
 const saveSettings = vi.fn();
 const listPromptTemplates = vi.fn();
+const getSemanticModelStatus = vi.fn();
 
 vi.mock("../api", () => ({
   getSettings: () => getSettings(),
@@ -31,6 +32,9 @@ vi.mock("../api", () => ({
       user_cards: [],
       characters: [],
     }),
+  getSemanticModelStatus: () => getSemanticModelStatus(),
+  downloadSemanticModel: () => Promise.resolve(),
+  deleteSemanticModel: () => Promise.resolve(),
 }));
 
 const BASE = {
@@ -54,6 +58,7 @@ const BASE = {
   divergence_threshold: 10,
   self_write_rounds: 50,
   no_reply_notice: "此刻没有可回应的角色。",
+  semantic_recall_threshold: 0.5,
 card_tool_enabled: true,
 portrait_endpoint: "",
 portrait_workflow: "",
@@ -67,6 +72,14 @@ beforeEach(() => {
   saveSettings.mockResolvedValue(undefined);
   listPromptTemplates.mockReset();
   listPromptTemplates.mockResolvedValue([]);
+  getSemanticModelStatus.mockReset();
+  getSemanticModelStatus.mockResolvedValue({
+    platform: "desktop",
+    supported: true,
+    active: false,
+    model: { installed: false, path: null, files: [], bytes: 0 },
+    runtime: { installed: false, variant: null, path: null, bytes: 0 },
+  });
 });
 
 async function openPage(label: string) {
@@ -224,6 +237,39 @@ describe("系统页数值控件接线", () => {
       target: { value: "abc" },
     });
     const save = pageSave("director");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
+  });
+
+  it("语义召回页说明召回方式并展示实测门槛", async () => {
+    await openPage("语义召回模型");
+    const page = screen.getByTestId("settings-page-semantic-model");
+    const text = page.textContent ?? "";
+    expect(text).toContain("L2 归一化");
+    expect(text).toContain("余弦相似度");
+    expect(text).toContain("最多 5 条进入对话");
+    expect(text).toContain("正确召回 15 条，误召回 0 条");
+    expect((screen.getByTestId("field-semantic-recall-threshold") as HTMLInputElement).value).toBe("0.5");
+  });
+
+  it("修改召回门槛后整包回传，其它字段原样保留", async () => {
+    await openPage("语义召回模型");
+    fireEvent.change(screen.getByTestId("field-semantic-recall-threshold"), {
+      target: { value: "0.62" },
+    });
+    fireEvent.click(pageSave("semantic-model"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.semantic_recall_threshold).toBe(0.62);
+    expect(payload.history_window).toBe(20);
+    expect(payload.no_reply_notice).toBe("此刻没有可回应的角色。");
+  });
+
+  it("召回门槛低于实测下界时禁用保存", async () => {
+    await openPage("语义召回模型");
+    fireEvent.change(screen.getByTestId("field-semantic-recall-threshold"), {
+      target: { value: "0.1" },
+    });
+    const save = pageSave("semantic-model");
     await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
   });
 });

@@ -49,6 +49,13 @@ impl ScorePolicy {
     pub fn admits(self, raw_cosine: f32) -> bool {
         self.score(raw_cosine) >= self.threshold
     }
+
+    /// Replace only the admission threshold. The score transform stays with
+    /// the model: a user knob must never change how a cosine is interpreted,
+    /// only how conservative the admission is.
+    pub fn with_threshold(self, threshold: f32) -> Self {
+        Self { threshold, ..self }
+    }
 }
 
 /// e5 compresses cosine into [0.80, 0.95]; squaring spreads to [0.64, 0.90].
@@ -148,6 +155,9 @@ pub fn retrieve_and_render_alpha<S, A, N>(
     // passes. Both retrieval paths must carry it or the character's opinion
     // would depend on which one ran.
     role_world: Option<String>,
+    // User-configured admission threshold. `None` keeps the model's measured
+    // policy. Only the threshold is replaced, never the score transform.
+    threshold_override: Option<f32>,
 ) -> Result<B6c2AlphaOutcome, B6cError>
 where
     S: ActiveMemoryHeadSource + ?Sized,
@@ -308,7 +318,10 @@ where
     //   fitted to that distribution.
     const SEMANTIC_TOP_K: usize = 5;
 
-    let policy = score_policy_for(adapter.metadata().model_id.as_str());
+    let mut policy = score_policy_for(adapter.metadata().model_id.as_str());
+    if let Some(threshold) = threshold_override {
+        policy = policy.with_threshold(threshold);
+    }
 
     let mut semantic_ranked_universe = Vec::new();
     let mut semantic_entries: Vec<SemanticEntry> = Vec::new();
@@ -449,5 +462,20 @@ mod score_policy_tests {
         // Unknown and the historical e5 model both keep the old behaviour.
         assert_eq!(score_policy_for("intfloat/multilingual-e5-small"), E5_SCORE_POLICY);
         assert_eq!(score_policy_for("some-future-model"), E5_SCORE_POLICY);
+    }
+
+    #[test]
+    fn threshold_override_changes_admission_not_the_score_transform() {
+        // Raising the bge threshold makes a previously admitted match fail.
+        let stricter = BGE_SCORE_POLICY.with_threshold(0.8);
+        assert_eq!(stricter.square, BGE_SCORE_POLICY.square);
+        assert!(BGE_SCORE_POLICY.admits(0.6586));
+        assert!(!stricter.admits(0.6586));
+
+        // An override on e5 must not turn it into raw cosine: 0.6 raw clears a
+        // 0.5 threshold, but squaring keeps it at 0.36, so it must still fail.
+        let e5_overridden = E5_SCORE_POLICY.with_threshold(0.5);
+        assert!(e5_overridden.square);
+        assert!(!e5_overridden.admits(0.6));
     }
 }

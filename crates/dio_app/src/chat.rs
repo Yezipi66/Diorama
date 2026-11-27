@@ -4882,8 +4882,17 @@ where
             // supplied by the user, so absence is a normal state, not an error.
             // Any semantic failure degrades to lexical below; nothing about the
             // backend is written into the conversation stream.
-            let embedding = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_bge_from_env()
-                .or_else(|_| dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env());
+            // 用户门槛只对 bge 生效：e5 的平方余弦分布与 bge 的原始余弦不在
+            // 同一区间，套用 bge 的门槛会让几乎所有记忆都通过，等于关掉精度
+            // 优先。e5 因此沿用其独立实测门槛，不受这个设置项影响。
+            let bge = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_bge_from_env();
+            let (embedding, threshold_override) = match bge {
+                Ok(bge) => (Ok(bge), Some(settings.semantic_recall_threshold)),
+                Err(_) => (
+                    dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_from_env(),
+                    None,
+                ),
+            };
             //  Phase 5.1: kept aside so it can be written once this turn has an
             // id to be filed under. The character's turn row is minted after the
             // model answers, so nothing at this point in the loop knows the turn
@@ -4903,6 +4912,7 @@ where
                             &card,
                             inputs.clone(),
                             role_world.clone(),
+                            threshold_override,
                         );
                     match alpha_outcome {
                         Ok(outcome) => {

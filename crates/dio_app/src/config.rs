@@ -134,6 +134,20 @@ pub const ENV_SELF_WRITE_ROUNDS: &str = "DIORAMA_SELF_WRITE_ROUNDS";
 /// wants the tool without typing fifty exchanges sets.
 pub const ENV_ROLE_ANCHOR_UNLOCK_TURN: &str = "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN";
 
+/// Environment variable overriding [`Settings::semantic_recall_threshold`].
+///
+/// The admission threshold for semantic recall. It is a tuning knob, so a
+/// value that can only be changed by editing source is not a knob. Stored in
+/// `env.conf` by the settings page and read back by the next chat process.
+pub const ENV_SEMANTIC_RECALL_THRESHOLD: &str = "DIORAMA_SEMANTIC_RECALL_THRESHOLD";
+
+/// Measured default for [`Settings::semantic_recall_threshold`].
+///
+/// `dio_retrieval`'s five-genre RP probe (`tests/rp_threshold_probe.rs`) puts
+/// the lowest correct match at 0.543 and the highest wrong match at 0.453 on
+/// raw bge cosine. 0.5 is the widest zero-false-recall point between them.
+pub const DEFAULT_SEMANTIC_RECALL_THRESHOLD: f32 = 0.5;
+
 /// The shipped default for [`Settings::role_anchor_unlock_turn`].
 ///
 /// Fifty user turns. Below that, a role has not had time to become anything
@@ -632,6 +646,12 @@ pub struct Settings {
     ///
     /// Defaults to [`crate::multi_char::DEFAULT_DECAY_FACTOR`].
     pub decay_factor: f64,
+    /// Admission threshold for semantic recall on the bge model.
+    ///
+    /// A memory is recalled only when its score reaches this value. Raising it
+    /// makes recall more conservative: a wrong recall is worse than no recall.
+    /// The e5 model keeps its own measured threshold and is not affected.
+    pub semantic_recall_threshold: f32,
     /// Reply strategy for multi-character mode: which character speaks next.
     ///
     /// `Natural` (default) lets the director LLM or round-robin decide;
@@ -705,6 +725,7 @@ impl Default for Settings {
             self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
             hard_cap: crate::multi_char::DEFAULT_HARD_CAP,
             decay_factor: crate::multi_char::DEFAULT_DECAY_FACTOR,
+            semantic_recall_threshold: DEFAULT_SEMANTIC_RECALL_THRESHOLD,
             reply_strategy: ReplyStrategy::default(),
             world_name: String::new(),
             unresolved_name: crate::display::UNRESOLVED.to_owned(),
@@ -879,6 +900,12 @@ impl Settings {
             decay_factor: var(ENV_DECAY_FACTOR)
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(d.decay_factor),
+            // No range check here either: an unusable or absent value falls
+            // back to the measured default rather than turning recall off.
+            semantic_recall_threshold: var(ENV_SEMANTIC_RECALL_THRESHOLD)
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|n| n.is_finite())
+                .unwrap_or(d.semantic_recall_threshold),
             reply_strategy: var(ENV_REPLY_STRATEGY)
                 .and_then(|s| ReplyStrategy::parse(&s))
                 .unwrap_or(d.reply_strategy),
@@ -1693,6 +1720,10 @@ mod tests {
             ),
             (ENV_HARD_CAP, "DIORAMA_HARD_CAP"),
             (ENV_DECAY_FACTOR, "DIORAMA_DECAY_FACTOR"),
+            (
+                ENV_SEMANTIC_RECALL_THRESHOLD,
+                "DIORAMA_SEMANTIC_RECALL_THRESHOLD",
+            ),
             (ENV_REPLY_STRATEGY, "DIORAMA_REPLY_STRATEGY"),
             (ENV_WORLD_NAME, "DIORAMA_WORLD_NAME"),
             (ENV_UNRESOLVED_NAME, "DIORAMA_UNRESOLVED_NAME"),
@@ -1780,6 +1811,24 @@ mod tests {
                 Settings::default().write_endpoint,
                 "blank={blank:?} must read as unset"
             );
+        }
+    }
+
+    /// The recall threshold follows the same rules as every other knob: a
+    /// usable value wins, junk and a blank fall back to the measured default.
+    #[test]
+    fn semantic_recall_threshold_reads_from_the_lookup() {
+        let custom = Settings::from_lookup(&|name| {
+            (name == ENV_SEMANTIC_RECALL_THRESHOLD).then(|| "0.62".to_owned())
+        });
+        assert_eq!(custom.semantic_recall_threshold, 0.62);
+
+        let default = Settings::default().semantic_recall_threshold;
+        for junk in ["", "  ", "not-a-number", "NaN", "Infinity"] {
+            let s = Settings::from_lookup(&|name| {
+                (name == ENV_SEMANTIC_RECALL_THRESHOLD).then(|| junk.to_owned())
+            });
+            assert_eq!(s.semantic_recall_threshold, default, "junk={junk:?}");
         }
     }
 

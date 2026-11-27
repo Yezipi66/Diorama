@@ -935,6 +935,9 @@ pub struct AppSettings {
     pub world_name: String,
     /// 这一轮一个角色都没说话时显示给玩家的一行提示。空串 = 不显示。
     pub no_reply_notice: String,
+    /// 语义召回的记忆相似度门槛。只对 bge 生效；e5 沿用其独立门槛。
+    #[serde(default = "default_semantic_recall_threshold")]
+    pub semantic_recall_threshold: f32,
     /// ⭐ 删对话时是否连该世界的记忆一起删（issue #54）。
     ///
     /// 默认开：删对话的语义是「这个世界不要了」，只删名字留下记忆会让人下次
@@ -965,6 +968,12 @@ fn default_history_window() -> u32 {
 /// `serde` 的默认值函数：见 `AppSettings::history_records_per_turn`。
 fn default_history_records_per_turn() -> u32 {
     dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32
+}
+
+/// `serde` 的默认值函数：见 `AppSettings::semantic_recall_threshold`。
+/// 老载荷缺这个字段时回到实测门槛，不是 0（0 = 全部召回）。
+fn default_semantic_recall_threshold() -> f32 {
+    dio_app::config::DEFAULT_SEMANTIC_RECALL_THRESHOLD
 }
 
 impl Default for AppSettings {
@@ -1016,6 +1025,7 @@ impl Default for AppSettings {
             world_name: String::new(),
             unresolved_name: dio_app::display::UNRESOLVED.to_owned(),
             no_reply_notice: dio_app::config::DEFAULT_NO_REPLY_NOTICE.to_owned(),
+            semantic_recall_threshold: dio_app::config::DEFAULT_SEMANTIC_RECALL_THRESHOLD,
             // 默认开（issue #54）：删对话 = 这个世界不要了。
             delete_memories_with_session: true,
         }
@@ -1887,6 +1897,13 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         no_reply_notice: get_env_opt("DIORAMA_NO_REPLY_NOTICE")
             .map(|v| v.trim().to_owned())
             .unwrap_or_else(|| dio_app::config::DEFAULT_NO_REPLY_NOTICE.to_owned()),
+        // 门槛缺键、空串或不可解析时都回落到实测默认值，不能落成 0 —— 0 会让
+        // 所有记忆都通过门槛，与「召回错了不如不召回」相反。
+        semantic_recall_threshold: get_env("DIORAMA_SEMANTIC_RECALL_THRESHOLD")
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .unwrap_or(dio_app::config::DEFAULT_SEMANTIC_RECALL_THRESHOLD),
     }
 }
 
@@ -2071,6 +2088,13 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     updates.push((
         "DIORAMA_NO_REPLY_NOTICE".to_owned(),
         Some(settings.no_reply_notice.clone()),
+    ));
+
+    // 门槛每次保存都写：改回默认值时也必须落盘，否则上一次的非默认值会
+    // 留在 env.conf 里继续生效。不可解析的值不会到这里 —— 保存前已校验。
+    updates.push((
+        "DIORAMA_SEMANTIC_RECALL_THRESHOLD".to_owned(),
+        Some(settings.semantic_recall_threshold.to_string()),
     ));
 
     // Delete-memories switch (issue #54). Written on every save, both ways:
@@ -11031,6 +11055,28 @@ mod settings_secret_tests {
         );
         assert_eq!(zeroes.state_max_retries, 0);
         assert_eq!(zeroes.max_tool_iterations, 0);
+    }
+
+    /// 召回门槛缺键或写坏时读成实测默认 0.5。落成 0 等于全部召回，与
+    /// 「召回错了不如不召回」相反；显式写 0.62 则是用户的选择，必须保住。
+    #[test]
+    fn semantic_recall_threshold_reads_as_measured_default_when_missing_or_broken() {
+        let absent = settings_from(KeysToml::default(), vec![]);
+        assert_eq!(absent.semantic_recall_threshold, 0.5);
+
+        let custom = settings_from(
+            KeysToml::default(),
+            vec![("DIORAMA_SEMANTIC_RECALL_THRESHOLD".into(), "0.62".into())],
+        );
+        assert_eq!(custom.semantic_recall_threshold, 0.62);
+
+        for junk in ["", "not-a-number", "NaN", "Infinity"] {
+            let broken = settings_from(
+                KeysToml::default(),
+                vec![("DIORAMA_SEMANTIC_RECALL_THRESHOLD".into(), junk.into())],
+            );
+            assert_eq!(broken.semantic_recall_threshold, 0.5, "junk={junk}");
+        }
     }
 
     /// lint：命令名在 `generate_handler!` 的清单里。
