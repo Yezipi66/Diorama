@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 40;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1656,6 +1656,29 @@ fn apply_v39(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v40：状态变更事件与 StateLLM 的静默触发计数。
+///
+/// # 为什么是一张新表而不是数 state_history
+///
+/// 状态变更不只写 `state_history`：情绪、关系、内在字段、记忆都改状态，
+/// 却不在那张表里；而「开场位置」种子行在表里却不是变更。拿行数当事件
+/// 会既漏又多，所以事件必须显式记。
+///
+/// 表按世界（session）存一个静默轮数：每个用户回合结束若无任何状态变更
+/// 就 +1；发生了变更就清零；StateLLM 因静默满阈值被触发时也清零 —— 后者
+/// 是「触发即算变更」，避免一次都没判出东西却每轮重复触发。
+fn apply_v40(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS state_llm_quiet_rounds (
+             session      TEXT    NOT NULL PRIMARY KEY,
+             quiet_rounds INTEGER NOT NULL DEFAULT 0,
+             updated_at   INTEGER NOT NULL
+         ) STRICT;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
 /// 最早建的世界，没有就 `None`。迁移用它决定旧链的归属。
 fn earliest_session(tx: &rusqlite::Transaction<'_>) -> Result<Option<String>, StoreError> {
     if !table_exists(tx, "sessions")? {
@@ -2598,6 +2621,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v37(&tx)?;
                     apply_v38(&tx)?;
                     apply_v39(&tx)?;
+                    apply_v40(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

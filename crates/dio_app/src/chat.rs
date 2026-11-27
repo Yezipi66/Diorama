@@ -2735,6 +2735,7 @@ where
                 at_seq,
             )
             .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
+            let _ = repo.note_state_change(&resolved.session);
             writeln!(out, "→ {target} 移动成功").map_err(io_failed)?;
             continue;
         }
@@ -2774,6 +2775,7 @@ where
                     at_seq,
                 )
                 .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
+                let _ = repo.note_state_change(&resolved.session);
             }
             // Sync director rotation: non-communicative characters removed, communicative characters added back
             if dio_core::session::position::is_communicative(health) {
@@ -2832,6 +2834,7 @@ where
                         ) {
                             eprintln!("⚠ 无法记录状态历史: {e}");
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
 
                     // Sync director rotation
@@ -5584,6 +5587,7 @@ where
                                 writeln!(out, "（{} 已无法继续说话）", card.core.name)
                                     .map_err(io_failed)?;
                             }
+                            let _ = repo.note_state_change(&resolved.session);
                             true
                         }
                         Err(e) => {
@@ -5682,6 +5686,7 @@ where
                                             );
                                         }
                                     }
+                                    let _ = repo.note_state_change(&resolved.session);
                                     writeln!(out, "（{} 移动到了 {}）", card.core.name, position)
                                         .map_err(io_failed)?;
                                 }
@@ -5917,6 +5922,7 @@ where
                     Ok(false) => {}
                     Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
                 }
+                let _ = repo.note_state_change(&resolved.session);
             }
 
             //  debt-2 phase 5: apply the owner's own relationship update.
@@ -5939,6 +5945,7 @@ where
                         ) {
                             writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
                     Err(e) => {
                         writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?;
@@ -5984,6 +5991,7 @@ where
                         ) {
                             writeln!(out, "（性格未持久化：{e}）").map_err(io_failed)?;
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
                     Err(e) => {
                         writeln!(out, "（性格未生效：{e}）").map_err(io_failed)?;
@@ -6045,6 +6053,7 @@ where
                         ) {
                             writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
                     Err(e) => {
                         writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?;
@@ -6321,10 +6330,29 @@ where
             writeln!(out, "@note {notice}").map_err(io_failed)?;
         }
 
-        // State LLM settlement runs once after every completed user round.
-        // It is deliberately independent of keyword matching: the complete
-        // transcript and current roster are the settlement input.
-        if has_state_worker {
+        // StateLLM is a quiet-world backstop, not a per-round guest: a world
+        // where someone changed state already has a maintained objective layer.
+        // Each state write calls `note_state_change` and clears the counter;
+        // here a round with no change bumps it. Only a world that has been quiet
+        // for `STATE_LLM_QUIET_ROUNDS` rounds pays for the model call.
+        //
+        // Reading and bumping are split deliberately: at the threshold we do
+        // NOT bump — submit clears to zero, so "triggered but nothing changed"
+        // still counts as a change and the next trigger is a full five rounds
+        // away. That is the owner's "不宜频繁重复触发".
+        let quiet_rounds = repo
+            .quiet_rounds(&resolved.session)
+            .unwrap_or_else(|e| {
+                eprintln!("⚠ 读取状态静默轮数失败：{e}");
+                0
+            });
+        let state_due = quiet_rounds >= crate::config::STATE_LLM_QUIET_ROUNDS;
+        if !state_due {
+            if let Err(e) = repo.bump_quiet_rounds(&resolved.session) {
+                eprintln!("⚠ 记录状态静默轮数失败：{e}");
+            }
+        }
+        if has_state_worker && state_due {
             if let (Some(ref mut queue), Some(runner)) = (bg_queue.as_mut(), bg_runner.as_ref()) {
                 //  Only the **current** turns go into the settlement.
                 //
@@ -6381,6 +6409,13 @@ where
                         Some(settings.state_max_retries),
                     )
                     .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
+                // 队列接受后才清零；提交失败则计数留着，下一轮再触发 ——
+                // 与 role_world_counter 同一条「确认后才清」的规则。
+                // 在这里清零同时实现「触发即算变更」：结算什么都没判出来
+                // 也换得五轮静默，不会每轮重复触发。
+                if let Err(e) = repo.note_state_change(&resolved.session) {
+                    eprintln!("⚠ 重置状态静默轮数失败：{e}");
+                }
                 //  `@note` 前缀：这是运行时状态行，不是任何角色说的话。
                 //
                 //  不加前缀时它是一行普通 stdout，前端读线程会把它当作上一条

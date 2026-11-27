@@ -7599,6 +7599,7 @@ async fn update_character_position(
         let _ =
             repo.append_state_history(&session_id, &character, health, &position, "手动修改位置");
     }
+    let _ = repo.note_state_change(&session_id);
 
     Ok(())
 }
@@ -7762,7 +7763,9 @@ async fn update_character_emotional_state(
     let repo = store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id);
     repo.save_emotional_state(&session_id, &character, &emotional_state)
-        .map_err(|e| format!("Failed to update emotional state: {e}"))
+        .map_err(|e| format!("Failed to update emotional state: {e}"))?;
+    let _ = repo.note_state_change(&session_id);
+    Ok(())
 }
 
 /// 手动改/加一条关系（upsert）。
@@ -7900,6 +7903,7 @@ async fn update_character_health(
             "手动修改健康状态",
         );
     }
+    let _ = repo.note_state_change(&session_id);
 
     Ok(())
 }

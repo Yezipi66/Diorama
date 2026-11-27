@@ -344,6 +344,78 @@ impl SqliteCharacterMemoryRepository {
 
 // State persistence (Slice 2D): character_states table CRUD.
 impl SqliteCharacterMemoryRepository {
+    /// Record that a state change happened in this world: clear the quiet-round
+    /// counter so StateLLM is not triggered for a world that has just changed.
+    ///
+    /// One row per session; absent means zero. This is deliberately not derived
+    /// from `state_history`: emotion / relationship / interior / memory writes
+    /// change state without touching that table, while the "开场位置" seed rows
+    /// are in it without being changes.
+    pub fn note_state_change(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO state_llm_quiet_rounds (session, quiet_rounds, updated_at)
+             VALUES (?1, 0, ?2)
+             ON CONFLICT(session) DO UPDATE SET quiet_rounds = 0, updated_at = excluded.updated_at",
+            params![session.as_str(), now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Advance the quiet-round counter by one and return the new value.
+    /// Called once at the end of a user round in which no state changed.
+    pub fn bump_quiet_rounds(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<u32, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO state_llm_quiet_rounds (session, quiet_rounds, updated_at)
+             VALUES (?1, 1, ?2)
+             ON CONFLICT(session) DO UPDATE SET
+                 quiet_rounds = quiet_rounds + 1, updated_at = excluded.updated_at",
+            params![session.as_str(), now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let value: i64 = conn
+            .query_row(
+                "SELECT quiet_rounds FROM state_llm_quiet_rounds WHERE session = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(value.max(0) as u32)
+    }
+
+    /// Read the quiet-round count without changing it.
+    pub fn quiet_rounds(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<u32, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let value: Option<i64> = conn
+            .query_row(
+                "SELECT quiet_rounds FROM state_llm_quiet_rounds WHERE session = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(value.unwrap_or(0).max(0) as u32)
+    }
+
     /// Save (upsert) a character's state (health and/or position) to the database.
     pub fn save_character_state(
         &self,

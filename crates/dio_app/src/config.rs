@@ -262,6 +262,17 @@ pub const ENV_STATE_TIMEOUT_SECS: &str = "DIORAMA_STATE_TIMEOUT_SECS";
 /// costs the wait, and giving up is lossless.
 pub const ENV_STATE_MAX_RETRIES: &str = "DIORAMA_STATE_MAX_RETRIES";
 
+/// How many user rounds with no state change may pass before StateLLM runs.
+///
+/// StateLLM used to run after *every* round. It is now a quiet-world backstop:
+/// as long as someone is changing state (a character about itself, the user,
+/// or an approved proposal about someone else) the objective fact layer is
+/// already being maintained and a model call is unnecessary. Five is the
+/// owner's number; it is a deliberate design constant, not a settings knob —
+/// a knob that can only be justified by "maybe someone wants it different"
+/// is exactly what the design review forbids.
+pub const STATE_LLM_QUIET_ROUNDS: u32 = 5;
+
 /// Environment variable overriding [`Settings::state_retry_base_delay`], in
 /// milliseconds.
 ///
