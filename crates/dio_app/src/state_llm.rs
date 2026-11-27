@@ -264,6 +264,17 @@ pub struct StateProposal {
     pub status: String,
     /// Why the chat LLM thinks it should apply.
     pub reason: String,
+    /// Which objective field the claim is about. Defaults to health for
+    /// payloads written before a character could propose a position.
+    #[serde(default)]
+    pub field: String,
+}
+
+impl StateProposal {
+    /// 这条提议是否针对位置而不是健康。
+    pub fn is_position(&self) -> bool {
+        self.field == "position"
+    }
 }
 
 /// Stub state LLM that proposes no changes.

@@ -704,6 +704,44 @@ export async function editMapChange(
   return invoke<string>("edit_map_change", { changeId, realm, zone, scene });
 }
 
+// ─── 状态提议审批 ───
+
+/** 后端 `PendingStateChange` 的真实形状（src-tauri/src/lib.rs）。 */
+export interface PendingStateChangeDto {
+  id: number;
+  target_id: string;
+  /** `health` 或 `position`。 */
+  field: string;
+  before_value: string;
+  after_value: string;
+  reason: string;
+  proposed_by: string;
+  proposed_at: string;
+}
+
+/** 待审核的跨角色状态提议。没进入世界时后端回 NO_ACTIVE_SESSION。 */
+export async function listPendingStateChanges(): Promise<PendingStateChangeDto[]> {
+  const rows = await invoke<PendingStateChangeDto[]>("list_pending_state_changes", {});
+  return rows ?? [];
+}
+
+/** 允许提议；带 editedAfter 时先改值再批准。 */
+export async function approveStateChange(
+  changeId: number,
+  editedAfter?: string,
+): Promise<string> {
+  return invoke<string>("approve_state_change", { changeId, editedAfter: editedAfter ?? null });
+}
+
+export async function rejectStateChange(changeId: number): Promise<string> {
+  return invoke<string>("reject_state_change", { changeId });
+}
+
+/** 交由状态模型按对话证据重新审理。 */
+export async function reviewStateChangeByStateLlm(changeId: number): Promise<string> {
+  return invoke<string>("review_state_change_by_state_llm", { changeId });
+}
+
 // ─── 心跳 lane（#71）───
 
 /**

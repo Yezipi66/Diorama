@@ -3322,6 +3322,50 @@ where
             writeln!(out, "✓ 已批准状态提议 #{}", id).map_err(io_failed)?;
             continue;
         }
+        // 交由状态模型重新审理：把提议作为 claim 写进 job payload，
+        // 由 god's-eye 判定对照对话证据后决定是否落地。
+        if let Some(rest) = said.strip_prefix("/state review ") {
+            let id = crate::slash::parse_id(rest.trim())
+                .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;
+            let pending = repo
+                .list_pending_state_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审核提议: {e}")))?;
+            let Some(q) = pending.into_iter().find(|x| x.id == id) else {
+                writeln!(out, "（没有编号 {} 的提议）", id).map_err(io_failed)?;
+                continue;
+            };
+            let proposal = crate::state_llm::StateProposal {
+                target: q.target_id.clone(),
+                status: q.after_value.clone(),
+                reason: q.reason.clone(),
+                field: q.field.clone(),
+            };
+            let transcript = current_turns(&repo, &resolved.session).unwrap_or_default();
+            let mut payload = state_settlement_payload(
+                &resolved.session, &characters, &transcript,
+            );
+            payload["proposal"] = serde_json::to_value(&proposal)
+                .unwrap_or(serde_json::Value::Null);
+            match bg_queue.as_mut() {
+                Some(queue) => {
+                    if let Err(e) = queue.submit(
+                        dio_bg_queue::JobKind::StateLlm, payload,
+                        Some(settings.state_max_retries),
+                    ) {
+                        writeln!(out, "（提交状态模型审理失败：{e}）").map_err(io_failed)?;
+                        continue;
+                    }
+                    let _ = repo.note_state_change(&resolved.session);
+                    repo.reject_pending_state_change(resolved.session.as_str(), id)
+                        .map_err(|e| AppError::Turn(format!("无法清除提议：{e}")))?;
+                    writeln!(out, "✓ 已交由状态模型审理提议 #{}", id).map_err(io_failed)?;
+                }
+                None => {
+                    writeln!(out, "（本会话没有状态模型队列，无法审理）").map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
         if let Some(rest) = said.strip_prefix("/state reject ") {
             let id = crate::slash::parse_id(rest.trim())
                 .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;

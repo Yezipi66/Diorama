@@ -66,6 +66,18 @@ pub struct PendingMapChange {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PendingStateChange {
+    pub id: i64,
+    pub target_id: String,
+    pub field: String,
+    pub before_value: String,
+    pub after_value: String,
+    pub reason: String,
+    pub proposed_by: String,
+    pub proposed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct WorldState {
     pub scene: String,
     pub chapter: String,
@@ -6066,6 +6078,68 @@ fn reject_map_change(state: tauri::State<'_, AppState>, change_id: i64) -> Resul
     Ok(format!("Rejected change #{}", change_id))
 }
 
+/// 待审核的跨角色状态提议。
+#[tauri::command]
+fn list_pending_state_changes(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<PendingStateChange>, String> {
+    let config_guard = state.config.lock().unwrap();
+    let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
+    let repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
+        .map_err(|e| format!("Failed to open store: {}", e))?;
+    Ok(repo
+        .list_pending_state_changes(&config.session)
+        .map_err(|e| format!("Failed to list state proposals: {}", e))?
+        .into_iter()
+        .map(|c| PendingStateChange {
+            id: c.id,
+            target_id: c.target_id,
+            field: c.field,
+            before_value: c.before_value,
+            after_value: c.after_value,
+            reason: c.reason,
+            proposed_by: c.proposed_by,
+            proposed_at: c.proposed_at,
+        })
+        .collect())
+}
+
+/// 允许（可带编辑后的值）：走 chat 循环的 /state approve，kernel 与 store 一起更新。
+#[tauri::command]
+fn approve_state_change(
+    state: tauri::State<'_, AppState>,
+    change_id: i64,
+    edited_after: Option<String>,
+) -> Result<String, String> {
+    let cmd = match edited_after {
+        Some(value) if !value.trim().is_empty() =>
+            format!("/state approve {} {}", change_id, value.trim()),
+        _ => format!("/state approve {}", change_id),
+    };
+    send_line_to_current(&state, &cmd)?;
+    Ok(format!("Approved state proposal #{}", change_id))
+}
+
+/// 拒绝：提议删除，状态不动。
+#[tauri::command]
+fn reject_state_change(
+    state: tauri::State<'_, AppState>,
+    change_id: i64,
+) -> Result<String, String> {
+    send_line_to_current(&state, &format!("/state reject {}", change_id))?;
+    Ok(format!("Rejected state proposal #{}", change_id))
+}
+
+/// 交由状态模型重新审理。
+#[tauri::command]
+fn review_state_change_by_state_llm(
+    state: tauri::State<'_, AppState>,
+    change_id: i64,
+) -> Result<String, String> {
+    send_line_to_current(&state, &format!("/state review {}", change_id))?;
+    Ok(format!("Sent state proposal #{} for review", change_id))
+}
+
 #[tauri::command]
 fn summon_character(
     state: tauri::State<'_, AppState>,
@@ -8981,6 +9055,10 @@ pub fn run() {
             clear_api_key,
             list_pending_changes,
             approve_map_change,
+            list_pending_state_changes,
+            approve_state_change,
+            reject_state_change,
+            review_state_change_by_state_llm,
             reject_map_change,
             edit_map_change,
             rename_map_node,
