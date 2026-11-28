@@ -576,7 +576,9 @@ fn timing_now_cancels_only_the_dead_character_and_allows_another_reply() {
     let (recorded, out) = say_with_director(
         &f,
         &["--session", "e2e_now_one_character"],
-        "你怎么了？\n/quit\n",
+        // 两名角色分处大厅与后院。@ 点名跨场景强拉是产品既有契约，
+        // 否则后院的 LinYue 听不见这句，测试前提不成立。
+        "@char_00000002 你怎么了？\n/quit\n",
         &model,
         Some(Box::new(director)),
     );
