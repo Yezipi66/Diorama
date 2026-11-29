@@ -82,3 +82,18 @@ tmp/
 .scratch/
 .workbuddy/
 .Trash-0/
+
+# 安卓安装包的交付目录（脚本产物，不入库）。
+/dist-android/
+
+# Tauri 生成的安卓工程要入库（`compileSdk` 等改动在 app/build.gradle.kts 里，
+# 重新 `tauri android init` 会被模板覆盖），但它的构建产物一律不入库：
+# `app/build` 一次就有 800M，`jniLibs` 里是 cargo 交叉编译出来的 .so。
+/frontend/src-tauri/gen/android/**/build/
+/frontend/src-tauri/gen/android/.gradle/
+/frontend/src-tauri/gen/android/.tauri/
+/frontend/src-tauri/gen/android/.kotlin/
+/frontend/src-tauri/gen/android/local.properties
+/frontend/src-tauri/gen/android/buildSrc/build/
+/frontend/src-tauri/gen/android/buildSrc/.gradle/
+/frontend/src-tauri/gen/android/app/src/main/jniLibs/
