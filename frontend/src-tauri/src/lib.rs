@@ -2703,6 +2703,7 @@ fn flush_pending_chat(protocol: &mut ChatProtocol, app_handle: &tauri::AppHandle
 ///
 /// 配置里没写 min（`Option` 是 `None`）或写了非正数时，用 1024×640 兜底 ——
 /// 与 `tauri.conf.json` 现在的值一致，但**只有这一处**兜底。
+#[cfg(desktop)]
 fn window_min_size(app: &tauri::AppHandle) -> (u32, u32) {
     /// 三栏能看懂的最小尺寸。只在配置没写 min 时用。
     const FALLBACK: (u32, u32) = (1024, 640);
@@ -2735,6 +2736,7 @@ fn window_min_size(app: &tauri::AppHandle) -> (u32, u32) {
 ///
 /// 物理 → 逻辑要除以缩放：同一块屏在 150% 缩放下报告的物理尺寸比逻辑大一倍半，
 /// 直接拿物理值去 `set_size` 会把窗口开得过大。
+#[cfg(desktop)]
 fn logical_work_area(monitor: &tauri::Monitor) -> (i32, i32, u32, u32) {
     let scale = monitor.scale_factor().max(0.01);
     let area = monitor.work_area();
@@ -2758,6 +2760,7 @@ fn logical_work_area(monitor: &tauri::Monitor) -> (i32, i32, u32, u32) {
 /// 也不能小于三栏能看懂的尺寸 —— 一个 800×400 的窗口什么都看不见。
 ///
 /// 纯函数：显示器查不到的时候（无头、远程），调用方保持原值 —— 猜一个比不猜好。
+#[cfg(desktop)]
 fn clamp_window_size(
     want_w: u32,
     want_h: u32,
@@ -2784,6 +2787,7 @@ fn clamp_window_size(
 /// 3. 一块屏都没有（无头/远程）→ **原样返回**，不猜。
 ///
 /// `monitors` 是每块屏的**工作区** `(x, y, w, h)`。纯函数，好测。
+#[cfg(desktop)]
 fn clamp_window_position(
     x: i32,
     y: i32,
@@ -5341,13 +5345,24 @@ async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
 /// 扩展式过滤器，直接选。等待方式同 [`save_file_dialog`]。
 #[tauri::command]
 async fn open_char_folder_dialog(app: tauri::AppHandle) -> Option<String> {
-    use tauri_plugin_dialog::DialogExt;
-    // 文件夹同选框：dialog 把选中的目录发回来。
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog().file().pick_folder(move |path| {
-        let _ = tx.send(path);
-    });
-    rx.await.ok().flatten().map(|p| p.to_string())
+    // 安卓没有「选文件夹」这种对话框：系统的文件选择器只返回单个文件。
+    // 所以这里直接答「没选」—— 批量导入 / 导出在移动端不提供，界面也不画入口
+    // （见 `CharExchange`），不是「按钮在、按了没反应」。
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        // 文件夹同选框：dialog 把选中的目录发回来。
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog().file().pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
+        return rx.await.ok().flatten().map(|p| p.to_string());
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        None
+    }
 }
 
 /// 文件夹里有哪些 `.char` 包（批量导入页的预览列表）。
@@ -8964,16 +8979,37 @@ pub fn run() {
         director_history: Arc::new(Mutex::new(std::collections::VecDeque::new())),
     };
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(state)
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        // 窗口记住上次的大小 / 位置 / 是否最大化（#57）。
-        //
-        // 插件的 `.build()` 会在窗口创建时**恢复**上次的状态 —— 也就是在
-        // `.setup()` 之前。所以下面那段钳制跑在「恢复之后」，钳的是恢复出来的值。
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_dialog::init());
+
+    // 窗口记住上次的大小 / 位置 / 是否最大化（#57）。
+    //
+    // 插件的 `.build()` 会在窗口创建时**恢复**上次的状态 —— 也就是在
+    // `.setup()` 之前。所以下面那段钳制跑在「恢复之后」，钳的是恢复出来的值。
+    //
+    // **只在桌面端注册**：`tauri-plugin-window-state` 整个 crate 就是
+    // `#![cfg(not(any(target_os = "android", target_os = "ios")))]`，
+    // 移动端连 `Builder` 这个类型都不存在（窗口由系统管，没有「上次的位置」）。
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
+
+    builder
         .setup(|app| {
+            // Android 上把 DIORAMA_HOME 指向应用自己的可写数据目录。
+            // paths.rs 的最高优先级规则就是 DIORAMA_HOME，所以这里设一次，
+            // 配置/数据/缓存三根就都落在应用沙箱里，重启后仍在；不必给
+            // paths.rs 加平台分支（那会把移动端语义塞进跨平台的路径模块）。
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(dir) = app.path().app_data_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    // 非空、绝对路径才会被 adoptable 接受（见 paths.rs）。
+                    std::env::set_var("DIORAMA_HOME", &dir);
+                    eprintln!("[diorama] Android data dir: {}", dir.display());
+                }
+            }
             // 窗口开多大、开在哪：**都在屏幕里**。
             //
             // 两件事：
@@ -8986,6 +9022,10 @@ pub fn run() {
             // 最小尺寸从配置读（`window_min_size`），代码里不再抄第二份。
             //
             // 显示器查不到（无头、远程）时**保持原值** —— 猜一个比不猜好。
+            //
+            // **移动端整段不跑**：窗口就是屏幕，没有「多屏」「上次的位置」
+            // 这回事；而且 1024×640 的最小尺寸会去钳一个不该被钳的全屏 webview。
+            #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
                 let (min_w, min_h) = window_min_size(app.handle());
 
