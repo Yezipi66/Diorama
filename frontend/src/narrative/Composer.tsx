@@ -3,6 +3,7 @@ import { ArrowRight, LoaderCircle, TerminalSquare } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { listSlashCommands, type SlashCommandMeta } from "../api";
+import { isAndroidPlatform } from "../layout/windowApi";
 
 /**
  * 输入区：输入框 + 发送按钮。
@@ -239,7 +240,20 @@ export function Composer({
               composingRef.current = false;
             }}
             disabled={disabled || sending}
-            placeholder={disabled ? "还没有进入世界" : "输入消息，Enter 发送 · Shift+Enter 换行"}
+            placeholder={
+              disabled
+                ? "还没有进入世界"
+                : isAndroidPlatform()
+                  ? // 手机键盘没有 Shift，「Shift+Enter 换行」在这里是句假话。
+                    "输入消息"
+                  : "输入消息，Enter 发送 · Shift+Enter 换行"
+            }
+            /*
+              手机软键盘的回车键画成什么：`send` 让系统把右下角那颗键画成
+              发送。不写这一条时安卓给的是「换行」，用户在键盘上找不到发送 ——
+              得先收起键盘再去点输入框右边那颗箭头。
+            */
+            enterKeyHint="send"
             rows={1}
             className="flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 min-h-6"
           />

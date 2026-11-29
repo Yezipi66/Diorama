@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
 import {
   closeWindow,
+  isAndroidPlatform,
   isWindowMaximized,
   minimizeWindow,
   showSnapLayout,
@@ -79,6 +80,16 @@ export function TitleBar({
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  /**
+   * 安卓上不画最小化 / 最大化 / 关闭。
+   *
+   * 这三个动作在安卓上都不由窗口承担：最小化是系统的返回手势（退到后台），
+   * 屏幕大小固定所以没有「最大化」，关闭由系统的任务切换器完成。画出来
+   * 就是一排按不动的按钮 —— 与「按了没用就别给」同一条规矩。
+   *
+   * 设置按钮两边都有：它开的是页内对话框，与窗口无关。
+   */
+  const touchPlatform = isAndroidPlatform();
   // 最大化按钮的悬停计时器（Win11 贴靠布局）。离开、点击、卸载都要清。
   const snapTimer = useRef<number | null>(null);
   const cancelSnap = () => {
@@ -128,7 +139,13 @@ export function TitleBar({
       // 「可点击」，遇到它们直接 return false。所以世界名按钮点得开、
       // 也不会把窗口拖走。
       data-tauri-drag-region="deep"
-      className="flex h-9 shrink-0 items-center gap-3 border-b bg-background px-3 select-none"
+      /*
+        高度写成 `calc(2.25rem + 顶部安全区)` 并同时留出同样的 padding-top：
+        `viewport-fit=cover` 下，手机的状态栏压在网页上面，不留这段，世界名
+        和设置按钮会被状态栏的时间、信号图标盖住。桌面上 `env()` 是 0，
+        这一串等于原来的 `h-9`，一像素不差。
+      */
+      className="flex h-[calc(2.25rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b bg-background px-3 pt-[env(safe-area-inset-top)] select-none"
     >
       <span className="font-serif text-xs font-semibold tracking-[0.14em]">
         DIORAMA
@@ -189,51 +206,55 @@ export function TitleBar({
           <Settings className="size-3.5" />
         </Button>
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="最小化"
-          title="最小化"
-          onClick={() => void minimizeWindow()}
-        >
-          <Minus className="size-3.5" />
-        </Button>
+        {touchPlatform ? null : (
+          <>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="最小化"
+              title="最小化"
+              onClick={() => void minimizeWindow()}
+            >
+              <Minus className="size-3.5" />
+            </Button>
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={maximized ? "还原" : "最大化"}
-          title={maximized ? "还原" : "最大化"}
-          // Win11：悬停一会儿弹贴靠布局（非 Windows 时 showSnapLayout 是空操作）。
-          onPointerEnter={() => {
-            cancelSnap();
-            snapTimer.current = window.setTimeout(() => {
-              snapTimer.current = null;
-              void showSnapLayout();
-            }, SNAP_LAYOUT_HOVER_MS);
-          }}
-          onPointerLeave={cancelSnap}
-          onClick={() => {
-            cancelSnap();
-            void toggleMaximizeWindow();
-          }}
-        >
-          {maximized ? (
-            <Copy className="size-3" />
-          ) : (
-            <Square className="size-3" />
-          )}
-        </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={maximized ? "还原" : "最大化"}
+              title={maximized ? "还原" : "最大化"}
+              // Win11：悬停一会儿弹贴靠布局（非 Windows 时 showSnapLayout 是空操作）。
+              onPointerEnter={() => {
+                cancelSnap();
+                snapTimer.current = window.setTimeout(() => {
+                  snapTimer.current = null;
+                  void showSnapLayout();
+                }, SNAP_LAYOUT_HOVER_MS);
+              }}
+              onPointerLeave={cancelSnap}
+              onClick={() => {
+                cancelSnap();
+                void toggleMaximizeWindow();
+              }}
+            >
+              {maximized ? (
+                <Copy className="size-3" />
+              ) : (
+                <Square className="size-3" />
+              )}
+            </Button>
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="关闭"
-          title="关闭"
-          onClick={() => void closeWindow()}
-        >
-          <X className="size-3.5" />
-        </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="关闭"
+              title="关闭"
+              onClick={() => void closeWindow()}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </>
+        )}
       </div>
     </header>
   );

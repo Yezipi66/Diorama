@@ -3,7 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      `viewport-fit=cover`：安卓上 webview 是铺满整屏的，不加这一条，
+      `env(safe-area-inset-*)` 全是 0，状态栏和手势条会压在界面上。
+
+      `interactive-widget=resizes-content`：软键盘弹出时**缩内容区**而不是
+      盖住它。没有这一条，输入框会被键盘挡住 —— 手机上这是最致命的一种坏。
+    -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
     <title>Diorama</title>
   </head>
 

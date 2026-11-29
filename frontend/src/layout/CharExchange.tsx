@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { FolderOpen } from "lucide-react";
 import {
   openCharFolderDialog,
+  openFileDialog,
   listCharPackages,
   importCharacterChars,
   exportCharacterChars,
@@ -19,6 +20,7 @@ import {
   type CharExportRow,
   type CharacterSummaryDto,
 } from "../api";
+import { isAndroidPlatform } from "./windowApi";
 import { charFailureText, charImportNoteText } from "./charExchangeText";
 
 export interface CharExchangeProps {
@@ -34,6 +36,14 @@ export interface CharExchangeProps {
 
 export function CharExchange({ characters, onCastChanged, initialTab, preSelectedIds }: CharExchangeProps) {
   const [tab, setTab] = useState<"import" | "export">(initialTab ?? "import");
+  /**
+   * 有没有「选文件夹」这条通道。
+   *
+   * 桌面有，安卓没有：安卓的系统文件选择器是 SAF，只回单个文件，不回目录。
+   * 所以移动端把导入改成**一次选一个 .char 包**；导出没有出路（写哪儿都要
+   * 一个目录），整个「角色导出」页不出现 —— 画一个按不动的导出按钮比不画糟。
+   */
+  const folderMode = !isAndroidPlatform();
 
   // 父级切 tab 进来的时候（从角色卡右上角「导出角色」进来），把 tab 切过去。
   useEffect(() => {
@@ -92,6 +102,30 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
       setListing(false);
     }
   }, []);
+
+  /**
+   * 移动端的导入：选一个 `.char` 文件，直接导入。
+   *
+   * 没有「先列清单再勾选」这一步 —— 那个清单是给「一个目录里几十个包」
+   * 准备的，选单个文件时它只剩一行，中间那一步纯属多按一次。
+   */
+  const importSinglePackage = useCallback(async () => {
+    const path = await openFileDialog();
+    if (!path) return;
+    setFolder(path);
+    setImporting(true);
+    setImportError(null);
+    setImportRows(null);
+    try {
+      const rows = await importCharacterChars([path]);
+      setImportRows(rows);
+      if (rows.some((r) => r.ok)) onCastChanged();
+    } catch (e: any) {
+      setImportError(`导入失败：${e?.reason ?? e?.message ?? String(e)}`);
+    } finally {
+      setImporting(false);
+    }
+  }, [onCastChanged]);
 
   const toggleImport = useCallback((path: string) => {
     setSelectedImport((prev) => {
@@ -186,7 +220,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
         className="flex items-center gap-4 border-b px-4"
         style={{ height: 40, borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}
       >
-        {(["import", "export"] as const).map((t) => (
+        {(folderMode ? (["import", "export"] as const) : (["import"] as const)).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -215,9 +249,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             <p style={{ margin: "0 0 12px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.5 }}>
               角色包包含角色卡及其历史版本，不含运行时状态。
             </p>
-            {/* 文件夹选择行 */}
+            {/* 选择行：桌面选文件夹（批量），移动端选单个 .char 文件 */}
             <button
-              onClick={() => void pickFolder()}
+              onClick={() => void (folderMode ? pickFolder() : importSinglePackage())}
               className="flex items-center gap-2 rounded-lg transition-colors"
               style={{
                 padding: "8px 12px",
@@ -236,22 +270,24 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 e.currentTarget.style.borderColor = "var(--border)";
                 e.currentTarget.style.color = "var(--muted-foreground)";
               }}
-              title="选一个放 .char 包的文件夹"
+              title={folderMode ? "选一个放 .char 包的文件夹" : "选一个 .char 角色包"}
             >
               <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
               {folder ? (
                 <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11 }}>
                   {folder}
                 </span>
-              ) : (
+              ) : folderMode ? (
                 "选择文件夹（.char 包所在目录）"
+              ) : (
+                "选择 .char 包"
               )}
             </button>
 
             {listing && <p style={hintStyle}>{folder ? "正在读取…" : ""}</p>}
 
-            {/* 包清单 */}
-            {packages && packages.length > 0 && (
+            {/* 包清单（只在「选文件夹」这条通道上有：选单个文件时没有清单可勾） */}
+            {folderMode && packages && packages.length > 0 && (
               <div
                 style={{
                   border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
@@ -330,33 +366,35 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               </div>
             )}
 
-            {packages && packages.length === 0 && !listing && (
+            {folderMode && packages && packages.length === 0 && !listing && (
               <p style={hintStyle}>所选文件夹中没有 .char 角色包。</p>
             )}
 
-            {/* 导入按钮 + 回执 */}
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <button
-                onClick={() => void doBatchImport()}
-                disabled={importCount === 0 || importing}
-                style={{
-                  padding: "8px 18px",
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                  background: importCount > 0 && !importing ? "var(--accent)" : "var(--muted)",
-                  color: importCount > 0 && !importing ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: importCount > 0 && !importing ? "pointer" : "not-allowed",
-                }}
-              >
-                {importing ? "导入中…" : `导入选中（${importCount}）`}
-              </button>
-            </div>
+            {/* 导入按钮 + 回执（移动端选完文件就直接导入，没有「选中几个」这一步） */}
+            {folderMode && (
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  onClick={() => void doBatchImport()}
+                  disabled={importCount === 0 || importing}
+                  style={{
+                    padding: "8px 18px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: importCount > 0 && !importing ? "var(--accent)" : "var(--muted)",
+                    color: importCount > 0 && !importing ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: importCount > 0 && !importing ? "pointer" : "not-allowed",
+                  }}
+                >
+                  {importing ? "导入中…" : `导入选中（${importCount}）`}
+                </button>
+              </div>
+            )}
 
             {/* 导入的错误回执 / 未选文件夹提示：点击不会被静默吞掉 */}
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
-              {!folder && (
+              {folderMode && !folder && (
                 <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
                   未选择文件夹：点「选择文件夹」后，「导入选中」才可用。
                 </div>

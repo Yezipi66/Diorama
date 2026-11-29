@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Inbox, Users } from "lucide-react";
 import { useMediaQuery } from "./useMediaQuery";
 import { useResizable } from "./useResizable";
 import {
@@ -144,6 +145,19 @@ export const RIGHT_RAIL_BREAKPOINT = 1280;
 export const LEFT_RAIL_BREAKPOINT = 1200;
 
 /**
+ * 窗口窄于这个宽度：**手机布局** —— 两条侧栏都不常驻，改用底部两个入口
+ * 分别从左右滑出。
+ *
+ * 为什么手机要另起一档，而不是沿用「收成 56px 头像列 + 44px 图标条」：
+ * 窄条那套是给「窗口被拖窄的桌面」用的，两侧窄条合计 100px 在 1600px 的
+ * 窗口里只是挤掉一点正文；在 390px 的手机上那是**四分之一屏幕**留在
+ * 两根没有内容的竖条上。而且窄条的展开靠悬停 —— 触摸屏没有悬停。
+ *
+ * 640 是通行的小屏上限（竖屏手机 320–430，横屏手机 640–960）。
+ */
+export const PHONE_BREAKPOINT = 640;
+
+/**
  * 窄窗口下悬停展开左右栏的延迟（毫秒）。
  *
  * 数字与理由在 `RailHoverPanel.tsx`。这里再导出一次是因为 `ThreeColumn`
@@ -219,6 +233,15 @@ export function ThreeColumn({
   // 窄屏降级：窗口宽度不够时，右栏先收，再收左栏。
   const narrow = useMediaQuery(`(max-width: ${RIGHT_RAIL_BREAKPOINT - 1}px)`);
   const veryNarrow = useMediaQuery(`(max-width: ${LEFT_RAIL_BREAKPOINT - 1}px)`);
+  /** 手机布局：见 `PHONE_BREAKPOINT` 的注释。 */
+  const phone = useMediaQuery(`(max-width: ${PHONE_BREAKPOINT - 1}px)`);
+  /**
+   * 手机上正在滑出哪一条栏。`null` = 都没有。
+   *
+   * 手机上没法用悬停展开（触摸屏没有悬停），所以改成**点开、点空白关**。
+   * 同一时刻只开一条：两条都开等于把正文全盖住。
+   */
+  const [sheet, setSheet] = useState<"left" | "right" | null>(null);
 
   // 用户折叠 与 窄屏降级 分开算，但都要告诉外层「现在看得见吗」。
   const rightVisible = !(collapsedRight || narrow);
@@ -250,6 +273,109 @@ export function ThreeColumn({
 
   const openDelay = hoverDelays?.open ?? RAIL_HOVER_OPEN_MS;
   const closeDelay = hoverDelays?.close ?? RAIL_HOVER_CLOSE_MS;
+
+  /*
+   * 手机布局：两条侧栏都不常驻，中栏独占整屏，底部两个入口分别把它们
+   * 从左右滑出来（见 `PHONE_BREAKPOINT`）。
+   *
+   * 为什么单独一段 return 而不是在下面那棵 flex 树里加条件：桌面那棵树
+   * 的每个分支都带着拖动把手、折叠按钮、悬停浮层这些只在指针设备上成立
+   * 的东西，硬塞进来会让每个分支都多一个 `phone` 判断，而桌面行为必须
+   * 一帧不变。分成两棵互不相干的树，两边的规矩各自完整。
+   */
+  if (phone) {
+    const openSheet = sheet;
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main
+          data-slot="center-panel"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          {center}
+        </main>
+
+        {/*
+          底部入口条。`pb-[env(safe-area-inset-bottom)]` 把系统手势条的高度
+          让出来 —— 安卓的导航条压在界面上面，不让就会盖住这两个入口。
+        */}
+        <nav
+          data-slot="phone-tab-bar"
+          className="flex shrink-0 items-stretch border-t bg-muted/30 pb-[env(safe-area-inset-bottom)]"
+        >
+          {left ? (
+            <button
+              type="button"
+              data-slot="phone-left-tab"
+              aria-label="打开角色栏"
+              aria-expanded={openSheet === "left"}
+              onClick={() => setSheet(openSheet === "left" ? null : "left")}
+              className="flex h-12 flex-1 items-center justify-center gap-1.5 text-xs text-muted-foreground aria-expanded:text-foreground"
+            >
+              <Users className="size-4" />
+              角色
+            </button>
+          ) : null}
+          {right ? (
+            <button
+              type="button"
+              data-slot="phone-right-tab"
+              aria-label="打开待处理栏"
+              aria-expanded={openSheet === "right"}
+              onClick={() => setSheet(openSheet === "right" ? null : "right")}
+              className="flex h-12 flex-1 items-center justify-center gap-1.5 border-l text-xs text-muted-foreground aria-expanded:text-foreground"
+            >
+              <Inbox className="size-4" />
+              待处理
+            </button>
+          ) : null}
+        </nav>
+
+        {openSheet === null ? null : (
+          <div
+            data-slot={`phone-${openSheet}-sheet`}
+            role="dialog"
+            aria-modal="true"
+            aria-label={openSheet === "left" ? "角色栏" : "待处理栏"}
+            className="fixed inset-0 z-40"
+          >
+            {/*
+              遮罩：点空白处收起。它同时挡住后面的正文，避免手指想滑掉
+              面板却滚动了故事。
+            */}
+            <div
+              data-slot={`phone-${openSheet}-scrim`}
+              className="absolute inset-0 bg-black/40"
+              onClick={() => setSheet(null)}
+            />
+            <aside
+              className={`absolute inset-y-0 flex w-[min(86vw,340px)] flex-col overflow-hidden border bg-background shadow-xl ${
+                openSheet === "left" ? "left-0" : "right-0"
+              }`}
+            >
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {openSheet === "left" ? left : right}
+              </div>
+              {/*
+                面板自己带一个「收起」。手机上没有悬停移出、也没有 Esc 键，
+                只有遮罩可点是**一个看不见的出口** —— 用户找不到就会以为
+                关不掉。这一条与 `PanelFooter` 的立场一致：出口必须看得见。
+              */}
+              <div className="flex h-12 shrink-0 items-center justify-end border-t px-3 pb-[env(safe-area-inset-bottom)]">
+                <button
+                  type="button"
+                  data-slot={`phone-${openSheet}-close`}
+                  onClick={() => setSheet(null)}
+                  className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
+                >
+                  收起
+                </button>
+              </div>
+            </aside>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   /**
    * 左栏收起态的那条窄条 —— 窄屏降级 与 用户手动收起 **共用**同一份。

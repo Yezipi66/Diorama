@@ -15,6 +15,8 @@ const toggleMaximizeMock = vi.fn(async () => {});
 const closeMock = vi.fn(async () => {});
 const isMaximizedMock = vi.fn(async () => false);
 const showSnapLayoutMock = vi.fn(async () => {});
+/** 安卓判定：默认不是安卓，个别用例改成 true。 */
+const isAndroidMock = vi.fn(() => false);
 
 vi.mock("./windowApi", () => ({
   minimizeWindow: () => minimizeMock(),
@@ -23,6 +25,7 @@ vi.mock("./windowApi", () => ({
   startDraggingWindow: vi.fn(async () => {}),
   isWindowMaximized: () => isMaximizedMock(),
   showSnapLayout: () => showSnapLayoutMock(),
+  isAndroidPlatform: () => isAndroidMock(),
 }));
 
 import { SNAP_LAYOUT_HOVER_MS, TitleBar } from "./TitleBar";
@@ -34,6 +37,7 @@ describe("TitleBar", () => {
     closeMock.mockClear();
     isMaximizedMock.mockClear();
     isMaximizedMock.mockResolvedValue(false);
+    isAndroidMock.mockReturnValue(false);
   });
 
   it("显示世界名", () => {
@@ -194,6 +198,31 @@ describe("TitleBar", () => {
       fireEvent.pointerEnter(screen.getByLabelText("关闭"));
       vi.advanceTimersByTime(SNAP_LAYOUT_HOVER_MS * 2);
       expect(showSnapLayoutMock).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * 安卓：三个窗口控制按钮**不画**。
+   *
+   * 它们代表的三件事在手机上都不由窗口承担 —— 最小化是系统返回手势，
+   * 屏幕固定所以没有最大化，关闭由任务切换器做。画出来就是一排按不动的
+   * 按钮。设置按钮留着：它开的是页内对话框，与窗口无关。
+   */
+  describe("安卓", () => {
+    it("不画最小化 / 最大化 / 关闭，设置还在", () => {
+      isAndroidMock.mockReturnValue(true);
+      render(<TitleBar worldName="世界1" onSettingsClick={() => {}} />);
+
+      expect(screen.queryByLabelText("最小化")).toBeNull();
+      expect(screen.queryByLabelText("最大化")).toBeNull();
+      expect(screen.queryByLabelText("关闭")).toBeNull();
+      expect(screen.getByLabelText("设置")).toBeTruthy();
+    });
+
+    it("世界名照常显示（降级只去窗口控制，不去信息）", () => {
+      isAndroidMock.mockReturnValue(true);
+      render(<TitleBar worldName="云隐剑冢" />);
+      expect(screen.getByText("云隐剑冢")).toBeTruthy();
     });
   });
 });

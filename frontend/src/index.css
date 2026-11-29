@@ -109,13 +109,31 @@
     background: var(--background);
     color: var(--foreground);
     margin: 0;
+    /* `100dvh` 而不是 `100vh`：手机浏览器/安卓 webview 里 `vh` 取的是
+     * **最大**视口高度（地址栏、软键盘都算不进去），用它会让整屏比可见区
+     * 高一截，底部的输入框被顶出去。`dvh` 跟着可见区变。
+     * 先写 `100vh` 一行旧浏览器兜底，再写 `100dvh` 覆盖。 */
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
+    /* 触摸端去掉点击高亮方块；滚到底不带着页面回弹。 */
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
   }
   #root {
     height: 100vh;
+    height: 100dvh;
     display: flex;
     flex-direction: column;
+  }
+  /* 手机上输入框字号必须 ≥16px：低于这个值时，安卓 webview 会在聚焦那一刻
+   * 把整页放大，输入完不会缩回去 —— 界面从此卡在放大状态。
+   * 只在小屏生效，桌面保持原来的 14px。 */
+  @media (max-width: 639px) {
+    textarea,
+    input {
+      font-size: 16px;
+    }
   }
 }
 
