@@ -21,10 +21,10 @@ android {
     // 与已安装的 platform-36 + build-tools 36.0.0 对齐。
     // 将来 SDK 仓库放出 37 之后，把这两行连同 SDK 目录一起升上去即可。
     compileSdk = 36
-    namespace = "com.surfacepro7.diorama_ui"
+    namespace = "com.diorama.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.surfacepro7.diorama_ui"
+        applicationId = "com.diorama.app"
         minSdk = 24
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

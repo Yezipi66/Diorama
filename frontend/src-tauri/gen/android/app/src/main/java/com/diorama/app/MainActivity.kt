@@ -1,4 +1,4 @@
-package com.surfacepro7.diorama_ui
+package com.diorama.app
 
 import android.content.Context
 import android.content.Intent
