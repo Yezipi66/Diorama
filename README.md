@@ -34,6 +34,24 @@ crates/
 cargo build --release -p dio_cli --bin diorama --features llm-http
 ```
 
+### 安卓安装包（arm64，调试签名）
+
+```bash
+# 出裸包 → 剥离调试符号 → 重新打包 → 校验 → 落到 dist-android/
+scripts/package-android.sh
+
+# 只改了打包逻辑时，复用已有的裸包与动态库：
+scripts/package-android.sh --no-build
+```
+
+需要 JDK 17、Android SDK（`platforms;android-36`、`build-tools;36.0.0`）与 NDK
+`27.3.13750724`。三者位置默认取 `~/.workbuddy/toolchains`，换用其他目录时以
+`DIORAMA_ANDROID_TOOLS`（或逐项 `JAVA_HOME` / `ANDROID_HOME` / `NDK_HOME`）覆盖；
+本机已知的四个坑写在 `scripts/lib/android-env.sh` 头部。
+
+产物使用调试签名，可直接安装到手机，**不是发布包**：正式发布还缺签名配置
+（keystore 与 CI secrets）与 release 构建的验证，`release.yml` 目前也不构建安卓。
+
 ### 运行
 
 ```bash
