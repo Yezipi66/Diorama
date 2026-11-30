@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBackGuard } from "../layout/useBackGuard";
 import { Crop, RotateCcw, Settings, Trash2, Upload, X } from "lucide-react";
 import {
   deletePortraitVersion,
@@ -298,6 +299,9 @@ export function PortraitManagerModal({
     }
     onClose();
   }, [staged, onClose]);
+
+  // 返回键走 `requestClose`：立绘暂存未保存时会先问一句。
+  useBackGuard(requestClose);
 
   const btnStyle = useMemo(
     () => ({ padding: "4px 10px", fontSize: 11, borderRadius: 6, cursor: busy ? "wait" : "pointer" }),

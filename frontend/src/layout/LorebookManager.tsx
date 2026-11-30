@@ -5,6 +5,7 @@ import { AlertDialog } from "radix-ui";
 import { armWorldReplay, getWorldLorebook, listSessions, revertWorldLorebook, saveWorldLorebook, setWorldEntryEnabled,
   type SessionSummaryDto, type WorldChapterInputDto, type WorldViewDto } from "../api";
 import { SessionListColumn } from "./SessionListColumn";
+import { useBackGuard } from "./useBackGuard";
 
 export interface LorebookManagerProps {
   /**
@@ -317,6 +318,14 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
 
   const confirm = (message: string, action: () => void, tone: "danger" | "accent" = "danger") =>
     setConfirmation({ message, action, tone });
+
+  // 返回键和顶栏那颗「← 返回」是同一条路：有未保存的内容先问一句。
+  // 自己写一套「直接关掉」会让这一页成为唯一一页会静默丢改动的地方。
+  useBackGuard(() =>
+    dirty && !needsReload
+      ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose)
+      : onClose(),
+  );
   const discard = () => {
     if (!view) return;
     acceptView(view);

@@ -51,6 +51,7 @@ import { CardProposalPanel } from "../character/CardProposalPanel";
 import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareAvatar";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
+import { useBackGuard } from "./useBackGuard";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -302,6 +303,16 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     },
     [hasUnsavedWork, view],
   );
+
+  /*
+   * 返回键：和顶栏那颗「← 返回」走同一条路。
+   *
+   * 这一页在角色包管理视图里是第二层，所以先退回角色列表，再退才关整页。
+   * 走 `requestView` / `requestClose` 而不是直接 setState：那两处带着「未保存
+   * 改动」的守卫，直接改状态会把正在编辑的卡静默丢掉。
+   */
+  useBackGuard(() => (view === "exchange" ? requestView("library") : requestClose()));
+
   const [saving, setSaving] = useState(false);
 
   // 刷新角色列表（导入 .char 后重新拉一遍 cast）。

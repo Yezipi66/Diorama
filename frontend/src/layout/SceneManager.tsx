@@ -11,6 +11,7 @@ import {
   type SessionSummaryDto,
 } from "../api";
 import { SessionListColumn } from "./SessionListColumn";
+import { useBackGuard } from "./useBackGuard";
 import type { SceneTreeDto, SceneTreeNodeDto } from "../types/SceneTreeDto";
 
 /**
@@ -170,6 +171,9 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
     }
     action();
   };
+
+  // 返回键和顶栏那颗「← 返回」是同一条路：有未保存的改动先问一句。
+  useBackGuard(() => guard(onClose));
 
   /** 保存：删除 → 改名 → 新建，逐条落盘；任何一步失败就停下并说明。 */
   const commitEdits = async (): Promise<boolean> => {

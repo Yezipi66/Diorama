@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useBackGuard } from "../layout/useBackGuard";
 import { Layers, RotateCcw, Save, X } from "lucide-react";
 import { INSTANCE_DETACHED_HINT, INSTANCE_IN_SYNC_HINT } from "./instanceLabels";
 import {
@@ -189,6 +190,9 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
       setBusy(false);
     }
   }, [characterId, selectedVersion]);
+
+  // 返回键先关这一层：它是盖在角色管理页上的浮层，不是页面本身。
+  useBackGuard(onClose);
 
   const name = dto?.card.core.name ?? characterId;
 

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Inbox, Users } from "lucide-react";
 import { useMediaQuery } from "./useMediaQuery";
 import { useResizable } from "./useResizable";
-import { pushOverlay } from "./overlayStack";
+import { useBackGuard } from "./useBackGuard";
 import {
   CollapseButton,
   ExpandButton,
@@ -276,13 +276,10 @@ export function ThreeColumn({
    * 抽屉登记进「返回键该关谁」的栈（`overlayStack`）。
    *
    * 安卓的返回键/侧滑默认直接 `finish()`，用户在抽屉里想退回去就被弹回桌面。
-   * 登记之后返回键先问这一层：开着就关它，关完才轮到原生决定要不要退出。
+   * 登记之后返回键先问这一层：开着就收起来，收完才轮到下面那一层。
    * 只在抽屉真的开着时登记，否则栈里会留下一个「点了没反应」的出口。
    */
-  useEffect(() => {
-    if (sheet === null) return;
-    return pushOverlay(() => setSheet(null));
-  }, [sheet]);
+  useBackGuard(() => setSheet(null), sheet !== null);
 
   const openDelay = hoverDelays?.open ?? RAIL_HOVER_OPEN_MS;
   const closeDelay = hoverDelays?.close ?? RAIL_HOVER_CLOSE_MS;
