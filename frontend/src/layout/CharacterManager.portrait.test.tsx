@@ -27,6 +27,7 @@ vi.mock("../character/portrait", async (importOriginal) => {
 });
 
 import type { PortraitAsset } from "../character/portrait";
+import { APPEARANCE_STORAGE_KEY } from "./appearancePrefs";
 
 const card: CharacterCardData = {
   version: 1,
@@ -87,6 +88,8 @@ vi.mock("../api", async (importOriginal) => {
 beforeEach(() => {
   // jsdom 没有实现 scrollIntoView（角色编辑区挂载会用）—— 补一个哑实现。
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  // 外观偏好读 localStorage：不清掉，上一个用例写的档位会漏进来。
+  window.localStorage.clear();
 });
 
 function mountManager(selectedId: string) {
@@ -100,7 +103,7 @@ function mountManager(selectedId: string) {
   );
 }
 
-/** 角色卡 tab 切到卡里：立绘只在角色卡里展示。 */
+/** 角色卡 tab 切到卡里：立绘在左栏，但只有选中角色之后才有。 */
 async function selectCardTab() {
   const tabs = Array.from(document.querySelectorAll("div"))
     .filter((el) => el.textContent === "角色卡")
@@ -115,20 +118,11 @@ async function selectCardTab() {
   );
 }
 
-function assertPortraitArea() {
-  const root = document.querySelector(".cm-root");
-  expect(root).not.toBeNull();
-  // 铺满容器的立绘层：`absolute inset-0` + 压在图片自身上的遮罩（opacity < 1）。
-  // 具体压到几成是观感旋钮，断言只钉「遮罩在图片本身、且确实压暗了」这条不变量。
-  // jsdom 不把 `inset` 简写展开成 0px，所以改按 background-image 定位。
-  const candidates = Array.from(root!.querySelectorAll("div")).filter(
-    (el) =>
-      el.style.position === "absolute" &&
-      el.style.backgroundImage.includes("base64,photor") &&
-      Number(el.style.opacity) < 1,
+/** 左栏那一块立绘。 */
+function listPortrait(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    '[data-slot="manager-list"] [data-slot="list-portrait"]',
   );
-  expect(candidates.length).toBe(1);
-  return candidates[0] as HTMLElement;
 }
 
 describe("角色管理的立绘展示", () => {
@@ -136,7 +130,7 @@ describe("角色管理的立绘展示", () => {
     vi.clearAllMocks();
   });
 
-  it("选中角色后，立绘铺满右详情区，上面压一层同框的 canvas 渐变", async () => {
+  it("立绘固定在角色栏（左栏）顶部，不是详情区的背景", async () => {
     mountManager("char_001");
     await waitFor(
       () => {
@@ -147,24 +141,61 @@ describe("角色管理的立绘展示", () => {
     );
     await selectCardTab();
 
-    const layer = assertPortraitArea();
-    // 铺满容器，behind the content layer。
-    expect(layer.style.position).toBe("absolute");
-    expect(layer.style.backgroundImage).toContain("data:image/png;base64,photor");
-    // 立绘居右、竖向不压缩：无裁剪用 contain 完全展示、贴右边缘。
-    expect(layer.style.backgroundSize).toBe("contain");
-    expect(layer.style.backgroundPosition).toBe("right center");
-    // 遮罩压在图片本身，不再单占一层。
-    expect(Number(layer.style.opacity)).toBeLessThan(1);
-    // 上面一层 bg：canvas 平色渐变，最左完全不透明 → 最右透明度 100%（人物透出）。
-    // 它的长宽由现场测量决定，量不到时退回整栏 —— jsdom 不跑布局，这里只验声明。
-    const veil = layer.nextElementSibling as HTMLElement | null;
-    expect(veil).not.toBeNull();
-    expect(veil!.style.position).toBe("absolute");
-    expect(veil!.style.background).toContain("linear-gradient(90deg");
+    const block = listPortrait();
+    expect(block).not.toBeNull();
+    // 整幅显示、不裁剪：宽度跟着栏宽，贴底居中（人物站在列表上边沿）。
+    expect(block!.style.backgroundImage).toContain("data:image/png;base64,photor");
+    expect(block!.style.backgroundSize).toBe("contain");
+    expect(block!.style.backgroundPosition).toBe("center bottom");
+
+    // 详情区不再拿立绘当背景 —— 它现在只铺底色。
+    const detail = document.querySelector('[data-slot="manager-detail"]') as HTMLElement;
+    expect(detail).not.toBeNull();
+    const strayPortraits = Array.from(detail!.querySelectorAll<HTMLElement>("div")).filter((el) =>
+      el.style.backgroundImage.includes("base64,photor"),
+    );
+    expect(strayPortraits).toEqual([]);
   });
 
-  it("右上角不再有立绘上传/缩放控件（已移除），立绘层无缩放、内容层不留白", async () => {
+  it("高度读设置页「外观」的档位（默认标准 208px）", async () => {
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    expect(listPortrait()!.style.height).toBe("208px");
+  });
+
+  it("档位改成「完整」时左栏立绘跟着变高", async () => {
+    window.localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({ listPortrait: true, listPortraitHeight: "tall" }),
+    );
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    expect(listPortrait()!.style.height).toBe("300px");
+  });
+
+  it("外观里关掉立绘时，左栏整块不渲染（不留空框）", async () => {
+    window.localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({ listPortrait: false, listPortraitHeight: "standard" }),
+    );
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    expect(listPortrait()).toBeNull();
+  });
+
+  it("右上角不再有立绘上传/缩放控件（已移除）", async () => {
     mountManager("char_001");
     await waitFor(() => {
       expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
@@ -180,9 +211,8 @@ describe("角色管理的立绘展示", () => {
     );
     expect(controls).toBeUndefined();
 
-    // 立绘层不再有缩放 transform。
-    const layer = assertPortraitArea();
-    expect(layer.style.transform).toBe("");
+    // 左栏立绘没有缩放 transform。
+    expect(listPortrait()!.style.transform).toBe("");
 
     // 内容层不再为控件条留白。
     const content = document.querySelector(".relative.z-10") as HTMLElement | null;

@@ -53,6 +53,7 @@ import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
 import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
+import { LIST_PORTRAIT_HEIGHTS, useAppearancePrefs } from "./appearancePrefs";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -370,10 +371,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   }, [cardsDir, genForm]);
 
   // 立绘 / 主题色
-  // 背景层读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
-  // 弹窗的内存里，没保存就放弃，所以页面背景不反映暂存。
+  // 立绘读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
+  // 弹窗的内存里，没保存就放弃，所以左栏不反映暂存。
   // 取景好的方形头像（卡目录）：头部圆框用它，和列表 / 聊天读的是同一张。
   const squareAvatar = useSquareAvatar(selectedId ?? null);
+  const { prefs: appearance } = useAppearancePrefs();
   const [themeColor, setThemeColor] = useState<string | null>(null);
   // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠）。
   // 后续改用 flood-fill 版本，写新代码时去掉这些注释。
@@ -774,55 +776,16 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
   }, [selectedId, sessionId, cardsDir, loadRuntime]);
 
-  // ── 立绘取景框（现场测量）─────────────────────────────────────────────
-  // 立绘按 `contain` 贴右显示，盖在它上面那层 canvas 渐变要「长宽等于这张立绘」，
-  // 就得知道 contain 之后实际占的那块矩形。这块矩形只能现场量：它同时取决于容器
-  // 当前尺寸和图片自然尺寸，窗口一变就得重算 —— 所以它不是存进卡片的一个数。
-  // 量不到（首帧之前、图片解不出）时退回整栏。
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [portraitBox, setPortraitBox] = useState<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!portraitDataUrl) {
-      setPortraitBox(null);
-      return;
-    }
-    const panel = panelRef.current;
-    if (!panel) return;
-
-    const dims = { w: 0, h: 0 };
-    const measure = () => {
-      const cw = panel.clientWidth;
-      const ch = panel.clientHeight;
-      if (cw === 0 || ch === 0 || dims.w === 0 || dims.h === 0) return;
-      const scale = Math.min(cw / dims.w, ch / dims.h);
-      const width = dims.w * scale;
-      const height = dims.h * scale;
-      // 和 `backgroundPosition: "right center"` 同一条对齐规则。
-      setPortraitBox({ left: cw - width, top: (ch - height) / 2, width, height });
-    };
-
-    const img = new Image();
-    let observer: ResizeObserver | null = null;
-    img.onload = () => {
-      dims.w = img.naturalWidth;
-      dims.h = img.naturalHeight;
-      measure();
-      observer = new ResizeObserver(measure);
-      observer.observe(panel);
-    };
-    img.src = portraitDataUrl;
-
-    return () => {
-      img.onload = null;
-      observer?.disconnect();
-    };
-  }, [portraitDataUrl]);
+  // ── 左栏立绘 ──────────────────────────────────────────────────────────
+  // 立绘固定在左栏顶部（见下方 `data-slot="list-portrait"`）：它是这个角色的
+  // 一张图，不是详情区的背景。放在详情区时，手机上那道「左实右透」的渐变正好
+  // 把立绘吃掉一半，而详情区又只剩半屏高 —— 看上去像被腰斩。左栏是它自己的
+  // 一块地方，宽高都由它说了算。
+  //
+  // 显示与否、多高，读设置页「外观」那一节（`useAppearancePrefs`）。没有立绘
+  // 的角色、或偏好关掉时，整块不渲染 —— 不占位置，也不留一个空框。
+  const listPortraitUrl = appearance.listPortrait ? portraitDataUrl : null;
+  const listPortraitHeight = LIST_PORTRAIT_HEIGHTS[appearance.listPortraitHeight];
 
   // ── 主题色 ────────────────────────────────────────────────────────────
   const chooseTheme = useCallback((hex: string | null) => {
@@ -925,6 +888,24 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             className="flex flex-col overflow-hidden border-r"
             style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}
           >
+            {/* 立绘：左栏顶部，选中角色的一张图。宽度跟着栏宽，高度由设置页
+                「外观」的档位决定；没立绘或偏好关掉时整块不渲染（不占位置）。
+                不做水印、不加遮罩 —— 这里没有文字压在它上面，立绘本身就是要
+                看的东西。缺省对齐是「贴底居中」：人物站在列表上边沿。 */}
+            {listPortraitUrl && (
+              <div
+                data-slot="list-portrait"
+                style={{
+                  height: listPortraitHeight,
+                  flexShrink: 0,
+                  backgroundImage: `url("${listPortraitUrl}")`,
+                  backgroundSize: "contain",
+                  backgroundPosition: "center bottom",
+                  backgroundRepeat: "no-repeat",
+                  borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                }}
+              />
+            )}
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>
               角色
             </div>
@@ -1121,47 +1102,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </aside>
 
-          {/* 右栏：详情。两层背景夹一层 —— 底色（本容器 backgroundColor）→ 立绘
-              （自带 50% 遮罩）→ 与立绘同框的 canvas 渐变（最左完全不透明，向右
-              透明度一路升到 100% 全透，人物就露出来）。内容层压在最上。 */}
+          {/* 右栏：详情。立绘不在这里 —— 它固定在左栏顶部（左栏那一块）。
+              详情区只铺底色，字段卡片直接压在底色上，字不需要跟图片抢对比度。 */}
           <div
-            ref={panelRef}
             data-slot="manager-detail"
             className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--background)" }}
           >
-            {portraitDataUrl && (
-              <div className="absolute inset-0 z-0 pointer-events-none">
-                {/* 立绘：contain 贴右。遮罩 70% —— 落在 CSS 上就是图片自身只剩
-                    0.3 不透明度（遮罩越强 = 图越暗 = 字越清楚）。省掉一层独立阴影。 */}
-                <div
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    backgroundImage: `url("${portraitDataUrl}")`,
-                    backgroundSize: "contain",
-                    // 手机上居中：那道「左实右透」的渐变在 390px 宽的屏上正好
-                    // 把立绘吃掉一半，详情区又只剩半屏高 —— 两个一半叠起来就是
-                    // 用户说的「立绘只有一半了」。窄屏改成整幅水印：居中、更淡、
-                    // 不加渐变，让整幅看得见，字也还读得清。
-                    backgroundPosition: listDrawer.phone ? "center" : "right center",
-                    backgroundRepeat: "no-repeat",
-                    opacity: listDrawer.phone ? 0.18 : 0.3,
-                  }}
-                />
-                {/* 上面一层 bg：canvas 平色，长宽 = 现场量出的立绘框；透明度 最左 0 → 最右 100%。 */}
-                {!listDrawer.phone && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      ...(portraitBox ?? { inset: 0 }),
-                      background: "linear-gradient(90deg, var(--background) 0%, transparent 100%)",
-                    }}
-                  />
-                )}
-              </div>
-            )}
-            {/* 内容层：压在立绘之上 */}
+            {/* 内容层 */}
             <div className="relative z-10 flex flex-col h-full">
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
