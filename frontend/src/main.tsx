@@ -1,7 +1,14 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { installAndroidHost } from "./layout/androidHost";
+import { isAndroidPlatform } from "./layout/windowApi";
 import "./index.css";
+
+// 安卓宿主的三件接口（系统栏留白 / 返回键 / 选文件）必须在 React 挂载之前装好：
+// 首屏就要靠 `--safe-*` 留白，晚一帧就会看到标题栏先被状态栏压一下再跳开。
+// 桌面与浏览器上什么都不装，`env(safe-area-inset-*)` 兜底照旧。
+if (isAndroidPlatform()) installAndroidHost();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

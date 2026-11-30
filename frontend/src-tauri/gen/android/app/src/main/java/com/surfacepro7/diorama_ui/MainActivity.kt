@@ -1,11 +1,230 @@
 package com.surfacepro7.diorama_ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.io.File
 
+/**
+ * 主界面。只做三件 Tauri 模板没有替我们做的事，别的一概不碰。
+ *
+ * # 1. 把系统栏的真实高度交给网页
+ *
+ * `enableEdgeToEdge()` 让界面画到状态栏和手势条底下，而安卓的 WebView
+ * **不认** `env(safe-area-inset-*)`（那是 iOS Safari 的机制），量出来恒为 0。
+ * 于是所有靠 `env()` 留白的地方都等于没留：标题栏被状态栏压住、左侧栏顶部的
+ * 「世界设定」点不到、底部入口被手势条盖住。
+ *
+ * 这里把 insets 量出来（像素除以 density 换成 CSS px）交给网页，网页写进
+ * `--safe-top` / `--safe-bottom`，CSS 用 `var()` 读。**两处都给**：
+ * - 网页启动时主动 `DioramaHost.insets()` 拉一次（不用赌加载时机）；
+ * - 之后每次 inset 变化（转屏、折叠、手势条显隐）推一次 `__dioramaHostInsets`。
+ *
+ * 同一份数据里还带软键盘高度（`ime`）。edge-to-edge 之后系统不再替应用缩窗口，
+ * 键盘是**盖**在界面上的：停在屏幕底部的输入区会被压住。网页拿它落成
+ * `--ime-bottom`，键盘弹起时把底部让出来。
+ *
+ * # 2. 返回键先关浮层，再走「再按一次」
+ *
+ * Tauri 的 `TauriActivity` 把 `handleBackNavigation` 设成 false，也就是不注册
+ * 返回回调 —— 结果是侧滑一下就 `finish()`，从抽屉里直接被弹回桌面。
+ * 这里注册自己的回调：先问网页「还有浮层要关吗」，网页说关了就不再往下走；
+ * 网页说没有，才提示一次，两秒内再按才退到后台。
+ *
+ * # 3. 选文件返回可读的真实路径
+ *
+ * `tauri-plugin-dialog` 在安卓上把系统返回的 `content://…` **原样**当作路径
+ * 交出去（见插件的 `createPickFilesResult`）。Rust 侧 `std::fs` 打不开 URI，
+ * 于是「选中了但读不出来」。这里改走 `ACTION_OPEN_DOCUMENT`，把选中的文件
+ * 复制进应用自己的缓存目录，再把真实路径交回网页。
+ *
+ * 走 SAF 的好处是**不需要任何存储权限**：URI 授权只覆盖用户亲手选的那一个
+ * 文件，所以清单里没有、也不需要 `READ_EXTERNAL_STORAGE` 或
+ * `MANAGE_EXTERNAL_STORAGE`。
+ */
 class MainActivity : TauriActivity() {
+  private var webView: WebView? = null
+
+  /** 系统栏 inset，单位 CSS px，已按 density 折算。 */
+  @Volatile private var insetsJson = """{"top":0,"bottom":0,"left":0,"right":0}"""
+
+  /** 上一次按返回的时间；用来区分「关浮层」和「真的要退」。 */
+  private var lastBackAt = 0L
+
+  /** 正在等结果的选文件请求；值是对应的 JS 回调 id。 */
+  private var pendingPickId: String? = null
+
+  private val pickLauncher =
+    registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val id = pendingPickId ?: return@registerForActivityResult
+      pendingPickId = null
+      val uri: Uri? = result.data?.data
+      if (result.resultCode != RESULT_OK || uri == null) {
+        resolvePick(id, null, null)
+        return@registerForActivityResult
+      }
+      try {
+        resolvePick(id, copyToCache(uri), null)
+      } catch (e: Exception) {
+        resolvePick(id, null, e.message ?: "读取文件失败")
+      }
+    }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+
+    // 返回键**必须**用回调而不是覆写 `onBackPressed()`：安卓 13 起系统走
+    // `OnBackInvokedDispatcher`，没有注册回调时直接 finish，压根不会调
+    // `onBackPressed`。用回调两条路径都能收到。
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() = onBackRequested()
+    })
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    this.webView = webView
+    webView.addJavascriptInterface(Bridge(), "DioramaHost")
+
+    // 只**读**不消费：回调里原样返回 insets，界面仍然是全屏，留白交给网页。
+    ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+      )
+      // 软键盘高度。edge-to-edge 下系统不替我们缩窗口，键盘直接盖在界面上，
+      // 输入框会被压住；网页拿这个值把停在底部的输入区往上让。
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+      val d = view.resources.displayMetrics.density
+      insetsJson = """{"top":${bars.top / d},"bottom":${bars.bottom / d},""" +
+        """"left":${bars.left / d},"right":${bars.right / d},"ime":${ime / d}}"""
+      pushInsets()
+      insets
+    }
+    webView.post { ViewCompat.requestApplyInsets(webView) }
+  }
+
+  /** 把当前 inset 推给网页。网页还没加载完时 `__dioramaHostInsets` 不存在，推了也无害。 */
+  private fun pushInsets() {
+    val w = webView ?: return
+    val payload = insetsJson
+    w.post {
+      w.evaluateJavascript(
+        "window.__dioramaHostInsets&&window.__dioramaHostInsets($payload)", null
+      )
+    }
+  }
+
+  /**
+   * 一次返回动作。判定顺序是「网页的浮层 → 没有浮层则提示一次 → 再按才退」。
+   *
+   * 退用 `moveTaskToBack` 而不是 `finish`：`finish` 会把 Activity 连同 Rust 侧
+   * 一起收掉，正在跑的那一局就没了。退到后台只是让位给桌面，回来接着用。
+   */
+  private fun onBackRequested() {
+    val w = webView
+    if (w == null) {
+      moveTaskToBack(true)
+      return
+    }
+    w.evaluateJavascript("(window.__dioramaBack?window.__dioramaBack():false)") { raw ->
+      if (raw == "true") return@evaluateJavascript
+      val now = System.currentTimeMillis()
+      if (now - lastBackAt < 2000L) {
+        lastBackAt = 0L
+        moveTaskToBack(true)
+      } else {
+        lastBackAt = now
+        w.evaluateJavascript(
+          "window.__dioramaHostEvent&&window.__dioramaHostEvent('back-hint')", null
+        )
+      }
+    }
+  }
+
+  /** 把选中的 URI 复制进缓存，返回真实路径。Rust 侧只能读真实路径。 */
+  private fun copyToCache(uri: Uri): String {
+    val name = displayName(uri) ?: "imported.char"
+    val dir = File(cacheDir, "imports").apply { mkdirs() }
+    val target = File(dir, name)
+    contentResolver.openInputStream(uri).use { input ->
+      requireNotNull(input) { "无法打开所选文件" }
+      target.outputStream().use { output -> input.copyTo(output) }
+    }
+    return target.absolutePath
+  }
+
+  private fun displayName(uri: Uri): String? {
+    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+      if (c.moveToFirst() && !c.isNull(0)) return c.getString(0)
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')
+  }
+
+  /**
+   * 结果回给网页。路径可能含引号、反斜杠、中文 —— 必须转义后再拼进 JS 字面量，
+   * 否则一个带引号的文件名就能把整个调用打断。
+   */
+  private fun resolvePick(id: String, path: String?, error: String?) {
+    val w = webView ?: return
+    val args =
+      "${jsString(id)},${path?.let(::jsString) ?: "null"},${error?.let(::jsString) ?: "null"}"
+    w.post {
+      w.evaluateJavascript("window.__dioramaPickDone&&window.__dioramaPickDone($args)", null)
+    }
+  }
+
+  private fun jsString(s: String): String {
+    val sb = StringBuilder(s.length + 2)
+    sb.append('\'')
+    for (ch in s) {
+      when (ch) {
+        '\\' -> sb.append("\\\\")
+        '\'' -> sb.append("\\'")
+        '\n' -> sb.append("\\n")
+        '\r' -> sb.append("\\r")
+        '\u2028' -> sb.append("\\u2028")
+        '\u2029' -> sb.append("\\u2029")
+        '<' -> sb.append("\\u003c")
+        else -> sb.append(ch)
+      }
+    }
+    sb.append('\'')
+    return sb.toString()
+  }
+
+  /**
+   * 暴露给网页的对象。
+   *
+   * 注意所有方法都在 **JavaBridge 线程**上被调用，碰 UI 或启动 Activity
+   * 必须切回主线程 —— 直接在桥线程里 `launch` 会抛。
+   */
+  inner class Bridge {
+    @JavascriptInterface
+    fun insets(): String = insetsJson
+
+    @JavascriptInterface
+    fun pickFile(mime: String, callbackId: String) {
+      runOnUiThread {
+        pendingPickId = callbackId
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+          addCategory(Intent.CATEGORY_OPENABLE)
+          type = if (mime.isBlank()) "*/*" else mime
+        }
+        try {
+          pickLauncher.launch(intent)
+        } catch (e: Exception) {
+          pendingPickId = null
+          resolvePick(callbackId, null, e.message ?: "无法打开文件选择器")
+        }
+      }
+    }
   }
 }
