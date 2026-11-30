@@ -3,6 +3,8 @@ import { cn } from "cn"
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { buttonVariants } from "@/components/ui/button"
+import { dispatchEscape } from "@/layout/overlayStack"
+import { useBackGuard } from "@/layout/useBackGuard"
 
 function AlertDialog({
   ...props
@@ -46,6 +48,9 @@ function AlertDialogContent({
   className,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
+  // 确认框也是「盖住当前页面的一层」，返回键先关它（等同于点「取消」）。
+  useBackGuard(dispatchEscape)
+
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay />

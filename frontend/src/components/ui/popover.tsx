@@ -2,6 +2,9 @@ import * as React from "react"
 import { cn } from "cn"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
+import { dispatchEscape } from "@/layout/overlayStack"
+import { useBackGuard } from "@/layout/useBackGuard"
+
 function Popover({
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Root>) {
@@ -20,6 +23,9 @@ function PopoverContent({
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  // 弹层也算一层：返回键先关它，而不是先退出应用。
+  useBackGuard(dispatchEscape)
+
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content

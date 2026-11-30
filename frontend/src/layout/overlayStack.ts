@@ -15,6 +15,13 @@
  *
  * 栈是空的但屏幕上确实有个 Radix 对话框时，退回按 Escape 键 —— Radix 自己
  * 监听它。这条兜底是为了「新加了一个对话框但忘了注册」不至于又把用户弹回桌面。
+ *
+ * # 唯一的规则：返回 = 关掉最上面那一层
+ *
+ * 抽屉、设置、新建世界向导、三个管理页、确认框，全都是「盖在当前页面上的
+ * 一层」。规则只有一条，谁开得晚谁先关，关完就退到下一层；一层都没有才轮到
+ * 原生决定退不退应用。任何给自己发明一套返回语义的地方，用户都得试一次才
+ * 知道按下去会发生什么 —— 那正是这条栈要消掉的东西。
  */
 
 type Closer = () => void;
@@ -39,6 +46,18 @@ export function pushOverlay(closer: Closer): () => void {
 }
 
 /**
+ * 朝 `document` 派一颗 Escape：Radix 的对话框、弹层、下拉都听这个事件关自己。
+ *
+ * 派在 `document` 上而不是那个 dialog 节点上 —— 这不是随手选的：Radix 的
+ * Escape 是 `document.addEventListener` 里的监听，而 Radix 把对话框 portal 到
+ * `document.body`，原生事件不会经过 React 的根容器，所以派在节点上 React
+ * 那套合成事件收不到。
+ */
+export function dispatchEscape(): void {
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+}
+
+/**
  * 关掉最上层的一个浮层。返回 true 表示「已处理，返回键不要继续往下走」。
  *
  * 顺序：栈顶 → Radix 对话框的 Escape → false（交给原生决定要不要退出）。
@@ -54,11 +73,7 @@ export function closeTopOverlay(): boolean {
     '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
   );
   if (dialog) {
-    // 派发在 `document` 上而不是那个 dialog 节点上 —— 这不是随手选的：
-    // Radix 的 Escape 是 `document.addEventListener` 里的监听，而 Radix 把
-    // 对话框 portal 到 `document.body`，原生事件不会经过 React 的根容器，
-    // 所以派在节点上 React 那套合成事件收不到。
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    dispatchEscape();
     return true;
   }
   return false;

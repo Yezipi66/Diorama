@@ -4,6 +4,8 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
+import { dispatchEscape } from "@/layout/overlayStack"
+import { useBackGuard } from "@/layout/useBackGuard"
 
 function Dialog({
   ...props
@@ -53,6 +55,10 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  // 对话框就是「盖住当前页面的一层」：开着的时候，返回键先关它。
+  // 注册在这里而不是每个调用点，是因为漏一个就是「按返回直接退出应用」。
+  useBackGuard(dispatchEscape)
+
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
