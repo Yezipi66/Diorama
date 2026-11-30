@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { SessionListColumn } from "./SessionListColumn";
 import { useBackGuard } from "./useBackGuard";
+import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 import type { SceneTreeDto, SceneTreeNodeDto } from "../types/SceneTreeDto";
 
 /**
@@ -173,7 +174,15 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
   };
 
   // 返回键和顶栏那颗「← 返回」是同一条路：有未保存的改动先问一句。
-  useBackGuard(() => guard(onClose));
+  // 手机上的世界列表抽屉在最上层，先收它 —— 与屏幕上的层序一致。
+  const listDrawer = usePhoneListDrawer();
+  useBackGuard(() => {
+    if (listDrawer.open) {
+      listDrawer.hide();
+      return;
+    }
+    guard(onClose);
+  });
 
   /** 保存：删除 → 改名 → 新建，逐条落盘；任何一步失败就停下并说明。 */
   const commitEdits = async (): Promise<boolean> => {
@@ -491,6 +500,9 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             ← 返回
           </button>
           <span className="cm-page-title">场景</span>
+          {listDrawer.phone && (
+            <ManagerListToggle label="世界栏" expanded={listDrawer.open} onClick={listDrawer.toggle} />
+          )}
           <span
             role="status"
             style={{
@@ -524,9 +536,11 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           </div>
         ) : null}
 
-        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
+        <div className="mgr-split min-h-0 flex-1 overflow-hidden" style={{ "--mgr-list-w": "220px" } as React.CSSProperties}>
           {/* 左：世界（会话）列表 —— 在给哪个世界改 */}
           <aside
+            data-slot="manager-list"
+            data-open={listDrawer.open}
             className="flex min-h-0 flex-col overflow-hidden border-r"
             style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
           >
@@ -542,7 +556,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           </aside>
 
           {/* 右：横向的场景树 + 选中节点的改名条 */}
-          <section className="flex min-w-0 flex-col overflow-hidden">
+          <section data-slot="manager-detail" className="flex min-w-0 flex-col overflow-hidden">
             {/* 界可以有多个（仙界/人界/妖界），所以顶层也是一个能新建的层级。 */}
             <div
               className="flex shrink-0 items-center justify-between px-6 pt-4"
@@ -809,6 +823,13 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             </div>
           </div>
         ) : null}
+
+        {/* 世界列表抽屉的遮罩与「收起」：只在手机上、且抽屉开着时存在。 */}
+        <ManagerListChrome
+          phone={listDrawer.phone}
+          open={listDrawer.open}
+          onClose={listDrawer.hide}
+        />
       </div>
     </>
   );

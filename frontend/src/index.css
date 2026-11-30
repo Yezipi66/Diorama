@@ -153,18 +153,78 @@
       font-size: 16px;
     }
   }
-  /* 管理页（角色 / 场景 / 世界设定 / 角色包）的外壳是「左列固定 220–240px +
-   * 正文自适应」。390px 的手机上正文只剩 170px，等于不能用 —— 而这几页正是
-   * 填 API 地址、管理角色卡的地方，用不了整台手机就没法试。
-   * 窄屏改成上下两段：列表占 42%，编辑区占剩下的；每段自己滚，外层仍是
-   * `overflow-hidden`。`!important` 是必须的：那四个 grid 的列宽写在 inline
-   * style 上（沿用了管理页自己的 token，不走 Tailwind）。 */
+  /* 管理页（角色库 / 世界设定 / 场景）的列表栏。
+   *
+   * 宽屏：左列固定（宽度由 `--mgr-list-w` 给，缺省 220px），正文自适应。
+   * 手机：列表变成从左边滑出的抽屉，正文占满整屏。
+   *
+   * 为什么不是「上下分栏」：这几页的正文是「立绘 + 字段」的排版，立绘按
+   * `contain` 铺满详情区。上下分栏只给详情一半屏高，立绘看上去被腰斩；
+   * 而且 390px 宽的屏上，那道「左实右透」的渐变正好把立绘吃掉一半。
+   * 抽屉把这个矛盾整个消掉：详情拿到全屏，列表按需滑出。
+   *
+   * 列表靠 `position: fixed` 就位而不是让 React 把它挪到另一个容器里 ——
+   * 挪动会重新挂载，列表的滚动位置和选中态每次展开都归零。
+   */
+  .mgr-split {
+    display: grid;
+    grid-template-columns: var(--mgr-list-w, 220px) minmax(0, 1fr);
+  }
+  @media (max-width: 639px) {
+    .mgr-split {
+      display: flex;
+    }
+    .mgr-split > [data-slot="manager-list"] {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 30;
+      width: min(86vw, 320px);
+      max-width: none;
+      padding-top: var(--safe-top);
+      /* 让出底部那颗「收起」：它压在列表下沿，盖住最后一行就白做了。 */
+      padding-bottom: calc(2.75rem + var(--safe-bottom));
+      background: var(--background);
+      transform: translateX(-100%);
+      transition: transform 180ms ease-out;
+      box-shadow: 0 12px 48px rgb(0 0 0 / 0.5);
+    }
+    .mgr-split > [data-slot="manager-list"][data-open="true"] {
+      transform: none;
+    }
+    .mgr-split > [data-slot="manager-detail"] {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+  }
+  /* 弹窗里的两栏（新建世界向导的「编辑世界设定」「编辑场景」）：390px 上
+   * 220px 列表只给正文留 170px，改成上下两段。这两处是「树 + 表单」，没有
+   * 立绘那类按比例铺满的东西，上下分栏够用。
+   * `!important` 是必须的：列宽写在那两处的 inline style 上。 */
   @media (max-width: 639px) {
     [data-split="two-col"] {
       grid-template-columns: minmax(0, 1fr) !important;
       grid-template-rows: 42% minmax(0, 1fr);
     }
   }
+
+  /* 抽屉底部那颗「收起」。手机上没有悬停移出、也没有 Esc 键，只剩「点遮罩」
+   * 就等于**一个看不见的出口** —— 与三栏那套抽屉同一条立场：出口必须看得见。 */
+  [data-slot="manager-list-close"] {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    z-index: 31;
+    width: min(86vw, 320px);
+    padding: 0.5rem 0.875rem calc(0.5rem + var(--safe-bottom));
+    border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    background: var(--background);
+    color: var(--muted-foreground);
+    font-size: 12px;
+    text-align: right;
+  }
+
 }
 
 /* ── 脉象（#71）──────────────────────────────────────────────────────

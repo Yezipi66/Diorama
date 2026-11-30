@@ -52,6 +52,7 @@ import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareA
 import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
 import { useBackGuard } from "./useBackGuard";
+import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -305,13 +306,24 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   );
 
   /*
-   * 返回键：和顶栏那颗「← 返回」走同一条路。
+   * 返回键：和顶栏那颗「← 返回」走同一条路，但手机上的列表抽屉在最上层。
    *
-   * 这一页在角色包管理视图里是第二层，所以先退回角色列表，再退才关整页。
-   * 走 `requestView` / `requestClose` 而不是直接 setState：那两处带着「未保存
-   * 改动」的守卫，直接改状态会把正在编辑的卡静默丢掉。
+   * 顺序就是屏幕上的层序：抽屉开着先收抽屉，角色包视图退回角色列表，最后
+   * 才关整页。走 `requestView` / `requestClose` 而不是直接 setState：那两处
+   * 带着「未保存改动」的守卫，直接改状态会把正在编辑的卡静默丢掉。
    */
-  useBackGuard(() => (view === "exchange" ? requestView("library") : requestClose()));
+  const listDrawer = usePhoneListDrawer();
+  useBackGuard(() => {
+    if (listDrawer.open) {
+      listDrawer.hide();
+      return;
+    }
+    if (view === "exchange") {
+      requestView("library");
+      return;
+    }
+    requestClose();
+  });
 
   const [saving, setSaving] = useState(false);
 
@@ -877,6 +889,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           <span className="cm-page-title">
             {view === "exchange" ? "角色包管理" : "角色管理"}
           </span>
+          {listDrawer.phone && view === "library" && (
+            <ManagerListToggle
+              label="角色栏"
+              expanded={listDrawer.open}
+              onClick={listDrawer.toggle}
+            />
+          )}
           {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
         </header>
 
@@ -897,9 +916,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             preSelectedIds={preSelectedIds}
           />
         ) : (
-        <div data-split="two-col" className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
-          {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。 */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}>
+        <div className="mgr-split flex-1 min-h-0 overflow-hidden" style={{ "--mgr-list-w": "220px" } as React.CSSProperties}>
+          {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。
+              手机上它变成滑出的抽屉（见 `.mgr-split`），所以带 `data-open`。 */}
+          <aside
+            data-slot="manager-list"
+            data-open={listDrawer.open}
+            className="flex flex-col overflow-hidden border-r"
+            style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}
+          >
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>
               角色
             </div>
@@ -1101,6 +1126,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               透明度一路升到 100% 全透，人物就露出来）。内容层压在最上。 */}
           <div
             ref={panelRef}
+            data-slot="manager-detail"
             className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--background)" }}
           >
@@ -1114,19 +1140,25 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     inset: 0,
                     backgroundImage: `url("${portraitDataUrl}")`,
                     backgroundSize: "contain",
-                    backgroundPosition: "right center",
+                    // 手机上居中：那道「左实右透」的渐变在 390px 宽的屏上正好
+                    // 把立绘吃掉一半，详情区又只剩半屏高 —— 两个一半叠起来就是
+                    // 用户说的「立绘只有一半了」。窄屏改成整幅水印：居中、更淡、
+                    // 不加渐变，让整幅看得见，字也还读得清。
+                    backgroundPosition: listDrawer.phone ? "center" : "right center",
                     backgroundRepeat: "no-repeat",
-                    opacity: 0.3,
+                    opacity: listDrawer.phone ? 0.18 : 0.3,
                   }}
                 />
                 {/* 上面一层 bg：canvas 平色，长宽 = 现场量出的立绘框；透明度 最左 0 → 最右 100%。 */}
-                <div
-                  style={{
-                    position: "absolute",
-                    ...(portraitBox ?? { inset: 0 }),
-                    background: "linear-gradient(90deg, var(--background) 0%, transparent 100%)",
-                  }}
-                />
+                {!listDrawer.phone && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      ...(portraitBox ?? { inset: 0 }),
+                      background: "linear-gradient(90deg, var(--background) 0%, transparent 100%)",
+                    }}
+                  />
+                )}
               </div>
             )}
             {/* 内容层：压在立绘之上 */}
@@ -1477,6 +1509,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           </div>
         </div>
       )}
+
+      {/* 列表抽屉的遮罩与「收起」：只在手机上、且抽屉开着时存在。 */}
+      <ManagerListChrome
+        phone={listDrawer.phone}
+        open={listDrawer.open}
+        onClose={listDrawer.hide}
+      />
       </div>
     </>
   );
