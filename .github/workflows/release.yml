@@ -15,8 +15,14 @@ name: Release
 # 里的那一版（解包 deb / AppImage 找 `usr/bin/diorama`）随安装包一起作废了。
 #
 # Android APK 不在这里构建：它要 Android SDK / NDK、`tauri android build` 和一整套
-# 签名配置，现有 matrix 里没有这一项。**owner 决定**是否补一个 android job；在补上
-# 之前，APK 仍然是手工产物。
+# 签名配置，现有 matrix 里没有这一项。**owner 决定**是否补一个 android job。
+#
+# 本机出包已经收成一条命令（`scripts/package-android.sh`：裸包 → 剥离调试符号 →
+# 重新打包 → 校验），所以补 job 时缺的是**签名**与 runner 环境，不是构建逻辑：
+#   - `app/build.gradle.kts` 至今没有 `signingConfig`，只有 Android Debug 证书；
+#   - `--release` 这条路径从未构建过（`optimization` / proguard 均未验证）；
+#   - runner 要装 `ndk;27.3.13750724`、`platforms;android-36`、`build-tools;36.0.0`；
+#     `scripts/lib/android-env.sh` 里那四个本机坑在 runner 上靠探测自动跳过。
 
 on:
   push:
