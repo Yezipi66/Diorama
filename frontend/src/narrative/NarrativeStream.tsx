@@ -90,8 +90,23 @@ export function NarrativeStream({
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {stream.error ? (
-        <div className="mx-6 mt-3 rounded-md border border-destructive bg-destructive/15 px-3 py-2 text-sm text-destructive">
-          {stream.error}
+        <div
+          role="alert"
+          className="mx-6 mt-3 flex items-start gap-3 rounded-md border border-destructive bg-destructive/15 px-3 py-2 text-sm text-destructive"
+        >
+          <span className="min-w-0 flex-1 break-words">{stream.error}</span>
+          {/*
+            报错必须给出口。此前这条横幅只能等下一次发送成功才消失 ——
+            真机上的表现是「报错了，没地方点掉」，用户只能退出应用。
+          */}
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={() => stream.setError(null)}
+            className="shrink-0 rounded-md border border-destructive/40 px-2 py-0.5 text-xs"
+          >
+            关闭
+          </button>
         </div>
       ) : null}
 

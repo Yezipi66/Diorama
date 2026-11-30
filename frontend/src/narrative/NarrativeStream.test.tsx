@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll } from "vitest";
-import { render } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 
 // jsdom 没有实现 `scrollIntoView`（组件挂载时的自动滚动 effect 会直接崩）——
 // 补一个哑实现；它不是本文件要断言的东西。
@@ -23,6 +23,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 
 import { NarrativeStream } from "./NarrativeStream";
+import { sendMessage } from "../api";
 
 /**
  * 问题 2：`ScrollArea` 缺 `min-h-0`。
@@ -51,5 +52,37 @@ describe("叙事流滚动区能收缩（Composer 不被顶出屏幕）", () => {
     const scroll = container.querySelector('[data-slot="scroll-area"]');
     expect(scroll!.querySelector("textarea")).toBeNull();
     expect(container.querySelector("textarea")).not.toBeNull();
+  });
+});
+
+/**
+ * 报错横幅必须给出口。
+ *
+ * 真机反馈的原话是「你的报错还没退出的地方」：横幅只能等下一次发送成功才
+ * 消失，用户只能退出应用。这里钉两件事 —— 横幅真的会出现，且点「关闭」
+ * 之后真的没了。
+ */
+describe("报错横幅可以关掉", () => {
+  it("发送失败后横幅出现，点「关闭」清掉", async () => {
+    // 后端说「没有对话在跑」时的原话，前端据此给中文句子（见 `NO_ACTIVE_SESSION`）。
+    vi.mocked(sendMessage).mockRejectedValueOnce(new Error("未进入世界"));
+    const { container, getByLabelText, queryByRole } = render(
+      <NarrativeStream sessionId="s1" running={true} />,
+    );
+
+    fireEvent.change(container.querySelector("textarea")!, {
+      target: { value: "一" },
+    });
+    fireEvent.click(getByLabelText("发送"));
+
+    await waitFor(
+      () => expect(queryByRole("alert"), "横幅出现").not.toBeNull(),
+      { timeout: 3000 },
+    );
+
+    fireEvent.click(getByLabelText("关闭错误提示"));
+    await waitFor(() =>
+      expect(queryByRole("alert"), "横幅消失").toBeNull(),
+    );
   });
 });
