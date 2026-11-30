@@ -38,6 +38,7 @@ import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
 import { SemanticModelSection } from "./SemanticModelSection";
 import { SessionSection } from "./SessionSection";
+import { AppearanceSection } from "./AppearanceSection";
 import { APPLIES_NEXT_HINT, DELETE_MEMORIES_LABEL } from "./sessionLabels";
 
 /**
@@ -53,6 +54,7 @@ type SettingsPage =
   | "write"
   | "card"
   | "session"
+  | "appearance"
   | "experimental"
   | "semantic-model";
 
@@ -79,6 +81,9 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   { id: "write", label: "写入", child: true },
   { id: "card", label: "角色卡", child: true },
   { id: "session", label: "世界与数据" },
+  // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
+  // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
+  { id: "appearance", label: "外观" },
   { id: "experimental", label: "实验性功能", available: () => !isAndroidPlatform() },
   { id: "semantic-model", label: "语义召回模型", child: true, available: () => !isAndroidPlatform() },
 ];
@@ -646,7 +651,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
             <DialogTitle>设置</DialogTitle>
             <DialogDescription>
-              设置保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
+              模型连接、密钥、提示词与调度参数保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
             </DialogDescription>
           </DialogHeader>
 
@@ -778,6 +783,10 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 />
               </div>
 
+              <div data-testid={`settings-page-appearance`} hidden={activePage !== "appearance"}>
+                <AppearanceSection />
+              </div>
+
               {!isAndroidPlatform() ? (
                 <>
                   <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
@@ -813,7 +822,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           </div>
 
           <div className="flex shrink-0 items-center gap-3 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
-            <span>各节分别保存。</span>
+            <span>各节分别保存；外观改动立即生效。</span>
           </div>
         </DialogContent>
       </Dialog>

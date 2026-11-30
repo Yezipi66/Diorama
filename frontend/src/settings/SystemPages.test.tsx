@@ -97,10 +97,11 @@ describe("系统页数值控件接线", () => {
   it("生效时机只在标题下说一次，底部只说各节分别保存", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    expect(screen.getByText("各节分别保存。")).toBeTruthy();
+    // 外观是唯一不写配置文件、不需要保存按钮的一节，底部那句话把例外点出来。
+    expect(screen.getByText("各节分别保存；外观改动立即生效。")).toBeTruthy();
     // 路径来自后端 config_dir，不是写死的 ~/.config/diorama：
     // 便携包在 <exe>/data，Windows 在 %LOCALAPPDATA%，写死哪一个都会说错。
-    const description = screen.getByText(/设置保存在/).textContent ?? "";
+    const description = screen.getByText(/模型连接、密钥、提示词与调度参数保存在/).textContent ?? "";
     expect(description).toContain("/home/surfacepro7/.config/diorama");
     expect(description).toContain("从下一次新建世界或切换世界起生效");
   });
