@@ -151,19 +151,24 @@ export function TitleBar({
         DIORAMA
       </span>
 
-      {/* 世界名：点开 = 会话列表。这是按钮而不是 div —— 按钮在 Tauri 的
-          拖动脚本里是「可点击」，所以点它不会误触发拖窗口。 */}
+      {/* 世界名：点开 = 世界列表。这是按钮而不是 div —— 按钮在 Tauri 的
+          拖动脚本里是「可点击」，所以点它不会误触发拖窗口。
+
+          画成**描边按钮**而不是幽灵按钮：幽灵态的文字加一个小箭头，看上去
+          就是一行标题，用过的反馈是「不知道有这个菜单」。它开的是一个下拉
+          （切换 / 新建 / 删除世界），长得就得像个能点的东西。 */}
       {worldMenu ? (
         <Popover open={menuOpen} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>
             <Button
-              variant="ghost"
+              variant="outline"
               size="xs"
-              className="h-6 gap-1 px-1.5 font-serif text-xs font-normal"
+              className="h-6 shrink-0 gap-1 px-1.5 font-serif text-xs font-normal"
               aria-label="切换世界"
+              title="世界列表：切换世界、新建世界、删除世界"
             >
-              <span className="max-w-[16rem] truncate">{worldName ?? "未进入世界"}</span>
-              <ChevronDown className="size-3 opacity-60" />
+              <span className="max-w-[9rem] truncate sm:max-w-[16rem]">{worldName ?? "未进入世界"}</span>
+              <ChevronDown className="size-3 opacity-70" />
             </Button>
           </PopoverTrigger>
           <PopoverContent align="start" className="w-80 p-0">
@@ -182,8 +187,10 @@ export function TitleBar({
         </span>
       ) : null}
 
+      {/* 会话 id 只在宽屏显示：手机标题栏一行要放世界名、场景路径和设置入口，
+          一串 uuid 在 390px 上谁也读不出信息，却会把别的挤成省略号。 */}
       {sessionId ? (
-        <span className="truncate text-[10px] text-muted-foreground/60">
+        <span className="hidden truncate text-[10px] text-muted-foreground/60 sm:inline">
           {sessionId}
         </span>
       ) : null}

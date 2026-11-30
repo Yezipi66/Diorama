@@ -98,6 +98,22 @@ describe("TitleBar", () => {
     expect(screen.getByLabelText("切换世界")).toBeTruthy();
   });
 
+  /**
+   * 世界菜单得**看得出来**是个菜单。
+   *
+   * 它原来画成幽灵按钮（只有文字 + 小箭头），用过的反馈是「不知道有这个
+   * 菜单」—— 幽灵态在那个位置看起来就是一行标题。改成描边按钮：有边框、
+   * 有底色，一眼是能点的东西。`data-variant` 是 Button 自己写的属性，
+   * 拿它当判据，比断言一串 Tailwind class 稳。
+   */
+  it("世界名是描边按钮，不是一个看起来像标题的幽灵文字", () => {
+    render(<TitleBar worldName="世界1" worldMenu={<div>世界列表</div>} />);
+    const trigger = screen.getByLabelText("切换世界");
+    expect(trigger.getAttribute("data-variant")).toBe("outline");
+    // 悬停提示点名里面有哪几件事 —— 手机上读不到 title，桌面上能。
+    expect(trigger.getAttribute("title")).toContain("世界列表");
+  });
+
   it("没有下拉内容时，世界名是纯文本（不是一个点了没反应的按钮）", () => {
     render(<TitleBar worldName="世界1" />);
     expect(screen.queryByLabelText("切换世界")).toBeNull();
