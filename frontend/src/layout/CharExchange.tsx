@@ -21,6 +21,7 @@ import {
   type CharacterSummaryDto,
 } from "../api";
 import { isAndroidPlatform } from "./windowApi";
+import { pickFileOnAndroid } from "./androidHost";
 import { charFailureText, charImportNoteText } from "./charExchangeText";
 
 export interface CharExchangeProps {
@@ -108,13 +109,25 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
    *
    * 没有「先列清单再勾选」这一步 —— 那个清单是给「一个目录里几十个包」
    * 准备的，选单个文件时它只剩一行，中间那一步纯属多按一次。
+   *
+   * 选文件走原生那条路（`pickFileOnAndroid`），不用 `openFileDialog`：
+   * 对话框插件在安卓上把系统返回的 `content://…` 原样当路径交出来，
+   * 后端 `std::fs` 打不开 URI，表现是「选中了但读不出来」。原生那条会把
+   * 文件复制进应用缓存再交回真实路径，因此也不需要任何存储权限。
    */
   const importSinglePackage = useCallback(async () => {
-    const path = await openFileDialog();
+    if (importing) return;
+    setImportError(null);
+    let path: string | null;
+    try {
+      path = folderMode ? await openFileDialog() : await pickFileOnAndroid("*/*");
+    } catch (e: any) {
+      setImportError(`选择文件失败：${e?.message ?? String(e)}`);
+      return;
+    }
     if (!path) return;
     setFolder(path);
     setImporting(true);
-    setImportError(null);
     setImportRows(null);
     try {
       const rows = await importCharacterChars([path]);
@@ -125,7 +138,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
     } finally {
       setImporting(false);
     }
-  }, [onCastChanged]);
+  }, [folderMode, importing, onCastChanged]);
 
   const toggleImport = useCallback((path: string) => {
     setSelectedImport((prev) => {
