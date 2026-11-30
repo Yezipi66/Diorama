@@ -165,6 +165,14 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
   const canSave =
     dirty && (!renameDirty || draftName.trim().length > 0) && !busy && !loading;
 
+  /**
+   * 页头状态。
+   *
+   * 空闲时给空串 —— 「没有未保存的修改」这件事由禁用的「保存」按钮已经
+   * 说明过一次；在 390px 的页头上再写一遍，挤掉的是标题和栏入口。
+   */
+  const status = busy ? "正在处理…" : loading ? "正在读取…" : dirty ? "未保存" : "";
+
   const guard = (action: () => void) => {
     if (dirty && !busy) {
       setPendingNav(() => action);
@@ -493,7 +501,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
       <style>{CSS_VARS}</style>
       <div className="sc-root relative flex h-full flex-col overflow-hidden" data-testid="scene-manager">
         <header
-          className="flex shrink-0 items-center gap-3 border-b px-4"
+          className="flex shrink-0 items-center gap-2 border-b px-4 sm:gap-3"
           style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
         >
           <button className="cm-btn-page" disabled={busy} onClick={() => guard(onClose)}>
@@ -503,27 +511,34 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           {listDrawer.phone && (
             <ManagerListToggle label="世界栏" expanded={listDrawer.open} onClick={listDrawer.toggle} />
           )}
-          <span
-            role="status"
-            style={{
-              marginLeft: "auto",
-              color: dirty ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-              fontSize: 11,
-            }}
-          >
-            {busy ? "正在处理…" : loading ? "正在读取…" : dirty ? "未保存" : tree ? "无未保存修改" : ""}
-          </span>
-          <button
-            className="cm-btn-page"
-            disabled={!dirty || busy || loading}
-            onClick={discardEdits}
-          >
-            放弃修改
-          </button>
-          <button className="cm-btn-page" data-testid="scene-save" disabled={!canSave} onClick={save}>
-            <Save className="size-3" />
-            保存
-          </button>
+          {/* 状态只在有话要说时才占位置：「还没有未保存的修改」由禁用的
+              「保存」按钮已经说明过一次，页头在 390px 上放不下第二遍。
+              三个节点包成一组靠右，状态缺席时按钮仍在原位。 */}
+          <div className="flex items-center gap-2 sm:gap-3" style={{ marginLeft: "auto" }}>
+            {status ? (
+              <span
+                role="status"
+                style={{
+                  color: dirty ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                  fontSize: 11,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {status}
+              </span>
+            ) : null}
+            <button
+              className="cm-btn-page"
+              disabled={!dirty || busy || loading}
+              onClick={discardEdits}
+            >
+              放弃修改
+            </button>
+            <button className="cm-btn-page" data-testid="scene-save" disabled={!canSave} onClick={save}>
+              <Save className="size-3" />
+              保存
+            </button>
+          </div>
         </header>
 
         {error ? (

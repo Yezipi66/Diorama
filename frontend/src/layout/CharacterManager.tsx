@@ -878,7 +878,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         style={{ background: "var(--background)", color: "var(--foreground)" }}
       >
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
+        <header className="flex items-center gap-2 px-4 border-b sm:gap-3" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
           <button
             onClick={() => (view === "exchange" ? requestView("library") : requestClose())}
             className="rounded-md transition-colors"
@@ -896,7 +896,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               onClick={listDrawer.toggle}
             />
           )}
-          {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
+          {notice && <span className="truncate" style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
         </header>
 
         {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}

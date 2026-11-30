@@ -18,12 +18,25 @@
 export const MANAGER_TOKENS_CSS = `
 /* 管理页的页标题（场景 / 世界设定 / 角色管理共用的那一份）。
    16px + 前景色 + 字距：比正文（12px）与卡片标题（13px）都大、都亮一档，
-   标题是这一页最大的一句话。三处页面用同一个类，不各写一份。 */
+   标题是这一页最大的一句话。三处页面用同一个类，不各写一份。
+
+   窄屏（手机上）降一档并禁止折行：390px 宽的页头还要排「返回 / 栏入口 /
+   状态 / 放弃修改 / 保存」，16px 加字距的标题会被挤成两行，看上去像排版
+   事故。13px 无字距之后标题仍是页头最重的一句（字重 600 + 前景色），
+   一行放得下。 */
 .cm-page-title {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--foreground);
+}
+@media (max-width: 639px) {
+  .cm-page-title {
+    font-size: 13px;
+    letter-spacing: 0;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
 }
 
 /* 页面内按钮：页头、工具条、表单里的动作按钮（填充底、紧凑）。
@@ -63,6 +76,17 @@ export const MANAGER_TOKENS_CSS = `
   filter: brightness(0.94);
 }
 .cm-btn-page:disabled { cursor: default; opacity: .45; }
+
+/* 窄屏：页头最多同时出现「返回 / 栏入口 / 状态 / 放弃修改 / 保存」五个按钮，
+   11px + 10px 内边距在 390px 上排不开，缩一档让它们留在同一行。 */
+@media (max-width: 639px) {
+  .cm-btn-page {
+    padding: 4px 7px;
+    gap: 4px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+}
 
 /* 表单字段：标签在上、控件在下 */
 .cm-field {
