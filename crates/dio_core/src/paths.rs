@@ -294,6 +294,9 @@ impl std::error::Error for PathError {}
 /// printed and compared in tests, never constructed at runtime.
 const RULE_DIORAMA_HOME: &str = "DIORAMA_HOME";
 const RULE_DIORAMA_HOME_CONFIG: &str = "DIORAMA_HOME already holds keys.toml or env.conf";
+/// The last stage: the host offers no per-user root at all, so the named one wins
+/// by default. Android is the machine this exists for — see [`rule`].
+const RULE_DIORAMA_HOME_ONLY: &str = "DIORAMA_HOME (this host offers no other root)";
 const RULE_PORTABLE: &str = "portable marker beside the executable";
 const RULE_LEGACY_DATA: &str = "$HOME/.diorama still holds assets";
 const RULE_XDG_DATA: &str = "XDG_DATA_HOME";
@@ -386,9 +389,10 @@ pub fn resolve_with(category: Category, machine: &Machine) -> Result<PathBuf, Pa
 
 /// The root, plus the name of the rule that produced it.
 ///
-/// Four stages, and the order is the whole design: an instruction beats an
-/// inference, an inference beats a leftover, and a leftover beats a default nobody
-/// chose.
+/// Five stages, and the order is the whole design: an instruction beats an
+/// inference, an inference beats a leftover, a leftover beats a default nobody
+/// chose, and when the host offers no default at all the instruction is the only
+/// thing left standing.
 fn rule(category: Category, machine: &Machine) -> Result<(PathBuf, &'static str), PathError> {
     // A root the owner named, used verbatim and flat — one directory for all three
     // categories, because two answers to "where is my install" is two code paths
@@ -431,7 +435,35 @@ fn rule(category: Category, machine: &Machine) -> Result<(PathBuf, &'static str)
         }
     }
 
-    user_default(category, machine).ok_or(PathError::NoRoot(category))
+    // The per-user answers, and — when the host has none — the named root again.
+    // See [`lone_named_root`] for why the config guard above may be skipped here
+    // and nowhere else.
+    user_default(category, machine)
+        .or_else(|| lone_named_root(machine))
+        .ok_or(PathError::NoRoot(category))
+}
+
+/// The named root as the last resort, when the host offers no per-user answer.
+///
+/// The first stage above refuses a named root for config unless it already holds
+/// the user's files, and that guard is load-bearing: it stops a launcher's
+/// `DIORAMA_HOME` from pointing the settings page at a directory that never held
+/// any keys, which would read as "this user never configured a model" while their
+/// keys sat untouched somewhere else.
+///
+/// Android is the machine where that guard has nothing to protect. There is no
+/// `HOME`, no `XDG_*`, no `LOCALAPPDATA` and no `USERPROFILE` in an app's
+/// environment — every per-user answer is absent, so the refusal does not fall
+/// back to the right directory, it produces `NoRoot` and the app cannot open its
+/// own store. The named root is then not hiding anything: it is the only
+/// candidate, and the answer "nowhere" is strictly worse than "the directory the
+/// host just named".
+///
+/// Tried *after* [`user_default`], never before, so no desktop layout changes: a
+/// machine that answers with `$HOME` or `XDG_CONFIG_HOME` never reaches here.
+fn lone_named_root(machine: &Machine) -> Option<(PathBuf, &'static str)> {
+    let named = non_empty(machine.env, ENV_HOME_OVERRIDE).and_then(adoptable)?;
+    Some((named, RULE_DIORAMA_HOME_ONLY))
 }
 
 /// The portable package's root, when this process is inside one it can write.
@@ -809,6 +841,53 @@ mod tests {
         let (path, fired) = rule(Category::Config, &named_root(&env, adopted)).expect("resolves");
         assert_eq!(path, PathBuf::from("/mnt/worlds"));
         assert_eq!(fired, RULE_DIORAMA_HOME_CONFIG, "{fired}");
+    }
+
+    /// The last stage exists because of the machine with no per-user answers at
+    /// all. An app on Android has no `HOME`, no `XDG_*`, no `LOCALAPPDATA` and no
+    /// `USERPROFILE`; without this the resolver does not fall back to the right
+    /// directory, it answers `NoRoot` and the app cannot open its own store —
+    /// which on a phone reads as 「读取角色列表失败」 on a screen with nothing else
+    /// on it.
+    ///
+    /// Note the probe: the root holds nothing yet, which is exactly the state of a
+    /// first launch, and exactly the case the config guard refuses one stage above.
+    #[test]
+    fn a_named_root_is_the_answer_when_the_host_offers_nothing_else() {
+        let env = env_of(&[("DIORAMA_HOME", "/data/user/0/app/files/diorama")]);
+        let m = named_root(&env, nothing_here());
+        for category in CATEGORIES {
+            let (path, fired) = rule(category, &m).expect("a host with no per-user root");
+            assert_eq!(
+                path,
+                PathBuf::from("/data/user/0/app/files/diorama"),
+                "{category:?}"
+            );
+            // Data and cache take it at the first stage; only config is held back
+            // by the "already holds the user's files" guard, so only config is the
+            // category this rule exists for.
+            let expected = if category == Category::Config {
+                RULE_DIORAMA_HOME_ONLY
+            } else {
+                RULE_DIORAMA_HOME
+            };
+            assert_eq!(fired, expected, "{category:?}");
+        }
+    }
+
+    /// …and it stays the *last* stage. A machine that can answer per user keeps the
+    /// layout it has always had, so this rule cannot move anybody's files.
+    #[test]
+    fn the_last_stage_only_fires_when_nothing_else_answers() {
+        let env = env_of(&[("DIORAMA_HOME", "/mnt/worlds"), ("HOME", HOME)]);
+        let m = named_root(&env, nothing_here());
+
+        let (_, fired) = rule(Category::Data, &m).expect("data");
+        assert_ne!(fired, RULE_DIORAMA_HOME_ONLY, "{fired}");
+
+        let (path, fired) = rule(Category::Config, &m).expect("config");
+        assert_eq!(path, PathBuf::from(format!("{HOME}/.config/diorama")));
+        assert_ne!(fired, RULE_DIORAMA_HOME_ONLY, "{fired}");
     }
 
     /// Cache is the category where an empty root costs nothing but a cold probe
