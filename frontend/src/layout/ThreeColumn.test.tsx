@@ -10,6 +10,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
  */
 
 import { ThreeColumn } from "./ThreeColumn";
+import { closeTopOverlay, resetOverlaysForTest } from "./overlayStack";
 
 type Listener = (event: MediaQueryListEvent) => void;
 
@@ -365,6 +366,49 @@ describe("ThreeColumn", () => {
 
       fireEvent.click(tab);
       expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeNull();
+    });
+
+    /*
+     * 返回键的那条路：抽屉开着时，安卓的返回键/侧滑必须**先收起抽屉**，
+     * 而不是把用户弹回桌面。靠的是抽屉登记进 `overlayStack`，
+     * `closeTopOverlay()` 就是原生问网页的那一句。
+     *
+     * 必须包在 `act()` 里：收抽屉是 setState，不包的话断言发生在重渲染之前，
+     * DOM 还是旧的 —— 那样「关掉了」和「没关掉」看起来一模一样。
+     */
+    const pressBack = () => {
+      let handled = false;
+      act(() => {
+        handled = closeTopOverlay();
+      });
+      return handled;
+    };
+
+    it("抽屉开着时，返回键先收起抽屉而不是退出应用", () => {
+      resetOverlaysForTest();
+      const { container } = render(<ThreeColumn {...parts()} />);
+      expect(pressBack()).toBe(false);
+
+      fireEvent.click(screen.getByLabelText("打开角色栏"));
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeTruthy();
+      expect(pressBack()).toBe(true);
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeNull();
+
+      // 抽屉已经收了，第二次返回就交回原生（由它决定要不要退到后台）。
+      expect(pressBack()).toBe(false);
+    });
+
+    it("收起之后不影响下一次打开（登记与注销是对称的）", () => {
+      resetOverlaysForTest();
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      const tab = screen.getByLabelText("打开待处理栏");
+      fireEvent.click(tab);
+      expect(pressBack()).toBe(true);
+      fireEvent.click(tab);
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeTruthy();
+      expect(pressBack()).toBe(true);
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeNull();
     });
   });
 });

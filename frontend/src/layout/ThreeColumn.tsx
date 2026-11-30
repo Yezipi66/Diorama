@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Inbox, Users } from "lucide-react";
 import { useMediaQuery } from "./useMediaQuery";
 import { useResizable } from "./useResizable";
+import { pushOverlay } from "./overlayStack";
 import {
   CollapseButton,
   ExpandButton,
@@ -271,6 +272,18 @@ export function ThreeColumn({
     onVisibilityChange?.({ leftVisible, rightVisible });
   }, [leftVisible, rightVisible, onVisibilityChange]);
 
+  /*
+   * 抽屉登记进「返回键该关谁」的栈（`overlayStack`）。
+   *
+   * 安卓的返回键/侧滑默认直接 `finish()`，用户在抽屉里想退回去就被弹回桌面。
+   * 登记之后返回键先问这一层：开着就关它，关完才轮到原生决定要不要退出。
+   * 只在抽屉真的开着时登记，否则栈里会留下一个「点了没反应」的出口。
+   */
+  useEffect(() => {
+    if (sheet === null) return;
+    return pushOverlay(() => setSheet(null));
+  }, [sheet]);
+
   const openDelay = hoverDelays?.open ?? RAIL_HOVER_OPEN_MS;
   const closeDelay = hoverDelays?.close ?? RAIL_HOVER_CLOSE_MS;
 
@@ -282,11 +295,15 @@ export function ThreeColumn({
    * 的每个分支都带着拖动把手、折叠按钮、悬停浮层这些只在指针设备上成立
    * 的东西，硬塞进来会让每个分支都多一个 `phone` 判断，而桌面行为必须
    * 一帧不变。分成两棵互不相干的树，两边的规矩各自完整。
+   *
+   * 根上的 `pb-[var(--ime-bottom)]` 是软键盘的让位：键盘弹起时整列（含底部
+   * 入口条与输入框）一起上移，输入框不会被压住。桌面树不需要 —— 那里是
+   * 系统输入法浮层，不是盖在应用上。
    */
   if (phone) {
     const openSheet = sheet;
     return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-[var(--ime-bottom)]">
         <main
           data-slot="center-panel"
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -295,12 +312,16 @@ export function ThreeColumn({
         </main>
 
         {/*
-          底部入口条。`pb-[env(safe-area-inset-bottom)]` 把系统手势条的高度
-          让出来 —— 安卓的导航条压在界面上面，不让就会盖住这两个入口。
+          底部入口条。`pb-[var(--safe-bottom)]` 把系统手势条的高度让出来 ——
+          安卓的导航条压在界面上面，不让就会盖住这两个入口。
+
+          变量而不是 `env()`：安卓 WebView 不认 `env(safe-area-inset-*)`，
+          详见 `index.css` 里 `--safe-bottom` 的说明。写 `env()` 的时候
+          这两个入口在真机上是被手势条压住一半的。
         */}
         <nav
           data-slot="phone-tab-bar"
-          className="flex shrink-0 items-stretch border-t bg-muted/30 pb-[env(safe-area-inset-bottom)]"
+          className="flex shrink-0 items-stretch border-t bg-muted/30 pb-[var(--safe-bottom)]"
         >
           {left ? (
             <button
@@ -309,10 +330,10 @@ export function ThreeColumn({
               aria-label="打开角色栏"
               aria-expanded={openSheet === "left"}
               onClick={() => setSheet(openSheet === "left" ? null : "left")}
-              className="flex h-12 flex-1 items-center justify-center gap-1.5 text-xs text-muted-foreground aria-expanded:text-foreground"
+              className="flex h-14 flex-1 items-center justify-center gap-1.5 text-sm text-muted-foreground aria-expanded:bg-background aria-expanded:text-foreground"
             >
-              <Users className="size-4" />
-              角色
+              <Users className="size-5" />
+              角色栏
             </button>
           ) : null}
           {right ? (
@@ -322,10 +343,10 @@ export function ThreeColumn({
               aria-label="打开待处理栏"
               aria-expanded={openSheet === "right"}
               onClick={() => setSheet(openSheet === "right" ? null : "right")}
-              className="flex h-12 flex-1 items-center justify-center gap-1.5 border-l text-xs text-muted-foreground aria-expanded:text-foreground"
+              className="flex h-14 flex-1 items-center justify-center gap-1.5 border-l text-sm text-muted-foreground aria-expanded:bg-background aria-expanded:text-foreground"
             >
-              <Inbox className="size-4" />
-              待处理
+              <Inbox className="size-5" />
+              待处理栏
             </button>
           ) : null}
         </nav>
@@ -348,7 +369,7 @@ export function ThreeColumn({
               onClick={() => setSheet(null)}
             />
             <aside
-              className={`absolute inset-y-0 flex w-[min(86vw,340px)] flex-col overflow-hidden border bg-background shadow-xl ${
+              className={`absolute inset-y-0 flex w-[min(86vw,340px)] flex-col overflow-hidden border bg-background pt-[var(--safe-top)] shadow-xl ${
                 openSheet === "left" ? "left-0" : "right-0"
               }`}
             >
@@ -360,7 +381,7 @@ export function ThreeColumn({
                 只有遮罩可点是**一个看不见的出口** —— 用户找不到就会以为
                 关不掉。这一条与 `PanelFooter` 的立场一致：出口必须看得见。
               */}
-              <div className="flex h-12 shrink-0 items-center justify-end border-t px-3 pb-[env(safe-area-inset-bottom)]">
+              <div className="flex h-12 shrink-0 items-center justify-end border-t px-3 pb-[var(--safe-bottom)]">
                 <button
                   type="button"
                   data-slot={`phone-${openSheet}-close`}
