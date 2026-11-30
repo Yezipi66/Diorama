@@ -1,9 +1,12 @@
 package com.surfacepro7.diorama_ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.system.Os
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -49,6 +52,12 @@ import java.io.File
  * 走 SAF 的好处是**不需要任何存储权限**：URI 授权只覆盖用户亲手选的那一个
  * 文件，所以清单里没有、也不需要 `READ_EXTERNAL_STORAGE` 或
  * `MANAGE_EXTERNAL_STORAGE`。
+ *
+ * # 4. 点名配置根目录
+ *
+ * 安卓的应用进程里没有任何一个「家目录」变量（`HOME` / `XDG_*` /
+ * `LOCALAPPDATA` / `USERPROFILE` 全缺），Rust 侧的路径模块据此判定「本机没有
+ * 可用的根」，所有要落盘的命令一律失败。见 [`attachBaseContext`]。
  */
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
@@ -78,10 +87,38 @@ class MainActivity : TauriActivity() {
       }
     }
 
+  /**
+   * 替 Rust 侧点名配置根目录。
+   *
+   * `dio_core::paths` 靠 `$DIORAMA_HOME` / `$XDG_CONFIG_HOME` / `$LOCALAPPDATA` /
+   * `$USERPROFILE` 找根。安卓的应用进程里这四个**一个都没有** —— 于是它判定
+   * 「本机没有任何可用的根」，任何要落盘的命令都失败。真机上的表现就是：
+   * 角色管理整页只剩一句 `读取角色列表失败：cannot resolve Diorama's config
+   * directory`，设置、角色、世界设定全都进不去。
+   *
+   * 应用的私有目录只有宿主知道（`/data/user/0/<包名>/files`），所以在最早能拿到
+   * Context 的位置把它命名出来。用 `Os.setenv` 而不是往 `Bundle` 里塞：Rust 读的
+   * 是进程的 `environ`，两者共享同一个地址空间。
+   *
+   * 选 `filesDir` 而不是 `cacheDir`：系统会在空间紧张时清缓存，用户的角色卡和
+   * 记忆不能跟着被清掉。再套一层 `diorama/` 是因为这个根要平铺 `keys.toml`、
+   * `env.conf`、数据库和 `cards/`（见 `paths.rs` 的「一个平根命名三类目录」），
+   * 不该和应用自己的其他文件混在一个目录里。
+   */
+  override fun attachBaseContext(newBase: Context) {
+    try {
+      val root = File(newBase.filesDir, "diorama").apply { mkdirs() }
+      Os.setenv("DIORAMA_HOME", root.absolutePath, true)
+    } catch (e: Exception) {
+      // 设不上就退化成原来的报错，不该在启动路径上崩掉整个应用。
+      Log.e("Diorama", "无法设置 DIORAMA_HOME：${e.message}")
+    }
+    super.attachBaseContext(newBase)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
-
     // 返回键**必须**用回调而不是覆写 `onBackPressed()`：安卓 13 起系统走
     // `OnBackInvokedDispatcher`，没有注册回调时直接 finish，压根不会调
     // `onBackPressed`。用回调两条路径都能收到。
