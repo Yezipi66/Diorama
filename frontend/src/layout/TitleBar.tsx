@@ -145,7 +145,7 @@ export function TitleBar({
         和设置按钮会被状态栏的时间、信号图标盖住。桌面上 `env()` 是 0，
         这一串等于原来的 `h-9`，一像素不差。
       */
-      className="flex h-[calc(2.25rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b bg-background px-3 pt-[env(safe-area-inset-top)] select-none"
+      className="flex h-[calc(2.25rem+var(--safe-top))] shrink-0 items-center gap-3 border-b bg-background px-3 pt-[var(--safe-top)] select-none"
     >
       <span className="font-serif text-xs font-semibold tracking-[0.14em]">
         DIORAMA

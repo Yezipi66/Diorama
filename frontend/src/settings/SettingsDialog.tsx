@@ -641,7 +641,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
           ref={contentRef}
-          className="flex h-[min(860px,90vh)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:w-[min(1180px,94vw)] sm:max-w-none"
+          className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[50%] sm:h-[min(860px,90vh)] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]"
         >
           <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
             <DialogTitle>设置</DialogTitle>
@@ -650,8 +650,16 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid min-h-0 flex-1 grid-cols-[200px_minmax(0,1fr)]">
-            <nav className="min-h-0 overflow-y-auto border-r border-border/60 px-3 py-4" aria-label="设置导航">
+          {/*
+            手机上导航不能占一列：390px 的屏幕放 200px 导航 + 190px 正文，
+            正文比输入框还窄。窄屏改成「导航横排在顶上、正文占满」。
+            `sm:` 之后恢复桌面那套，桌面一帧不变。
+          */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-[200px_minmax(0,1fr)] sm:grid-rows-1">
+            <nav
+              className="flex min-h-0 gap-1 overflow-x-auto border-b border-border/60 px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
+              aria-label="设置导航"
+            >
               {visiblePages().map((page) => (
                 <button
                   key={page.id}
@@ -659,8 +667,8 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   data-settings-page={page.id}
                   aria-current={activePage === page.id ? "page" : undefined}
                   onClick={() => setActivePage(page.id)}
-                  className={`mb-0.5 w-full rounded-md px-3 py-1.5 text-left text-xs transition-colors ${
-                    page.child ? "pl-7" : ""
+                  className={`mb-0 shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors sm:mb-0.5 sm:w-full sm:whitespace-normal sm:text-left ${
+                    page.child ? "sm:pl-7" : ""
                   } ${
                     activePage === page.id
                       ? "bg-muted font-medium text-foreground"

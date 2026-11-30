@@ -520,7 +520,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           </div>
         ) : null}
 
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
+        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左：世界（会话）列表 —— 在给哪个世界改 */}
           <aside
             className="flex min-h-0 flex-col overflow-hidden border-r"

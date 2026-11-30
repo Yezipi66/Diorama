@@ -92,8 +92,15 @@ const LEVEL_LABEL: Record<number, string> = { 1: "界", 2: "域", 3: "场", 4: "
  * max-w-none 在大屏会被它压回窄版。同变体相遇时由 cn 保留这里的值。
  */
 const WIZARD_SHELL = {
+  // 高度在手机上要减去系统栏：`90vh` 让对话框压在状态栏和手势条底下，
+  // 而这个对话框**没有关闭按钮**（`showCloseButton={false}`），顶部一旦被
+  // 盖住就只能靠返回键 —— 桌面没有返回键，手机有，但也不该逼用户去猜。
+  //
+  // 还减去键盘高度、并把手机上的位置改成顶端对齐（`top-*` / `translate-y-0`）：
+  // 只减高度而不改锚点的话，矮下来的框会在窗口里重新居中，下半截照样被
+  // 键盘盖住。桌面恢复居中那一套。
   content:
-    "flex h-[min(860px,90vh)] sm:w-[min(1180px,94vw)] sm:max-w-none flex-col gap-0 overflow-hidden p-0",
+    "top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[50%] sm:h-[min(860px,90vh)] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]",
   header: "shrink-0 px-8 pt-7 pb-4",
   steps: "shrink-0 border-b border-border/60 px-8 pb-5",
   body: "min-h-0 flex-1 overflow-y-auto px-8 py-6",
@@ -695,13 +702,16 @@ function LoreEditor({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="flex h-[min(680px,90vh)] sm:max-w-4xl flex-col gap-0 p-0" showCloseButton={false}>
+      <DialogContent
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[50%] sm:h-[min(680px,90vh)] sm:max-w-4xl sm:translate-y-[-50%]"
+        showCloseButton={false}
+      >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">
           <DialogTitle>编辑世界设定</DialogTitle>
           <DialogDescription>按章与条目组织；至少填写一条内容。</DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[240px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
+        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden border-y border-border/60" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
           <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border/60">
             <div className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] text-muted-foreground">
               章节
@@ -1074,7 +1084,10 @@ function SceneEditor({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="flex h-[min(680px,90vh)] sm:max-w-4xl flex-col gap-0 p-0" showCloseButton={false}>
+      <DialogContent
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[50%] sm:h-[min(680px,90vh)] sm:max-w-4xl sm:translate-y-[-50%]"
+        showCloseButton={false}
+      >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">
           <DialogTitle>编辑场景</DialogTitle>
           <DialogDescription>
@@ -1082,7 +1095,7 @@ function SceneEditor({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
+        <div data-split="two-col" className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
           <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border/60">
             <div className="shrink-0 px-3 py-2 text-[11px] text-muted-foreground">
               出场角色 · 拖到地点上

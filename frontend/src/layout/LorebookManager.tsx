@@ -338,7 +338,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
           <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
           <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
         </header>
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
+        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左：世界（会话）列表 —— 点一行换右栏的设定集；「当前」徽章另指正在跑的那个 */}
           <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
             <SessionListColumn
@@ -382,7 +382,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               </div>
             )}
           {mode === "history" ? (
-            <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
+            <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
             <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
               {/* 标签页已经写着「版本历史」，这里只补排序，不重复栏目名。 */}
               <div className="px-3 py-3" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>最新在前</div>

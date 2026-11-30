@@ -886,7 +886,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             preSelectedIds={preSelectedIds}
           />
         ) : (
-        <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
+        <div data-split="two-col" className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
           {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。 */}
           <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}>
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>

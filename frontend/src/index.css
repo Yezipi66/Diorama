@@ -102,6 +102,24 @@
 }
 
 @layer base {
+  /* 系统栏留白。
+   *
+   * 安卓 WebView **不认** `env(safe-area-inset-*)`（那是 iOS Safari 的机制），
+   * 且界面是 edge-to-edge 画的 —— 直接用 `env()` 的话，量出来恒为 0，
+   * 状态栏会压住标题栏、手势条会盖住底部入口，而样式表看起来完全正确。
+   *
+   * 所以真实值由原生量（`MainActivity.kt` 的 insets 监听）后写进这四个变量，
+   * 组件一律读 `var(--safe-*)`。`env()` 留作兜底：iOS 与桌面浏览器上原生
+   * 不给值时它仍然是对的。 */
+  :root {
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    /* 软键盘高度。edge-to-edge 之后系统不替应用缩窗口，键盘盖在界面上，
+     * 所以停在底部的输入区要按这个值往上让。没有键盘时是 0。 */
+    --ime-bottom: 0px;
+  }
   * {
     border-color: var(--border);
   }
@@ -133,6 +151,18 @@
     textarea,
     input {
       font-size: 16px;
+    }
+  }
+  /* 管理页（角色 / 场景 / 世界设定 / 角色包）的外壳是「左列固定 220–240px +
+   * 正文自适应」。390px 的手机上正文只剩 170px，等于不能用 —— 而这几页正是
+   * 填 API 地址、管理角色卡的地方，用不了整台手机就没法试。
+   * 窄屏改成上下两段：列表占 42%，编辑区占剩下的；每段自己滚，外层仍是
+   * `overflow-hidden`。`!important` 是必须的：那四个 grid 的列宽写在 inline
+   * style 上（沿用了管理页自己的 token，不走 Tailwind）。 */
+  @media (max-width: 639px) {
+    [data-split="two-col"] {
+      grid-template-columns: minmax(0, 1fr) !important;
+      grid-template-rows: 42% minmax(0, 1fr);
     }
   }
 }
