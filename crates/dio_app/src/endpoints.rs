@@ -298,14 +298,7 @@ impl Registry {
     /// Not a UUID: the id is written into nothing the user reads, and a short
     /// one keeps the file diffable. It is only ever compared for equality.
     fn next_id(&self) -> String {
-        let mut n = 1;
-        loop {
-            let candidate = format!("ep{n}");
-            if !self.endpoints.iter().any(|e| e.id == candidate) {
-                return candidate;
-            }
-            n += 1;
-        }
+        next_free_id(|candidate| self.endpoints.iter().any(|e| e.id == candidate))
     }
 
     /// Add an endpoint for every base URL in `lanes` that has none yet.
@@ -363,11 +356,310 @@ impl Registry {
             _ => false,
         }
     }
+
+    /// Apply a page submission: the submitted list *is* the new list.
+    ///
+    /// Every entry the page did not send is gone, which is how deleting works —
+    /// the page removes the card and saves; there is no separate delete verb and
+    /// therefore no way for the file and the screen to disagree about a gateway.
+    ///
+    /// Three things are repaired rather than taken literally:
+    ///
+    /// * A missing id gets one — that is a gateway the user just added. If a
+    ///   stored entry already has this URL it *is* that entry (and keeps its id),
+    ///   so re-adding a gateway does not create a twin with its own blank
+    ///   credential. An id this file does not have is treated the same way: the
+    ///   settings page hands over local ids (`new-1`) for rows it created in the
+    ///   same submission, and identity is allocated here, not there.
+    /// * A credential the page did not submit (empty box, or the mask) keeps the
+    ///   one on disk. This is the same rule `save_settings` uses for `keys.toml`,
+    ///   and it is why the page may show a mask without being able to overwrite
+    ///   the secret with it.
+    /// * A blank name falls back to the host, because a nameless row in a list of
+    ///   rows cannot be told apart from its neighbours.
+    ///
+    /// Duplicate URLs are *not* merged here: [`first_duplicate_url`] is checked by
+    /// the caller so the user hears which URL it is, instead of the save silently
+    /// dropping one of two gateways they typed.
+    pub fn merge_submitted(&mut self, submitted: &[EndpointEntry]) {
+        let previous = std::mem::take(&mut self.endpoints);
+        let mut built: Vec<EndpointEntry> = Vec::with_capacity(submitted.len());
+        for raw in submitted {
+            let mut entry = raw.clone();
+            entry.base_url = trim_url(&entry.base_url);
+            entry.name = entry.name.trim().to_string();
+            if entry.name.is_empty() {
+                entry.name = name_from_url(&entry.base_url);
+            }
+            let wanted_id = entry.id.trim().to_string();
+            let stored = if wanted_id.is_empty() {
+                previous
+                    .iter()
+                    .find(|e| !entry.base_url.is_empty() && trim_url(&e.base_url) == entry.base_url)
+            } else {
+                previous.iter().find(|e| e.id == wanted_id)
+            };
+            match stored {
+                Some(old) => {
+                    entry.id = old.id.clone();
+                    if key_not_submitted(&entry.api_key) {
+                        entry.api_key = old.api_key.clone();
+                    }
+                }
+                None => {
+                    // 这份文件里没有它：界面新加的一行（本地 id 不参与身份），
+                    // 或者是一条被删掉又重新加的端点。发新号。
+                    entry.id = next_free_id(|candidate| built.iter().any(|e| e.id == candidate));
+                }
+            }
+            if key_not_submitted(&entry.api_key) {
+                // No stored value to inherit: nothing is stored.
+                entry.api_key.clear();
+            }
+            entry.models = entry
+                .models
+                .into_iter()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
+            built.push(entry);
+        }
+        self.endpoints = built;
+    }
+}
+
+/// `ep1`, `ep2`, … skipping whatever `taken` says is in use.
+fn next_free_id(taken: impl Fn(&str) -> bool) -> String {
+    let mut n = 1;
+    loop {
+        let candidate = format!("ep{n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// A URL without surrounding whitespace or trailing slashes.
 fn trim_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
+}
+
+/// Whether a submitted credential is "not here" rather than a new value.
+///
+/// Both the empty box and the mask mean the page is not telling us a new
+/// credential: the empty box because the user left it alone, the mask because
+/// that is all the page ever saw. Writing either one would wipe or corrupt the
+/// stored credential.
+fn key_not_submitted(submitted: &str) -> bool {
+    let trimmed = submitted.trim();
+    trimmed.is_empty() || trimmed == MASK
+}
+
+// ── The five lanes ────────────────────────────────────────────────────────
+
+/// Which of the engine's five roles a lane drives.
+///
+/// The order here is the order the settings page lists them in; nothing else
+/// depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// The narrator: what the character says to the user.
+    Chat,
+    /// Memory writing, judging whether a turn is worth remembering.
+    Write,
+    /// Rules scheduling — who speaks next, and when.
+    Director,
+    /// End-of-turn state settlement.
+    State,
+    /// Character-card generation.
+    Card,
+}
+
+impl Lane {
+    /// The five lanes in the order the settings page lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Chat,
+        Self::Write,
+        Self::Director,
+        Self::State,
+        Self::Card,
+    ];
+
+    /// The word `keys.toml` and the settings page use for this role.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Write => "write",
+            Self::Director => "director",
+            Self::State => "state",
+            Self::Card => "card",
+        }
+    }
+
+    /// The `env.conf` key holding this lane's base URL.
+    #[must_use]
+    pub fn env_endpoint(self) -> &'static str {
+        match self {
+            Self::Chat => "DIORAMA_CHAT_ENDPOINT",
+            Self::Write => "DIORAMA_WRITE_ENDPOINT",
+            Self::Director => "DIORAMA_DIRECTOR_ENDPOINT",
+            Self::State => "DIORAMA_STATE_ENDPOINT",
+            Self::Card => "DIORAMA_CARD_ENDPOINT",
+        }
+    }
+
+    /// The `env.conf` key holding this lane's model name.
+    #[must_use]
+    pub fn env_model(self) -> &'static str {
+        match self {
+            Self::Chat => "DIORAMA_CHAT_MODEL",
+            Self::Write => "DIORAMA_WRITE_MODEL",
+            Self::Director => "DIORAMA_DIRECTOR_MODEL",
+            Self::State => "DIORAMA_STATE_MODEL",
+            Self::Card => "DIORAMA_CARD_MODEL",
+        }
+    }
+
+    /// The `env.conf` key holding this lane's timeout.
+    #[must_use]
+    pub fn env_timeout(self) -> &'static str {
+        match self {
+            Self::Chat => "DIORAMA_CHAT_TIMEOUT_SECS",
+            Self::Write => "DIORAMA_WRITE_TIMEOUT_SECS",
+            Self::Director => "DIORAMA_DIRECTOR_TIMEOUT_SECS",
+            Self::State => "DIORAMA_STATE_TIMEOUT_SECS",
+            Self::Card => "DIORAMA_CARD_TIMEOUT_SECS",
+        }
+    }
+
+    /// Read a lane from the word the interface sends.
+    ///
+    /// An unknown word is `None` rather than a fallback lane: a typo that landed
+    /// on "chat" would silently point the conversation at the wrong gateway, and
+    /// the screen would say it saved.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|lane| lane.id() == word.trim())
+    }
+}
+
+/// Where one lane points, as the settings page submits it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneBinding {
+    /// Which role this binding drives.
+    pub lane: Lane,
+    /// An endpoint id. Empty — or an id the registry no longer has, which is
+    /// what deleting an endpoint while a lane uses it looks like — unbinds the
+    /// lane: the runtime registers a lane only when it has both a URL and a
+    /// model, so an unbound lane simply does not run.
+    pub endpoint_id: String,
+    /// The model chosen for this lane out of that endpoint's catalogue.
+    pub model: String,
+    /// `None` means "no timeout written" — the runtime's default, which is what
+    /// an empty box in the settings page means.
+    pub timeout_secs: Option<u64>,
+}
+
+/// What one save writes to `env.conf` and `keys.toml`.
+pub struct Projection {
+    /// `(key, value)` pairs for `EnvConf::merge`; `None` deletes the key.
+    pub env: Vec<(String, Option<String>)>,
+    /// `(lane, credential)`; `None` clears that lane's credential.
+    pub keys: Vec<(Lane, Option<String>)>,
+}
+
+/// Turn "which lane uses which endpoint" into the two files the engine reads.
+///
+/// Only the lanes in `bindings` are touched — a lane the page did not submit
+/// keeps whatever `env.conf` already says. The page always submits all five, so
+/// this only matters for a caller that means to change one lane.
+///
+/// An unbound lane gets its URL, model and credential removed rather than left
+/// pointing at the last gateway: the engine skips a lane with no URL anyway, and
+/// leaving the old key behind would mean "no endpoint configured" still has a
+/// credential on disk for a server the user just deleted.
+#[must_use]
+pub fn project(registry: &Registry, bindings: &[LaneBinding]) -> Projection {
+    let mut env = Vec::with_capacity(bindings.len() * 3);
+    let mut keys = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let lane = binding.lane;
+        let entry = registry.find(&binding.endpoint_id);
+        env.push((
+            lane.env_endpoint().to_string(),
+            entry.map(|e| trim_url(&e.base_url)).filter(|u| !u.is_empty()),
+        ));
+        // The model is only meaningful with an endpoint to ask.
+        let model = entry.and_then(|_| {
+            let trimmed = binding.model.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        env.push((lane.env_model().to_string(), model));
+        env.push((
+            lane.env_timeout().to_string(),
+            binding.timeout_secs.map(|secs| secs.to_string()),
+        ));
+        let key = entry
+            .map(|e| e.api_key.trim().to_string())
+            .filter(|k| !k.is_empty());
+        keys.push((lane, key));
+    }
+    Projection { env, keys }
+}
+
+/// What a lane's submitted endpoint reference resolves to after the merge.
+///
+/// Three cases, and the distinction matters because a wrong answer here is a
+/// lane silently pointing at a gateway nobody chose:
+///
+/// * `""` — the lane is not bound. It must stay unbound, so it is not matched
+///   against anything (`""` is also what a not-yet-saved row's id looks like in
+///   some submissions).
+/// * an id the registry has — that entry.
+/// * anything else — the page's local id for a row it created in this same
+///   submission (the settings page writes `new-1`, `new-2`, …). It is resolved
+///   through that row's base URL, which the merge has by now given a real id.
+///
+/// An unresolvable reference becomes `""`: a lane pointing at an endpoint that
+/// does not exist is unbound, which is what the runtime does anyway.
+#[must_use]
+pub fn resolve_binding_id(registry: &Registry, submitted: &[EndpointEntry], raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if registry.find(trimmed).is_some() {
+        return trimmed.to_string();
+    }
+    submitted
+        .iter()
+        .find(|entry| entry.id.trim() == trimmed)
+        .and_then(|entry| registry.find_by_url(&entry.base_url))
+        .map(|entry| entry.id.clone())
+        .unwrap_or_default()
+}
+
+/// The first base URL that appears twice in a submission.
+///
+/// Two endpoints sharing a URL would make "which lane uses which" ambiguous:
+/// lanes bind by URL (`Registry::find_by_url`), and the owner's rule is one
+/// credential per endpoint. The command refuses the save instead of picking one.
+#[must_use]
+pub fn first_duplicate_url(submitted: &[EndpointEntry]) -> Option<String> {
+    let mut seen: Vec<String> = Vec::with_capacity(submitted.len());
+    for entry in submitted {
+        let url = trim_url(&entry.base_url);
+        if url.is_empty() {
+            continue;
+        }
+        if seen.contains(&url) {
+            return Some(url);
+        }
+        seen.push(url);
+    }
+    None
 }
 
 /// Ask one gateway which models it offers.
@@ -609,5 +901,235 @@ mod tests {
             Err(RegistryError::FutureVersion(99)) => {}
             other => panic!("expected a version refusal, got {other:?}"),
         }
+    }
+
+    // ── 五路投影 ──────────────────────────────────────────────────────────
+
+    fn registry_with(entries: &[(&str, &str, &str)]) -> Registry {
+        let mut reg = Registry::default();
+        for (name, url, key) in entries {
+            reg.upsert(EndpointEntry {
+                api_key: (*key).to_string(),
+                ..entry(name, url)
+            });
+        }
+        reg
+    }
+
+    fn env_of<'a>(projection: &'a Projection, key: &str) -> Option<&'a Option<String>> {
+        projection.env.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    #[test]
+    fn a_bound_lane_gets_the_endpoint_url_the_model_and_its_credential() {
+        let reg = registry_with(&[("OpenAI", "https://api.openai.com/v1/", "sk-secret")]);
+        let projection = project(
+            &reg,
+            &[LaneBinding {
+                lane: Lane::Chat,
+                endpoint_id: "ep1".into(),
+                model: " gpt-4.1 ".into(),
+                timeout_secs: Some(120),
+            }],
+        );
+
+        assert_eq!(
+            env_of(&projection, "DIORAMA_CHAT_ENDPOINT"),
+            Some(&Some("https://api.openai.com/v1".to_string())),
+            "尾斜杠要去掉，模型名要去掉两边空白"
+        );
+        assert_eq!(
+            env_of(&projection, "DIORAMA_CHAT_MODEL"),
+            Some(&Some("gpt-4.1".to_string()))
+        );
+        assert_eq!(
+            env_of(&projection, "DIORAMA_CHAT_TIMEOUT_SECS"),
+            Some(&Some("120".to_string()))
+        );
+        assert_eq!(
+            projection.keys,
+            vec![(Lane::Chat, Some("sk-secret".to_string()))],
+            "一条端点一条密钥：密钥跟着端点走"
+        );
+    }
+
+    #[test]
+    fn an_unbound_lane_loses_its_url_model_and_credential() {
+        let reg = Registry::default();
+        let projection = project(
+            &reg,
+            &[LaneBinding {
+                lane: Lane::Director,
+                endpoint_id: String::new(),
+                model: "gpt-4.1".into(),
+                timeout_secs: None,
+            }],
+        );
+
+        // `None` 是删键，不是空串：空串会被读成一个地址，删键才是「没有配置」。
+        assert_eq!(env_of(&projection, "DIORAMA_DIRECTOR_ENDPOINT"), Some(&None));
+        assert_eq!(
+            env_of(&projection, "DIORAMA_DIRECTOR_MODEL"),
+            Some(&None),
+            "没有端点，模型名也不该留着"
+        );
+        assert_eq!(projection.keys, vec![(Lane::Director, None)]);
+    }
+
+    #[test]
+    fn projecting_one_lane_leaves_the_other_four_untouched() {
+        let reg = registry_with(&[("Local", "http://127.0.0.1:11434/v1", "")]);
+        let projection = project(
+            &reg,
+            &[LaneBinding {
+                lane: Lane::State,
+                endpoint_id: "ep1".into(),
+                model: "qwen3".into(),
+                timeout_secs: None,
+            }],
+        );
+
+        assert_eq!(projection.env.len(), 3, "只提交了一路，就只写这一路");
+        assert!(
+            projection
+                .env
+                .iter()
+                .all(|(k, _)| k.contains("STATE")),
+            "别的路的键一个都不写，否则保存连接会把没显示的页改掉"
+        );
+        assert_eq!(
+            projection.keys,
+            vec![(Lane::State, None)],
+            "本地服务没有密钥，清成「没有」而不是留一个空串"
+        );
+    }
+
+    #[test]
+    fn a_lane_pointing_at_a_deleted_endpoint_is_unbound() {
+        let mut reg = registry_with(&[("OpenAI", "https://api.openai.com/v1", "sk-secret")]);
+        reg.merge_submitted(&[]); // 页面上删掉唯一的卡片
+        assert!(reg.endpoints.is_empty());
+
+        // 页面仍提交着那条 id（同一帧里删卡片又保存）。
+        let projection = project(
+            &reg,
+            &[LaneBinding {
+                lane: Lane::Write,
+                endpoint_id: "ep1".into(),
+                model: "gpt-4.1".into(),
+                timeout_secs: None,
+            }],
+        );
+        assert_eq!(env_of(&projection, "DIORAMA_WRITE_ENDPOINT"), Some(&None));
+        assert_eq!(projection.keys, vec![(Lane::Write, None)]);
+    }
+
+    #[test]
+    fn a_masked_credential_keeps_the_stored_one_and_a_typed_one_replaces_it() {
+        let mut reg = registry_with(&[("OpenAI", "https://api.openai.com/v1", "sk-old")]);
+
+        // 页面只看得见掩码，原样交回来不能把密钥写成 ••••••••。
+        reg.merge_submitted(&[EndpointEntry {
+            api_key: MASK.to_string(),
+            ..entry("OpenAI", "https://api.openai.com/v1")
+        }]);
+        // 上面那条没带 id，会按 URL 认回 ep1。
+        assert_eq!(reg.endpoints[0].id, "ep1");
+        assert_eq!(reg.endpoints[0].api_key, "sk-old");
+
+        // 空框同样表示「没改」。
+        reg.merge_submitted(&[EndpointEntry {
+            id: "ep1".into(),
+            ..entry("OpenAI", "https://api.openai.com/v1")
+        }]);
+        assert_eq!(reg.endpoints[0].api_key, "sk-old");
+
+        // 填了新值就换掉。
+        reg.merge_submitted(&[EndpointEntry {
+            id: "ep1".into(),
+            api_key: "sk-new".into(),
+            ..entry("OpenAI", "https://api.openai.com/v1")
+        }]);
+        assert_eq!(reg.endpoints[0].api_key, "sk-new");
+    }
+
+    #[test]
+    fn a_new_row_with_a_known_url_is_that_endpoint_not_a_twin() {
+        let mut reg = registry_with(&[("OpenAI", "https://api.openai.com/v1/", "sk-old")]);
+        reg.merge_submitted(&[EndpointEntry {
+            api_key: MASK.to_string(),
+            ..entry("", "https://api.openai.com/v1")
+        }]);
+
+        assert_eq!(reg.endpoints.len(), 1, "同一个网关不该记两条");
+        assert_eq!(reg.endpoints[0].id, "ep1", "沿用原 id，绑在它上面的路还在");
+        assert_eq!(reg.endpoints[0].api_key, "sk-old");
+        assert_eq!(
+            reg.endpoints[0].name, "api.openai.com",
+            "没填名字时按 host 起名，否则列表里两行分不出来"
+        );
+    }
+
+    #[test]
+    fn a_brand_new_row_gets_the_next_free_id() {
+        let mut reg = registry_with(&[("A", "https://a.example/v1", "")]);
+        reg.merge_submitted(&[
+            EndpointEntry {
+                id: "ep1".into(),
+                ..entry("A", "https://a.example/v1")
+            },
+            entry("B", "https://b.example/v1"),
+            entry("C", "https://c.example/v1"),
+        ]);
+
+        let ids: Vec<&str> = reg.endpoints.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["ep1", "ep2", "ep3"]);
+        assert_eq!(reg.endpoints[2].name, "C");
+    }
+
+    #[test]
+    fn a_lane_can_reference_a_row_the_same_submission_just_created() {
+        let mut reg = Registry::default();
+        let submitted = vec![EndpointEntry {
+            id: "new-1".into(),
+            ..entry("B 网关", "https://b.example/v1")
+        }];
+        reg.merge_submitted(&submitted);
+
+        // 提交时的本地 id 换成后端发的正式 id。
+        assert_eq!(
+            resolve_binding_id(&reg, &submitted, "new-1"),
+            "ep1",
+            "本地临时 id 要按接口地址换成正式 id，否则同一帧里新建 + 绑定会丢"
+        );
+        // 已知 id 原样返回。
+        assert_eq!(resolve_binding_id(&reg, &submitted, "ep1"), "ep1");
+        // 空串是「不启用」，不能被当成新卡片认领。
+        assert_eq!(
+            resolve_binding_id(&reg, &submitted, ""),
+            "",
+            "空 id 不是任何一条端点"
+        );
+        // 对不上的引用 = 没绑，而不是绑到第一条上。
+        assert_eq!(resolve_binding_id(&reg, &submitted, "ep9"), "");
+    }
+
+    #[test]
+    fn two_rows_with_the_same_url_are_reported_rather_than_merged() {
+        let submitted = [
+            entry("A", "https://a.example/v1/"),
+            entry("B", "https://b.example/v1"),
+            entry("A again", "https://a.example/v1"),
+        ];
+        assert_eq!(
+            first_duplicate_url(&submitted),
+            Some("https://a.example/v1".to_string()),
+            "尾斜杠不同也是同一个地址"
+        );
+        assert_eq!(
+            first_duplicate_url(&submitted[..2]),
+            None,
+            "两条不同地址不算重复"
+        );
     }
 }
