@@ -14,15 +14,25 @@ name: Release
 # 布局和闸门都在 `scripts/package-portable.sh` 里，CI 只调用它 —— 把校验写在 YAML
 # 里的那一版（解包 deb / AppImage 找 `usr/bin/diorama`）随安装包一起作废了。
 #
-# Android APK 不在这里构建：它要 Android SDK / NDK、`tauri android build` 和一整套
-# 签名配置，现有 matrix 里没有这一项。**owner 决定**是否补一个 android job。
+# Android APK 单独一个 job（`android`），不进 matrix：它没有 target triple 那个
+# 概念，环境也不是交叉编译那一套，塞进 include 会让每一步都要写 if。
 #
-# 本机出包已经收成一条命令（`scripts/package-android.sh`：裸包 → 剥离调试符号 →
-# 重新打包 → 校验），所以补 job 时缺的是**签名**与 runner 环境，不是构建逻辑：
-#   - `app/build.gradle.kts` 至今没有 `signingConfig`，只有 Android Debug 证书；
-#   - `--release` 这条路径从未构建过（`optimization` / proguard 均未验证）；
-#   - runner 要装 `ndk;27.3.13750724`、`platforms;android-36`、`build-tools;36.0.0`；
-#     `scripts/lib/android-env.sh` 里那四个本机坑在 runner 上靠探测自动跳过。
+# 出包逻辑全在 `scripts/package-android.sh --release` 里（出签名裸包 → 校验签名者
+# 就是 secret 里那张证书 → 校验包名 / ABI / 权限 / versionCode → 落到
+# `dist-android/`）。这里的步骤只准备环境，不重复任何校验 —— 把校验写在 YAML 里的
+# 那一版（解包 deb / AppImage 找 `usr/bin/diorama`）早就随安装包一起作废了。
+#
+# 签名凭据四个 secret，口径见 README「安卓发布包（签名）」：
+#   ANDROID_KEYSTORE_BASE64   base64 -w0 <jks>，二进制不能直接进 secret
+#   ANDROID_STORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
+# 缺任何一个都会在几十秒内红并点名缺什么，而不是产出一个没签名的包。
+#
+# 这一条只在打 tag 时跑：一次约 25 分钟，而账号在免费计划上（每月 2000 分钟），
+# 放到每个 PR 上等于把预算花在别处已经测过的代码上。代价是安卓出包坏了只在
+# 发版时暴露 —— 本机 `scripts/package-android.sh --release` 就是同一条链，
+# 改完先本地跑一次。
+#
+# `scripts/lib/android-env.sh` 里那四个本机坑在 runner 上靠探测自动跳过。
 
 on:
   push:
@@ -104,8 +114,96 @@ jobs:
             target/portable/*.zip
           if-no-files-found: error
 
+  android:
+    name: android apk (arm64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 版本与 README「安卓安装包」一节一致，也和本机 `~/.workbuddy/toolchains` 一致：
+      # gradle 的 compileSdk / build-tools 与 NDK 目录名都写死在工程里，对不上就是
+      # `Failed to find target with hash string 'android-36'` 之类的错。
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # 缓存按 job 分开：安卓的 target 目录与桌面那两条互不相干，混用一个 key
+          # 会互相挤掉（一份是 20 分钟的编译）。
+          key: android
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install platform, build-tools, NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
+
+      # 证书只在 runner 上短暂存在：写进 `$RUNNER_TEMP`，随虚拟机一起销毁。
+      # 写出来的 `keystore.properties` 已被 `.gitignore` 排除，`--release` 那条链
+      # 认得它（`scripts/lib/android-signing.sh` 先看这个文件，再看本机凭据目录）。
+      - name: Restore release signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺 secret ANDROID_$name（口径见 README「安卓发布包（签名）」）"
+              missing=1
+            fi
+          done
+          [ "$missing" = "0" ] || exit 1
+
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/release.jks"
+            printf 'storePassword=%s\n' "$STORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } > frontend/src-tauri/gen/android/keystore.properties
+          chmod 600 frontend/src-tauri/gen/android/keystore.properties
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Package signed APK
+        shell: bash
+        run: bash scripts/package-android.sh --release
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist-android/*.apk
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
