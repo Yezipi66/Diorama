@@ -14,6 +14,29 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// 发布签名。证书与口令只从 `gen/android/keystore.properties` 读，该文件已被
+// `.gitignore` 排除；仓库里任何位置都不出现密钥。本机出包时由
+// `scripts/build-android.sh --release` 从 `~/.diorama-signing/` 生成这个文件，
+// CI 从仓库 secret 生成同一个文件 —— 两条路读的是同一份契约。
+//
+// 文件缺失时不注册签名配置：release 仍能构建，产出 `app-release-unsigned.apk`。
+// 不在这里抛异常，是为了让「还没配密钥」表现为「包没签名」而不是「构建莫名失败」；
+// 真正的闸门在出包脚本里（发布包没有签名就停下）。
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+val releaseStoreFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+val releaseStorePassword = keystoreProperties.getProperty("storePassword")
+val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")
+val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")
+val hasReleaseSigning = releaseStoreFile?.exists() == true &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank()
+
 android {
     // `tauri android init` 的模板写的是 37，但公开的 SDK 仓库里目前最高只有
     // `platforms;android-36`（37 只有 37.0 这种带小版本的包，目录名不是
@@ -30,6 +53,16 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -44,6 +77,8 @@ android {
             }
         }
         getByName("release") {
+            // 没有 `keystore.properties` 时这里是 null，AGP 产出未签名包。
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                enable = true
             }
