@@ -87,6 +87,9 @@ pub mod doctor;
 pub mod drain;
 pub mod dump;
 pub mod dump_chat;
+/// The endpoint registry: one record per gateway, editable in the settings
+/// page, projected onto the five lanes `env.conf` actually carries.
+pub mod endpoints;
 pub mod extract;
 /// Noticing a Ctrl-C that arrives while a reply is in flight, where the line
 /// editor cannot see it. Always present; it does nothing in a build with no
