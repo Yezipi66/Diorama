@@ -370,6 +370,37 @@ fn trim_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 
+/// Ask one gateway which models it offers.
+///
+/// Network I/O, so it is only ever called from a button — never on startup, never
+/// on save. `probe_endpoint` already refuses to put the URL into its own error
+/// messages (a key can ride in a query string), and this adds nothing that would
+/// undo that: the error is passed through as written.
+///
+/// An endpoint that answers `404`/`405` is not an error — plenty of usable servers
+/// simply do not implement the route — so the answer is an empty list, which the
+/// page shows as "这一端没有提供模型列表，请手动填写". A transport failure *is* an
+/// error, because that one means the URL or the credential is wrong.
+#[cfg(feature = "llm-http")]
+pub fn probe_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    use dio_llm::hub::probe::probe_endpoint;
+    use dio_llm::hub::{Endpoint, SecretKey};
+
+    let mut endpoint = Endpoint::new(base_url, "");
+    let key = api_key.trim();
+    if !key.is_empty() {
+        endpoint = endpoint.with_key(SecretKey::new(key));
+    }
+    let report = probe_endpoint(&endpoint).map_err(|e| e.to_string())?;
+    Ok(report.record.models)
+}
+
+/// A build with no network stack cannot probe anything.
+#[cfg(not(feature = "llm-http"))]
+pub fn probe_models(_base_url: &str, _api_key: &str) -> Result<Vec<String>, String> {
+    Err("此构建没有网络栈（llm-http 未启用），无法探测模型列表".to_string())
+}
+
 /// A readable default name for an endpoint nobody has named yet.
 ///
 /// The host, because that is what distinguishes two gateways in a list and what
@@ -545,6 +576,15 @@ mod tests {
         e.api_key = "sk-real".into();
         assert_eq!(e.masked_key(), Some(MASK));
         assert!(!MASK.contains("sk-real"));
+    }
+
+    #[cfg(feature = "llm-http")]
+    #[test]
+    fn a_closed_port_is_an_error_not_an_empty_catalogue() {
+        // 端口 1 上不会有服务。断言的是「连不上要报错」这条路：连不上被当成
+        // 「这个端点没有模型列表」，用户会去手填模型，而真正的问题是地址。
+        let err = probe_models("http://127.0.0.1:1/v1", "").expect_err("应当失败");
+        assert!(!err.trim().is_empty());
     }
 
     #[test]
