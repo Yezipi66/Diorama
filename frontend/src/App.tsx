@@ -429,10 +429,8 @@ export default function App() {
       />
 
       {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情）。
-          外层是整屏的 50% 黑遮罩；立绘画在左栏顶部（见 `CharacterManager`），
-          详情区只铺底色。这条注释以前写的是「详情区立绘做背景、后面 50% 黑遮罩、
-          立绘只在详情区展示」—— 那是立绘搬到左栏之前的布局，留着会让人以为详情区
-          还压着一层可调的东西。 */}
+          外层是整屏的 50% 黑遮罩；选中角色的立绘铺在右侧详情区当背景，
+          贴右下角、向左渐隐，渐隐起点与不透明度在设置页「外观」里调。 */}
       {characterManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
