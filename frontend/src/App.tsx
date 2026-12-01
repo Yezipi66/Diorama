@@ -428,8 +428,11 @@ export default function App() {
         }
       />
 
-      {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情，详情区立绘做背景）。
-          居中，后面 50% 黑遮罩。立绘只在详情区展示，不影响左侧列表。 */}
+      {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情）。
+          外层是整屏的 50% 黑遮罩；立绘画在左栏顶部（见 `CharacterManager`），
+          详情区只铺底色。这条注释以前写的是「详情区立绘做背景、后面 50% 黑遮罩、
+          立绘只在详情区展示」—— 那是立绘搬到左栏之前的布局，留着会让人以为详情区
+          还压着一层可调的东西。 */}
       {characterManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
@@ -438,8 +441,8 @@ export default function App() {
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              // 详情区（立绘背景）1:1，左列表 220 另算。
-              // 整体再放大：面板 1180 × 860（详情区约 960，立绘 1:1 更舒展）。
+              // 左列表 220，详情区占其余宽度。
+              // 面板 1180 × 860：详情区按三列排字段时有富余。
               width: "min(1180px, 94vw)",
               height: "min(860px, 90vh)",
               background: "var(--background)",
