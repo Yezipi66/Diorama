@@ -24,6 +24,19 @@ vi.mock("./api", () => ({
   deleteSession: (id: string, memories: boolean) => deleteSession(id, memories),
   saveSettings: () => Promise.resolve(),
   clearApiKey: () => Promise.resolve(),
+  // 「连接与模型」页读端点清单；这里给一条，让卡片上的标签也进文案自检。
+  listEndpoints: () =>
+    Promise.resolve([
+      {
+        id: "ep1",
+        name: "A 网关",
+        base_url: "https://a.example/v1",
+        api_key: "••••••••",
+        models: ["gpt-4.1", "gpt-4.1-mini"],
+      },
+    ]),
+  saveLlmRouting: () => Promise.resolve(),
+  probeEndpointModels: () => Promise.resolve([]),
   getStartupInfo: () =>
     Promise.resolve({
       cards_dir: "/cards",

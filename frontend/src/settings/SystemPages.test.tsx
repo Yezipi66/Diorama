@@ -23,6 +23,19 @@ vi.mock("../api", () => ({
   listPromptTemplates: () => listPromptTemplates(),
   saveSettings: (value: unknown) => saveSettings(value),
   clearApiKey: () => Promise.resolve(),
+  // 「连接与模型」页：一条端点，供草稿存活用例在它上面敲字。
+  listEndpoints: () =>
+    Promise.resolve([
+      {
+        id: "ep1",
+        name: "A 网关",
+        base_url: "https://a.example/v1",
+        api_key: "",
+        models: ["gpt-4.1"],
+      },
+    ]),
+  saveLlmRouting: () => Promise.resolve(),
+  probeEndpointModels: () => Promise.resolve([]),
   // 设置页用它的 config_dir 显示「设置保存在哪」。
   getStartupInfo: () =>
     Promise.resolve({
@@ -283,7 +296,7 @@ describe("设置页草稿的生命周期", () => {
 
   it("导航往返后，各页输入到一半的值仍在", async () => {
     await openDialog();
-    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     fireEvent.change(screen.getByTestId("field-director-retries"), {
       target: { value: "9" },
@@ -294,7 +307,7 @@ describe("设置页草稿的生命周期", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "连接与模型" }));
-    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("sk-half");
+    expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("改过的名字");
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     expect((screen.getByTestId("field-director-retries") as HTMLInputElement).value).toBe("9");
     fireEvent.click(screen.getByRole("button", { name: "对话" }));
@@ -303,7 +316,7 @@ describe("设置页草稿的生命周期", () => {
 
   it("一页保存后，其它页未提交的草稿不被重置", async () => {
     await openDialog();
-    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     fireEvent.change(screen.getByTestId("field-director-retries"), {
       target: { value: "9" },
@@ -321,7 +334,7 @@ describe("设置页草稿的生命周期", () => {
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole("button", { name: "连接与模型" }));
-    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("sk-half");
+    expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("改过的名字");
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     expect((screen.getByTestId("field-director-retries") as HTMLInputElement).value).toBe("9");
     fireEvent.click(screen.getByRole("button", { name: "写入" }));
@@ -332,12 +345,12 @@ describe("设置页草稿的生命周期", () => {
     const onOpenChange = vi.fn();
     const view = render(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
 
     view.rerender(<SettingsDialog open={false} onOpenChange={onOpenChange} />);
     view.rerender(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("A 网关");
   });
 });
 

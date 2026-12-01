@@ -39,6 +39,10 @@
 | `clear_api_key("card")` | 落到 `other =>` 报「没有这一路密钥」 | 认得 |
 | 设置页 `KEY_ROLES` | 四路 | 五路（标签「车卡」） |
 
+> 2026-12-01 补记：密钥改成按端点存（`endpoints.json`，一条端点一条密钥），
+> `clear_api_key` 与 `KEY_ROLES` 都已删除，车卡的密钥改在端点卡片上填写。
+> 上表两行记录的是当时的形状，不是现状。
+
 补之前的实际症状：用户在 GUI 里把能填的都填了、点保存、看到成功，车卡仍然
 一定失败，错误是 `card role not configured: set DIORAMA_CARD_ENDPOINT and
 DIORAMA_CARD_MODEL`——一句指向环境变量、而界面上根本没有对应输入框的话。
