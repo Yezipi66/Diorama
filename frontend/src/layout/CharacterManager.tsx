@@ -53,7 +53,7 @@ import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
 import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
-import { LIST_PORTRAIT_HEIGHTS, portraitMask, useAppearancePrefs } from "./appearancePrefs";
+import { detailPortraitMask, useAppearancePrefs } from "./appearancePrefs";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -98,8 +98,8 @@ export interface CharacterManagerProps {
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
 /* 一块面板装一组字段；面板本身透明，编辑时加一点底色让输入框看得清。
-   这条规则以前附带一句「靠纯色把立绘压住」—— 立绘那时在详情区当背景，现在
-   只在左栏，那句话早就没有对象了，去掉免得下一个人去找那层压色。 */
+   字段区有立绘时另有一条规则补底（见下方 [data-has-portrait="true"] 那条），
+   面板自己的默认值保持透明，没有立绘的角色不用多铺一层颜色。 */
 .cm-panel {
   background: transparent;
   border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
@@ -110,6 +110,11 @@ ${MANAGER_TOKENS_CSS}
 /* 编辑态：稍实一点，输入框才看得清 */
 .cm-panel.is-editing {
   background: color-mix(in srgb, var(--background) 50%, transparent);
+}
+/* 详情区有立绘时，面板补一层薄底：字压在图上，靠纯色把对比度拉回来。
+   编辑态那条更实，不覆盖它。 */
+[data-has-portrait="true"] .cm-panel:not(.is-editing) {
+  background: color-mix(in srgb, var(--background) 72%, transparent);
 }
 /* 面板里的一行：没有自己的底色，只有一条极淡的分隔线 */
 .cm-row {
@@ -778,16 +783,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
   }, [selectedId, sessionId, cardsDir, loadRuntime]);
 
-  // ── 左栏立绘 ──────────────────────────────────────────────────────────
-  // 立绘固定在左栏顶部（见下方 `data-slot="list-portrait"`）：它是这个角色的
-  // 一张图，不是详情区的背景。放在详情区时，手机上那道「左实右透」的渐变正好
-  // 把立绘吃掉一半，而详情区又只剩半屏高 —— 看上去像被腰斩。左栏是它自己的
-  // 一块地方，宽高都由它说了算。
+  // ── 详情区立绘 ────────────────────────────────────────────────────────
+  // 立绘属于角色，不属于列表：选中谁是画谁，没有立绘的人什么都不画。
+  // 它铺在详情区最底层（见 `data-slot="detail-portrait"`），字段面板压在上面，
+  // 靠一层横向遮罩让右边看得到人、左边读得清字。
   //
-  // 显示与否、多高，读设置页「外观」那一节（`useAppearancePrefs`）。没有立绘
-  // 的角色、或偏好关掉时，整块不渲染 —— 不占位置，也不留一个空框。
-  const listPortraitUrl = appearance.listPortrait ? portraitDataUrl : null;
-  const listPortraitHeight = LIST_PORTRAIT_HEIGHTS[appearance.listPortraitHeight];
+  // 显示与否、浓度、渐隐起点读设置页「外观」那一节（`useAppearancePrefs`）。
+  // 没有立绘的角色、或偏好关掉时，这一层压根不渲染 —— 不留一块空底色。
+  const detailPortraitUrl = appearance.detailPortrait ? portraitDataUrl : null;
 
   // ── 主题色 ────────────────────────────────────────────────────────────
   const chooseTheme = useCallback((hex: string | null) => {
@@ -890,35 +893,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             className="flex flex-col overflow-hidden border-r"
             style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}
           >
-            {/* 立绘：左栏顶部，选中角色的一张图。宽度跟着栏宽，高度由设置页
-                「外观」的档位决定；没立绘或偏好关掉时整块不渲染（不占位置）。
-                不做水印 —— 这里没有文字压在它上面，立绘本身就是要看的东西。
-                缺省对齐是「贴底居中」：人物站在列表上边沿。
-
-                渐隐是用户开的（默认 0 = 不遮罩）：底边一定落在块的下沿，而图片
-                自己不会淡出，那里就永远是一条直线。开了渐隐之后那条 1px 分隔线
-                必须一起去掉 —— 留着它在淡化的人脚下画一道横线，正是渐隐要消掉
-                的那条边。 */}
-            {listPortraitUrl && (
-              <div
-                data-slot="list-portrait"
-                style={{
-                  height: listPortraitHeight,
-                  flexShrink: 0,
-                  backgroundImage: `url("${listPortraitUrl}")`,
-                  backgroundSize: "contain",
-                  backgroundPosition: "center bottom",
-                  backgroundRepeat: "no-repeat",
-                  opacity: appearance.listPortraitOpacity / 100,
-                  maskImage: portraitMask(appearance.listPortraitFade),
-                  WebkitMaskImage: portraitMask(appearance.listPortraitFade),
-                  borderBottom:
-                    appearance.listPortraitFade > 0
-                      ? undefined
-                      : "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
-                }}
-              />
-            )}
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>
               角色
             </div>
@@ -1115,15 +1089,16 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             </div>
           </aside>
 
-          {/* 右栏：详情。立绘不在这里 —— 它固定在左栏顶部（左栏那一块）。
-              详情区只铺底色，字段卡片直接压在底色上，字不需要跟图片抢对比度。 */}
+          {/* 右栏：详情。顶上是头像 / 名字 / 导出按钮那一行，接着是 tab，再往下
+              是字段区 —— 立绘铺在字段区的最底层（见 `data-slot="detail-portrait"`），
+              不压按钮和 tab。没有立绘的角色什么都不铺，不留空底色。 */}
           <div
             data-slot="manager-detail"
+            data-has-portrait={detailPortraitUrl ? "true" : undefined}
             className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--background)" }}
           >
-            {/* 内容层 */}
-            <div className="relative z-10 flex flex-col h-full">
+            <div className="flex flex-col h-full">
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
                 <User className="mb-3 size-16" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", opacity: 0.3 }} />
@@ -1187,43 +1162,66 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   ))}
                 </div>
 
-                {/* 字段区：立绘展示块在上方，下方 tab + 字段滚动 */}
-                <div className="flex-1 overflow-y-auto" style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}>
-                  {activeTab === "state" ? (
-                    <StateTab
-                      entry={rosterEntry}
-                      hasSession={!!sessionId}
-                      rosterError={rosterError}
-                      runtime={runtime}
-                      runtimeError={runtimeError}
-                      roster={roster}
-                      onSaveHealth={saveHealth}
-                      onSavePosition={savePosition}
-                      onSaveEmotional={saveEmotional}
-                      onSaveRelationship={saveRelationship}
-                      onDeleteRelationship={removeRelationship}
-                      onSaveInterior={saveInterior}
-                      onRetireCold={retireCold}
+                {/* 字段区：立绘铺在这一块的底层，字段面板压在上面。
+                    贴右下角、整幅显示；横向遮罩让右边看得到人、左边读得清字。
+                    立绘层内容为空、`aria-hidden`，它只是一张背景图。 */}
+                <div className="relative flex-1 min-h-0">
+                  {detailPortraitUrl ? (
+                    <div
+                      data-slot="detail-portrait"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        backgroundImage: `url("${detailPortraitUrl}")`,
+                        backgroundSize: "contain",
+                        backgroundPosition: "right bottom",
+                        backgroundRepeat: "no-repeat",
+                        opacity: appearance.detailPortraitOpacity / 100,
+                        maskImage: detailPortraitMask(appearance.detailPortraitFade),
+                        WebkitMaskImage: detailPortraitMask(appearance.detailPortraitFade),
+                      }}
                     />
-                  ) : (
-                    <CardTab
-                      card={cardData}
-                      characterId={isDraft ? "草稿（未保存）" : (selectedId ?? "")}
-                      editing={editing}
-                      fieldValues={fieldValues}
-                      diff={diff}
-                      onFieldChange={onFieldChange}
-                      onStartEdit={startEdit}
-                      onCancelEdit={cancelEdit}
-                      onSaveEdit={saveEdit}
-                      saving={saving}
-                      portraitUrl={portraitDataUrl}
-                      portraitDirty={portraitDirty}
-                      onOpenPortrait={() => setPortraitManagerOpen(true)}
-                      themeColor={themeColor}
-                      onChooseTheme={chooseTheme}
-                    />
-                  )}
+                  ) : null}
+                  <div
+                    className="absolute inset-0 overflow-y-auto"
+                    style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}
+                  >
+                    {activeTab === "state" ? (
+                      <StateTab
+                        entry={rosterEntry}
+                        hasSession={!!sessionId}
+                        rosterError={rosterError}
+                        runtime={runtime}
+                        runtimeError={runtimeError}
+                        roster={roster}
+                        onSaveHealth={saveHealth}
+                        onSavePosition={savePosition}
+                        onSaveEmotional={saveEmotional}
+                        onSaveRelationship={saveRelationship}
+                        onDeleteRelationship={removeRelationship}
+                        onSaveInterior={saveInterior}
+                        onRetireCold={retireCold}
+                      />
+                    ) : (
+                      <CardTab
+                        card={cardData}
+                        characterId={isDraft ? "草稿（未保存）" : (selectedId ?? "")}
+                        editing={editing}
+                        fieldValues={fieldValues}
+                        diff={diff}
+                        onFieldChange={onFieldChange}
+                        onStartEdit={startEdit}
+                        onCancelEdit={cancelEdit}
+                        onSaveEdit={saveEdit}
+                        saving={saving}
+                        portraitUrl={portraitDataUrl}
+                        portraitDirty={portraitDirty}
+                        onOpenPortrait={() => setPortraitManagerOpen(true)}
+                        themeColor={themeColor}
+                        onChooseTheme={chooseTheme}
+                      />
+                    )}
+                  </div>
                 </div>
               </>
             )}

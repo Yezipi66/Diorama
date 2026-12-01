@@ -21,55 +21,35 @@ export const APPEARANCE_STORAGE_KEY = "diorama.appearance";
 /** 同窗口的变更通知。`storage` 事件只在**其他**标签页触发，这里用不上。 */
 export const APPEARANCE_CHANGED = "diorama:appearance-changed";
 
-/** 角色管理页左栏立绘的高度档位。 */
-export type ListPortraitHeight = "compact" | "standard" | "tall";
-
-/** 各档位的高度（px）。`compact` 让位给列表，`tall` 以立绘为主。 */
-export const LIST_PORTRAIT_HEIGHTS: Record<ListPortraitHeight, number> = {
-  compact: 132,
-  standard: 208,
-  tall: 300,
-};
-
-export const LIST_PORTRAIT_HEIGHT_LABELS: Record<ListPortraitHeight, string> = {
-  compact: "紧凑",
-  standard: "标准",
-  tall: "完整",
-};
-
 export interface AppearancePrefs {
-  /** 角色管理页左栏是否显示立绘。 */
-  listPortrait: boolean;
-  /** 左栏立绘的高度档位。 */
-  listPortraitHeight: ListPortraitHeight;
   /**
-   * 立绘底部渐隐的高度，按立绘块高度的百分比算。0 = 硬边。
+   * 详情区是否把选中角色的立绘铺在他背后。
    *
-   * 要它是因为立绘是 `contain` 铺进去的：底边一定落在块的下沿，图片自己不会
-   * 淡出，于是那里永远是一条直线 —— 外加一条 1px 分隔线，看着像图被切断了。
-   * 渐隐让最后一段淡进底色，边界就没了。
+   * 立绘属于角色，不属于列表：选中谁就画谁，没有立绘的人什么都不画。
    */
-  listPortraitFade: number;
+  detailPortrait: boolean;
   /** 立绘整体不透明度，100 = 完全不透明。 */
-  listPortraitOpacity: number;
+  detailPortraitOpacity: number;
+  /**
+   * 横向渐隐的起点，从右边量起，按详情区宽度的百分比算。100 = 不渐隐。
+   *
+   * 详情区右边是空的、左边压着字段，所以立绘贴右、向左淡出 —— 右边看得到人，
+   * 左边让字段读得清。这个数就是「从右边多宽开始淡」，也就是那条曲线的起点。
+   */
+  detailPortraitFade: number;
 }
 
-/** 渐隐高度的可调范围（百分比）。70 以上会把脸也吃掉。 */
-export const PORTRAIT_FADE = { min: 0, max: 70, step: 5 } as const;
+/** 渐隐起点的可调范围（百分比）。 */
+export const PORTRAIT_FADE = { min: 0, max: 100, step: 5 } as const;
 
 /** 不透明度的可调范围（百分比）。30 以下基本看不清人。 */
 export const PORTRAIT_OPACITY = { min: 30, max: 100, step: 5 } as const;
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
-  listPortrait: true,
-  listPortraitHeight: "standard",
-  listPortraitFade: 0,
-  listPortraitOpacity: 100,
+  detailPortrait: true,
+  detailPortraitOpacity: 100,
+  detailPortraitFade: 55,
 };
-
-function isHeight(value: unknown): value is ListPortraitHeight {
-  return value === "compact" || value === "standard" || value === "tall";
-}
 
 /** 读一个百分比：认不出、越界、带小数都收进合法区间，不让页面因此打不开。 */
 function percentIn(
@@ -82,15 +62,15 @@ function percentIn(
 }
 
 /**
- * 立绘块要用的 `mask-image` 值；不需要渐隐时返回 `undefined`（不写这条样式）。
+ * 立绘层要用的 `mask-image` 值；不需要渐隐时返回 `undefined`（那条样式压根不写）。
  *
- * 用渐变遮罩而不是在上面盖一层底色：底色要跟面板背景完全一致，换个主题或让
- * 面板半透明就会露出接缝；遮罩动的是图片自己的透明度，跟底下是什么无关。
+ * 用遮罩而不是在上面盖一层底色：遮罩动的是图片自己的透明度，底下是什么颜色、
+ * 换不换主题都不影响；盖底色则要跟背景完全一致，主题一变就露出接缝。
  */
-export function portraitMask(fadePercent: number): string | undefined {
-  if (!Number.isFinite(fadePercent) || fadePercent <= 0) return undefined;
-  const start = Math.max(0, 100 - fadePercent);
-  return `linear-gradient(to bottom, rgba(0,0,0,1) ${start}%, rgba(0,0,0,0) 100%)`;
+export function detailPortraitMask(fadeStart: number): string | undefined {
+  if (!Number.isFinite(fadeStart) || fadeStart >= 100) return undefined;
+  const solid = Math.max(0, Math.min(100, fadeStart));
+  return `linear-gradient(to left, rgba(0,0,0,1) ${solid}%, rgba(0,0,0,0) 100%)`;
 }
 
 /**
@@ -105,24 +85,25 @@ export function readAppearancePrefs(): AppearancePrefs {
     if (!raw) return DEFAULT_APPEARANCE;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return DEFAULT_APPEARANCE;
-    const record = parsed as Partial<Record<keyof AppearancePrefs, unknown>>;
+    const record = parsed as Record<string, unknown>;
     return {
-      listPortrait:
-        typeof record.listPortrait === "boolean"
-          ? record.listPortrait
-          : DEFAULT_APPEARANCE.listPortrait,
-      listPortraitHeight: isHeight(record.listPortraitHeight)
-        ? record.listPortraitHeight
-        : DEFAULT_APPEARANCE.listPortraitHeight,
-      listPortraitFade: percentIn(
-        record.listPortraitFade,
-        PORTRAIT_FADE,
-        DEFAULT_APPEARANCE.listPortraitFade,
-      ),
-      listPortraitOpacity: percentIn(
-        record.listPortraitOpacity,
+      // 老版本存的是 `listPortrait`（立绘在左栏那个布局）。读它当兜底，
+      // 免得升级之后用户的「关掉立绘」被悄悄改回「开」。
+      detailPortrait:
+        typeof record.detailPortrait === "boolean"
+          ? record.detailPortrait
+          : typeof record.listPortrait === "boolean"
+            ? record.listPortrait
+            : DEFAULT_APPEARANCE.detailPortrait,
+      detailPortraitOpacity: percentIn(
+        record.detailPortraitOpacity,
         PORTRAIT_OPACITY,
-        DEFAULT_APPEARANCE.listPortraitOpacity,
+        DEFAULT_APPEARANCE.detailPortraitOpacity,
+      ),
+      detailPortraitFade: percentIn(
+        record.detailPortraitFade,
+        PORTRAIT_FADE,
+        DEFAULT_APPEARANCE.detailPortraitFade,
       ),
     };
   } catch {

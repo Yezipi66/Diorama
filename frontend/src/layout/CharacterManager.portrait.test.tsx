@@ -103,7 +103,7 @@ function mountManager(selectedId: string) {
   );
 }
 
-/** 角色卡 tab 切到卡里：立绘在左栏，但只有选中角色之后才有。 */
+/** 角色卡 tab 切到卡里：中间是表单，立绘铺在右侧详情区。 */
 async function selectCardTab() {
   const tabs = Array.from(document.querySelectorAll("div"))
     .filter((el) => el.textContent === "角色卡")
@@ -118,11 +118,28 @@ async function selectCardTab() {
   );
 }
 
-/** 左栏那一块立绘。 */
-function listPortrait(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    '[data-slot="manager-list"] [data-slot="list-portrait"]',
-  );
+
+/** 详情区那一层立绘。 */
+function detailPortrait(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-slot="detail-portrait"]');
+}
+
+const hasPortrait = (): boolean =>
+  document
+    .querySelector('[data-slot="manager-detail"]')
+    ?.getAttribute("data-has-portrait") === "true";
+
+/**
+ * 从整条 style 里取出遮罩，并把颜色写法归一。
+ *
+ * jsdom 会把 `rgba(0,0,0,1)` 序列化成 `rgb(0, 0, 0)`、把全透明写成
+ * `rgba(0, 0, 0, 0)`，空格也不固定；直接断原文会被序列化差异打红。
+ */
+function maskStyle(layer: HTMLElement): string {
+  const style = layer.getAttribute("style") ?? "";
+  return style
+    .replace(/rgba\(0, 0, 0, 0\)/g, "rgba(0,0,0,0)")
+    .replace(/rgb\(0, 0, 0\)/g, "rgba(0,0,0,1)");
 }
 
 describe("角色管理的立绘展示", () => {
@@ -130,47 +147,67 @@ describe("角色管理的立绘展示", () => {
     vi.clearAllMocks();
   });
 
-  it("立绘固定在角色栏（左栏）顶部，不是详情区的背景", async () => {
+  it("选中角色后立绘铺在右侧详情区，左栏不再有立绘块", async () => {
     mountManager("char_001");
     await waitFor(
       () => {
-        // 列表左栏 + 用户栏 + 身份段各一块是预期行为，至少 3 处同名。
         expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
       },
       { timeout: 2000 },
     );
     await selectCardTab();
 
-    const block = listPortrait();
-    expect(block).not.toBeNull();
-    // 整幅显示、不裁剪：宽度跟着栏宽，贴底居中（人物站在列表上边沿）。
-    expect(block!.style.backgroundImage).toContain("data:image/png;base64,photor");
-    expect(block!.style.backgroundSize).toBe("contain");
-    expect(block!.style.backgroundPosition).toBe("center bottom");
+    const layer = detailPortrait();
+    expect(layer).not.toBeNull();
+    // 整幅显示、贴右下角：人物站在详情区底边。
+    expect(layer!.style.backgroundImage).toContain("data:image/png;base64,photor");
+    expect(layer!.style.backgroundSize).toBe("contain");
+    expect(layer!.style.backgroundPosition).toBe("right bottom");
 
-    // 详情区不再拿立绘当背景 —— 它现在只铺底色。
-    const detail = document.querySelector('[data-slot="manager-detail"]') as HTMLElement;
-    expect(detail).not.toBeNull();
-    const strayPortraits = Array.from(detail!.querySelectorAll<HTMLElement>("div")).filter((el) =>
-      el.style.backgroundImage.includes("base64,photor"),
-    );
-    expect(strayPortraits).toEqual([]);
+    // 左栏只放列表，不放立绘。
+    expect(document.querySelector('[data-slot="list-portrait"]')).toBeNull();
   });
 
-  it("高度读设置页「外观」的档位（默认标准 208px）", async () => {
+  it("立绘只铺字段区，不压 tab 与导出按钮", async () => {
+    mountManager("char_001");
+    await waitFor(
+      () => {
+        expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+      },
+      { timeout: 2000 },
+    );
+    await selectCardTab();
+
+    // 立绘的定位容器是它父节点：那块里只能有字段内容。
+    const scope = detailPortrait()!.parentElement!;
+    const tab = Array.from(document.querySelectorAll("div")).find(
+      (el) => el.textContent === "角色卡",
+    ) as HTMLElement;
+    expect(scope.contains(tab)).toBe(false);
+    // 头部那行有「导出角色」，压在画上会看不清字。
+    const exportBtn = screen.getByTitle(/导出为 \.char/);
+    expect(scope.contains(exportBtn)).toBe(false);
+  });
+
+  it("默认就带横向渐隐，整张不透明", async () => {
     mountManager("char_001");
     await waitFor(() => {
       expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
     }, { timeout: 2000 });
     await selectCardTab();
 
-    expect(listPortrait()!.style.height).toBe("208px");
+    const layer = detailPortrait()!;
+    // 从右往左渐隐：立绘贴右下角，左侧露出面板底色给正文。
+    expect(maskStyle(layer)).toContain(
+      "linear-gradient(to left, rgba(0,0,0,1) 55%, rgba(0,0,0,0) 100%)",
+    );
+    expect(layer.style.opacity).toBe("1");
   });
 
-  it("档位改成「完整」时左栏立绘跟着变高", async () => {
+  it("外观里调过之后，渐隐起点与不透明度写进那一层", async () => {
     window.localStorage.setItem(
       APPEARANCE_STORAGE_KEY,
-      JSON.stringify({ listPortrait: true, listPortraitHeight: "tall" }),
+      JSON.stringify({ detailPortrait: true, detailPortraitFade: 20, detailPortraitOpacity: 60 }),
     );
     mountManager("char_001");
     await waitFor(() => {
@@ -178,18 +215,17 @@ describe("角色管理的立绘展示", () => {
     }, { timeout: 2000 });
     await selectCardTab();
 
-    expect(listPortrait()!.style.height).toBe("300px");
+    const layer = detailPortrait()!;
+    expect(maskStyle(layer)).toContain(
+      "linear-gradient(to left, rgba(0,0,0,1) 20%, rgba(0,0,0,0) 100%)",
+    );
+    expect(layer.style.opacity).toBe("0.6");
   });
 
-  it("外观里开了渐隐与不透明度，左栏那块真的带上遮罩，分隔线一起消失", async () => {
+  it("渐隐起点拉到 100% 时不再写遮罩", async () => {
     window.localStorage.setItem(
       APPEARANCE_STORAGE_KEY,
-      JSON.stringify({
-        listPortrait: true,
-        listPortraitHeight: "standard",
-        listPortraitFade: 30,
-        listPortraitOpacity: 60,
-      }),
+      JSON.stringify({ detailPortrait: true, detailPortraitFade: 100 }),
     );
     mountManager("char_001");
     await waitFor(() => {
@@ -197,31 +233,13 @@ describe("角色管理的立绘展示", () => {
     }, { timeout: 2000 });
     await selectCardTab();
 
-    const block = listPortrait()!;
-    // jsdom 不一定认识 mask-image，所以断在整条 style 上。
-    expect(block.getAttribute("style")).toContain("linear-gradient");
-    expect(block.style.opacity).toBe("0.6");
-    // 开了渐隐还留着那条横线，就是画在淡化的人脚下的一道切口。
-    expect(block.style.borderBottom).toBeFalsy();
+    expect(detailPortrait()!.getAttribute("style")).not.toContain("linear-gradient");
   });
 
-  it("没有开渐隐时（默认）不写遮罩，分隔线还在", async () => {
-    mountManager("char_001");
-    await waitFor(() => {
-      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
-    }, { timeout: 2000 });
-    await selectCardTab();
-
-    const block = listPortrait()!;
-    expect(block.getAttribute("style")).not.toContain("linear-gradient");
-    expect(block.style.opacity).toBe("1");
-    expect(block.style.borderBottom).toContain("1px");
-  });
-
-  it("外观里关掉立绘时，左栏整块不渲染（不留空框）", async () => {
+  it("外观里关掉立绘时整层不渲染，也不给面板加底色", async () => {
     window.localStorage.setItem(
       APPEARANCE_STORAGE_KEY,
-      JSON.stringify({ listPortrait: false, listPortraitHeight: "standard" }),
+      JSON.stringify({ detailPortrait: false }),
     );
     mountManager("char_001");
     await waitFor(() => {
@@ -229,7 +247,35 @@ describe("角色管理的立绘展示", () => {
     }, { timeout: 2000 });
     await selectCardTab();
 
-    expect(listPortrait()).toBeNull();
+    expect(detailPortrait()).toBeNull();
+    expect(hasPortrait()).toBe(false);
+  });
+
+  it("没有立绘的角色什么都不铺", async () => {
+    const { loadPortraitFromCards } = await import("../character/portrait");
+    vi.mocked(loadPortraitFromCards).mockResolvedValueOnce(null);
+
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    expect(detailPortrait()).toBeNull();
+    // 面板也不该补底色 —— 底下没有图可压。
+    expect(hasPortrait()).toBe(false);
+  });
+
+  it("立绘层不吃点击，字段照常可点", async () => {
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    const layer = detailPortrait()!;
+    expect(layer.className).toContain("pointer-events-none");
+    expect(layer.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("右上角不再有立绘上传/缩放控件（已移除）", async () => {
@@ -248,12 +294,7 @@ describe("角色管理的立绘展示", () => {
     );
     expect(controls).toBeUndefined();
 
-    // 左栏立绘没有缩放 transform。
-    expect(listPortrait()!.style.transform).toBe("");
-
-    // 内容层不再为控件条留白。
-    const content = document.querySelector(".relative.z-10") as HTMLElement | null;
-    expect(content).not.toBeNull();
-    expect(content!.style.paddingTop).toBe("");
+    // 立绘层没有缩放 transform。
+    expect(detailPortrait()!.style.transform).toBe("");
   });
 });
