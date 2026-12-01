@@ -2127,43 +2127,212 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     Ok(())
 }
 
-/// 清掉某一路密钥 —— 「留空 ≠ 清空」的**另一条路**。
+// ── 端点注册表的命令层 ───────────────────────────────────────────────────
+
+/// 端点卡片交给界面时的样子。
 ///
-/// # 为什么不能靠 `save_settings` 做到
+/// 与 `KeysToml` 同一条红线：**真密钥不出这个函数**。界面拿到的只有
+/// 「有 / 没有」和掩码，保存时原样交回来，`merge_submitted` 认出掩码是「没改」。
+#[derive(Debug, Clone, Serialize)]
+struct EndpointCard {
+    id: String,
+    name: String,
+    base_url: String,
+    /// `""` 或掩码；不可能是真值。
+    api_key: String,
+    models: Vec<String>,
+}
+
+impl From<&dio_app::endpoints::EndpointEntry> for EndpointCard {
+    fn from(entry: &dio_app::endpoints::EndpointEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            base_url: entry.base_url.clone(),
+            api_key: entry
+                .masked_key()
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            models: entry.models.clone(),
+        }
+    }
+}
+
+/// 界面提交的一路绑定。
+#[derive(Debug, Deserialize)]
+struct LaneBindingDto {
+    lane: String,
+    endpoint_id: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+/// 「保存连接配置」的整包：端点清单 + 五路绑定 + 对话思考开关。
 ///
-/// `save_settings` 的规则（`resolve_submitted_key`）是所有者裁决过的，且有两条
-/// 测试钉住：**空串 = 保持原值，掩码 = 保持原值**。这两条同时堵死了「用界面
-/// 清空一个密钥」的路 —— 一个空输入框到底是「这次不改」还是「删掉它」，正是
-/// 清单第 11 项要消除的那个歧义，所以它必须**由另一个动作来表达**，而不是让
-/// 空输入框兼任。
+/// 打成一个包而不是三个命令：一张表单一个保存按钮，中间任何一步失败都必须
+/// 整体报错，不能出现「端点存好了、绑定没写进去」这种半保存 —— 那会让界面
+/// 上的下拉框和实际生效的连接指向两个网关。
+#[derive(Debug, Deserialize)]
+struct RoutingPayload {
+    #[serde(default)]
+    endpoints: Vec<dio_app::endpoints::EndpointEntry>,
+    #[serde(default)]
+    lanes: Vec<LaneBindingDto>,
+    #[serde(default)]
+    chat_thinking: bool,
+}
+
+/// 盘上 `env.conf` 里某个键的值。缺键是空串（与 `settings_from` 同一条读法）。
+fn env_conf_value(key: &str) -> String {
+    dio_app::config::EnvConf::load()
+        .entries()
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+/// `(base_url, api_key)` 按五路顺序，给第一次打开这一页时的迁移用。
+fn legacy_lane_pairs() -> Vec<(String, String)> {
+    let keys = load_keys().unwrap_or_default();
+    let key_of = |slot: &Option<String>| slot.clone().unwrap_or_default();
+    vec![
+        (
+            env_conf_value(dio_app::endpoints::Lane::Chat.env_endpoint()),
+            key_of(&keys.chat),
+        ),
+        (
+            env_conf_value(dio_app::endpoints::Lane::Write.env_endpoint()),
+            key_of(&keys.write),
+        ),
+        (
+            env_conf_value(dio_app::endpoints::Lane::Director.env_endpoint()),
+            key_of(&keys.director),
+        ),
+        (
+            env_conf_value(dio_app::endpoints::Lane::State.env_endpoint()),
+            key_of(&keys.state),
+        ),
+        (
+            env_conf_value(dio_app::endpoints::Lane::Card.env_endpoint()),
+            key_of(&keys.card),
+        ),
+    ]
+}
+
+/// 端点清单。第一次打开时把 `env.conf` 里那五路地址收成端点。
 ///
-/// 于是有了这个命令：界面上的「清除」按钮调它，走的是**明确的删除语义**，
-/// 与 `save_settings` 的「保持原值」互不干扰。
-///
-/// # 参数
-///
-/// `role` 是 `chat` / `write` / `director` / `state` 之一（界面上那四个密钥的
-/// 名字）。别的值一律报错而不是静默什么都不做 —— 一个打错字的清除调用如果
-/// 静默成功，界面上会显示「已清除」而盘上什么都没变。
+/// 迁移只做一次且只在空清单时做：已经编过端点的人不该看到它们被重新收一遍。
+/// 写盘放在这里而不是等用户点保存，是因为下一次打开时 `adopt_legacy` 会按
+/// `env.conf` 再问一遍同样的问题 —— 迁移结果不落盘，用户删掉的端点会回来。
 #[tauri::command]
-fn clear_api_key(role: String) -> Result<(), String> {
-    let keys = cleared_key_in(load_keys()?, &role)?;
+fn list_endpoints() -> Result<Vec<EndpointCard>, String> {
+    let mut registry = dio_app::endpoints::Registry::load().map_err(|e| e.to_string())?;
+    if registry.endpoints.is_empty() {
+        let added = registry.adopt_legacy(&legacy_lane_pairs());
+        if added > 0 {
+            registry.save().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(registry.endpoints.iter().map(EndpointCard::from).collect())
+}
+
+/// 问一个端点它有哪些模型。
+///
+/// 密钥可以不给：读盘上这条端点的密钥（界面上只有掩码，没法把真值交回来）。
+/// 新加的、还没保存的端点没有 id，就只用手上这一份。
+#[tauri::command]
+fn probe_endpoint_models(
+    base_url: String,
+    endpoint_id: Option<String>,
+    api_key: String,
+) -> Result<Vec<String>, String> {
+    let url = base_url.trim();
+    if url.is_empty() {
+        return Err("先填接口地址，再获取模型列表".to_string());
+    }
+    let submitted = api_key.trim();
+    let key = if submitted.is_empty() || submitted == dio_app::endpoints::MASK {
+        endpoint_id
+            .as_deref()
+            .and_then(|id| {
+                dio_app::endpoints::Registry::load()
+                    .ok()?
+                    .find(id)
+                    .map(|entry| entry.api_key.clone())
+            })
+            .unwrap_or_default()
+    } else {
+        submitted.to_string()
+    };
+    dio_app::endpoints::probe_models(url, &key)
+}
+
+/// 保存端点清单与五路绑定：写 `endpoints.json`、投影到 `env.conf`、写 `keys.toml`。
+///
+/// 三份文件一个动作，顺序固定：端点先落盘（投影只引用 id），再合并写 env.conf，
+/// 最后写密钥。中途失败会把错误交给界面，已写下的部分不会撤回 —— 三份文件
+/// 之间本来就没有事务，隐瞒这一点比留一个半保存更糟。
+#[tauri::command]
+fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
+    if let Some(url) = dio_app::endpoints::first_duplicate_url(&payload.endpoints) {
+        return Err(format!("两条端点用了同一个接口地址：{url}"));
+    }
+
+    let mut registry = dio_app::endpoints::Registry::load().map_err(|e| e.to_string())?;
+    registry.merge_submitted(&payload.endpoints);
+
+    // 一路可以指向「这次刚新建、还没保存」的端点：界面给它一个本地临时 id
+    // （`new-1` 之类），`resolve_binding_id` 按接口地址换成正式 id。没有这一步，
+    // 同一帧里「新建端点 + 绑给对话」保存完会变成没绑。
+    let mut bindings = Vec::with_capacity(payload.lanes.len());
+    for dto in &payload.lanes {
+        let lane = dio_app::endpoints::Lane::parse(&dto.lane)
+            .ok_or_else(|| format!("没有这一路：{}", dto.lane))?;
+        bindings.push(dio_app::endpoints::LaneBinding {
+            lane,
+            endpoint_id: dio_app::endpoints::resolve_binding_id(
+                &registry,
+                &payload.endpoints,
+                &dto.endpoint_id,
+            ),
+            model: dto.model.clone(),
+            timeout_secs: dto.timeout_secs,
+        });
+    }
+    let projection = dio_app::endpoints::project(&registry, &bindings);
+
+    registry.save().map_err(|e| e.to_string())?;
+
+    let env_path = dio_app::config::EnvConf::path().map_err(|e| e.to_string())?;
+    if let Some(parent) = env_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut updates = projection.env;
+    updates.push((
+        "DIORAMA_CHAT_THINKING".to_string(),
+        payload.chat_thinking.then(|| "on".to_string()),
+    ));
+    let existing = fs::read_to_string(&env_path).unwrap_or_default();
+    let merged = dio_app::config::EnvConf::merge(&existing, &updates);
+    write_env_conf(&env_path, &merged)?;
+
+    // 密钥跟着端点走（所有者裁决：一条端点一条密钥，不做一对多）。
+    let mut keys = load_keys()?;
+    for (lane, credential) in projection.keys {
+        match lane {
+            dio_app::endpoints::Lane::Chat => keys.chat = credential,
+            dio_app::endpoints::Lane::Write => keys.write = credential,
+            dio_app::endpoints::Lane::Director => keys.director = credential,
+            dio_app::endpoints::Lane::State => keys.state = credential,
+            dio_app::endpoints::Lane::Card => keys.card = credential,
+        }
+    }
     save_keys(&keys)
 }
 
-/// 把 `role` 那一路的密钥置成「没有」。**纯函数**：落盘留在调用方，为了能在
-/// tempdir 里造一份假 `keys.toml` 再断言（Hark #14 第 1 条那条红线的同一理由）。
-fn cleared_key_in(mut keys: KeysToml, role: &str) -> Result<KeysToml, String> {
-    match role {
-        "chat" => keys.chat = None,
-        "write" => keys.write = None,
-        "director" => keys.director = None,
-        "state" => keys.state = None,
-        "card" => keys.card = None,
-        other => return Err(format!("没有这一路密钥：{other}")),
-    }
-    Ok(keys)
-}
 
 fn prompt_issue_dtos(
     spec: &dio_app::prompt_templates::TemplateSpec,
@@ -9092,7 +9261,9 @@ pub fn run() {
             stop_chat,
             get_settings,
             save_settings,
-            clear_api_key,
+            list_endpoints,
+            save_llm_routing,
+            probe_endpoint_models,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,
@@ -10897,28 +11068,6 @@ mod settings_secret_tests {
         assert!(!settings.card_key_set, "没配就是没配，不能装成配了");
     }
 
-    /// 「清除」认得 car　这一路。
-    ///
-    /// 不认的话，界面上的清除按钮会走到 `other =>` 分支，用户看到
-    /// 「没有这一路密钥：card」—— 一个他自己无法解决的错误。
-    #[test]
-    fn clearing_the_card_route_removes_only_that_line() {
-        let keys = KeysToml {
-            chat: Some("sk-chat".to_string()),
-            card: Some("sk-card".to_string()),
-            ..KeysToml::default()
-        };
-
-        let after = cleared_key_in(keys, "card").expect("车卡这一路必须认得");
-
-        assert_eq!(after.card, None, "车卡被清掉");
-        assert_eq!(
-            after.chat.as_deref(),
-            Some("sk-chat"),
-            "清一路不能顺手清掉别的"
-        );
-    }
-
     #[test]
     fn an_unconfigured_store_hands_back_empty_strings_not_the_mask() {
         // 干净机器：文件不存在时四个字段是空串（而不是掩码），
@@ -10968,69 +11117,18 @@ mod settings_secret_tests {
         assert_eq!(resolve_submitted_key(MASKED_KEY, None), None);
     }
 
-    // ---- 「清除」这条独立的路（清单第 11 项）----
-
-    /// `save_settings` 里没有任何一个值能表达「这次就是要删掉它」（空串 = 不改、
-    /// 掩码 = 不改），所以清除走**另一个命令**。这条钉住它删的是对的那一路，
-    /// 且**不碰其它三路** —— 清除如果顺手把别的密钥一起写没了，界面上完全看不出来。
-    #[test]
-    fn clearing_one_role_leaves_the_other_three_alone() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = fake_keys_file(dir.path());
-
-        let cleared = cleared_key_in(load_keys_from(&path), "write").expect("write 是已知角色");
-        save_keys_to(&path, &cleared).expect("落盘");
-
-        let after = load_keys_from(&path);
-        assert_eq!(after.write, None, "write 必须被清掉");
-        assert_eq!(
-            after.chat.as_deref(),
-            Some("sk-chat-真实的假密钥-0001"),
-            "清 write 不能动 chat"
-        );
-        assert_eq!(
-            after.director.as_deref(),
-            Some("sk-director-真实的假密钥-0003"),
-            "清 write 不能动 director"
-        );
-        assert_eq!(
-            after.state.as_deref(),
-            Some("sk-state-真实的假密钥-0004"),
-            "清 write 不能动 state"
-        );
-
-        // 清完之后界面看到的是「未设置」，而不是「已设置但值是空的」。
-        let settings = settings_from(after, Vec::new());
-        assert!(!settings.write_key_set);
-        assert_eq!(settings.write_api_key, "");
-        assert!(settings.chat_key_set);
-    }
-
-    /// 打错的角色名必须**报错**，不能静默什么都不做 —— 否则界面显示「已清除」
-    /// 而盘上原封不动，下次开局用的还是那把旧密钥。
-    #[test]
-    fn an_unknown_role_is_refused_not_silently_ignored() {
-        let keys = KeysToml {
-            chat: Some("sk-chat-假的-0001".to_string()),
-            ..KeysToml::default()
-        };
-        let err = cleared_key_in(keys, "chta").expect_err("打错的名字必须报错");
-        assert!(err.contains("chta"), "{err}");
-    }
-
-    /// ⭐ 真实路径：读盘 → 清除 → 写盘 → 再读 → 设置说「没设置」。
+    /// ⭐ 真实路径：读盘 → 清掉一路 → 写盘 → 再读 → 设置说「没设置」。
     ///
-    /// 上面那条（`clearing_one_role_leaves_the_other_three_alone`）测的是**纯
-    /// 函数** `cleared_key_in` —— 它不碰盘。
+    /// 走的是 `load_keys_from` → `save_keys_to` → `load_keys_from` →
+    /// `settings_from` 这条完整链路。
     ///
-    /// 这一条走**整条真实路径**：
-    /// `load_keys_from` → `cleared_key_in` → `save_keys_to` → `load_keys_from`
-    /// → `settings_from`。
-    ///
-    /// **为什么要有这一条**：纯函数对了不等于盘上对了 —— 落盘那一步
+    /// **为什么要有这一条**：内存里改对了不等于盘上对了 —— 落盘那一步
     /// （临时文件 + rename）如果写坏了格式，`load_keys_from` 会
     /// `unwrap_or_default` 把四路密钥**全丢成「没配」**（而且不报错）。
-    /// 那正是「密钥不见了」的样子，而纯函数的测试完全看不到它。
+    /// 那正是「密钥不见了」的样子，只测内存的用例完全看不到它。
+    ///
+    /// 「清掉一路」现在由端点卡片上的勾选框表达（`save_llm_routing` 的
+    /// `clear_keys`），这里只钉 `keys.toml` 这条写读链本身。
     #[test]
     fn clearing_a_key_survives_the_real_read_write_path() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -11041,8 +11139,9 @@ mod settings_secret_tests {
         assert!(before.chat_key_set && before.write_key_set);
         assert!(before.director_key_set && before.state_key_set);
 
-        // 走真实路径：读 → 清除 write → 写 → 读 → 设置。
-        let cleared = cleared_key_in(load_keys_from(&path), "write").expect("write 是已知角色");
+        // 走真实路径：读 → 清掉 write → 写 → 读 → 设置。
+        let mut cleared = load_keys_from(&path);
+        cleared.write = None;
         save_keys_to(&path, &cleared).expect("落盘");
         let after = settings_from(load_keys_from(&path), Vec::new());
 
@@ -11063,13 +11162,14 @@ mod settings_secret_tests {
     /// `load_keys_from` 遇到解析不了的 TOML 会 `unwrap_or_default`，
     /// 于是**四路一起变空**。所以「清一路」如果把文件写坏了，
     /// 界面上看是「四路都没了」而不是「清掉了一路」——
-    /// 而 `cleared_key_in` 那条纯函数测试**完全看不到**。
+    /// 只测内存的用例完全看不到。
     #[test]
     fn the_keys_file_survives_a_clearing_intact() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = fake_keys_file(dir.path());
 
-        let cleared = cleared_key_in(load_keys_from(&path), "write").expect("write 是已知角色");
+        let mut cleared = load_keys_from(&path);
+        cleared.write = None;
         save_keys_to(&path, &cleared).expect("落盘");
 
         // 读回来的**明文**必须与写进去的一致。
@@ -11201,17 +11301,19 @@ mod settings_secret_tests {
         }
     }
 
-    /// lint：命令名在 `generate_handler!` 的清单里。
+    /// lint：连接配置这三个命令在 `generate_handler!` 的清单里。
     ///
-    /// 没注册 = 清除按钮永远报「命令不存在」—— 这个 lint 抓得住。
+    /// 没注册 = 「保存连接配置」永远报「命令不存在」—— 这个 lint 抓得住。
     /// **但它不证明命令真的能调起来**（那要 mock runtime）。
     #[test]
-    fn lint_the_clearing_command_is_listed_in_the_handler() {
-        assert!(
-            is_registered("clear_api_key"),
-            "clear_api_key 必须作为 generate_handler! 的一个条目注册：\n{}",
-            generate_handler_block()
-        );
+    fn lint_the_connection_commands_are_listed_in_the_handler() {
+        for name in ["list_endpoints", "save_llm_routing", "probe_endpoint_models"] {
+            assert!(
+                is_registered(name),
+                "{name} 必须作为 generate_handler! 的一个条目注册：\n{}",
+                generate_handler_block()
+            );
+        }
     }
 
     /// lint：删世界的命令注册了吗。
