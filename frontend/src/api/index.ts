@@ -1043,25 +1043,102 @@ export async function getSettings(): Promise<AppSettingsDto> {
  * 保存设置（含四路密钥）。
  *
  * **密钥的规则在后端，不在这里**：空串与掩码都表示「保持原值」
- * （`resolve_submitted_key`）。所以界面上把表单原样交回来是安全的，
- * 而想**清空**一个密钥必须走 `clearApiKey` —— 没有任何一个输入值能表达
- * 「这次就是要删掉它」。
+ * （`resolve_submitted_key`）。所以界面上把表单原样交回来是安全的。
+ *
+ * 密钥本身已经不在这一页编辑：一条端点一条密钥，改的是端点卡片
+ * （`saveLlmRouting`）。这里的五个 `*_api_key` 只是整包回传时不丢字段。
  */
 export async function saveSettings(settings: AppSettingsDto): Promise<void> {
   await invoke<void>("save_settings", { settings });
 }
 
-/** 密钥的五路名字，与后端 `clear_api_key` 的 `role` 一致。 */
-export type ApiKeyRole = "chat" | "write" | "director" | "state" | "card";
+// ─── 端点：一条网关一条记录 ───
 
 /**
- * 清掉某一路密钥（`keys.toml` 里那一行整个删掉）。
+ * 后端 `EndpointCard`（`src-tauri/src/lib.rs`）的形状。
  *
- * 与「留空保存」是**两件不同的事**：留空 = 不改，这个 = 删掉。
- * 删掉的密钥找不回来，所以界面上必须先确认。
+ * `api_key` **只可能是空串或掩码**：真密钥不出后端。判断「有没有存过」看它是否
+ * 非空即可，不要拿它去请求。
  */
-export async function clearApiKey(role: ApiKeyRole): Promise<void> {
-  await invoke<void>("clear_api_key", { role });
+export interface EndpointCardDto {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  /**
+   * 上次探测到的模型清单，存在 `endpoints.json` 里。
+   *
+   * **是缓存不是承诺**：没点过探测时为空；端点连不上时保留上一次的结果，因为
+   * 让下拉框在断网时变空，比显示一份旧清单更没用。
+   */
+  models: string[];
+}
+
+/** 五路的机器名，与后端 `Lane::parse` 认的词一致。 */
+export type LaneId = "chat" | "write" | "director" | "state" | "card";
+
+/** 一路绑在哪条端点的哪个模型上。 */
+export interface LaneBindingDto {
+  lane: LaneId;
+  /** 空串 = 这一路不启用。 */
+  endpoint_id: string;
+  model: string;
+  /** `null` = 不写超时，用后端默认。 */
+  timeout_secs: number | null;
+}
+
+/** 「保存连接配置」交出去的一张端点卡片。 */
+export interface EndpointSubmissionDto {
+  id: string;
+  name: string;
+  base_url: string;
+  /** 空串或后端给回来的掩码；两者都会被后端读成「保持原值」。 */
+  api_key: string;
+  models: string[];
+}
+
+export interface RoutingPayloadDto {
+  /** 交上来的清单**就是**保存后的清单：没交的端点会被删掉。 */
+  endpoints: EndpointSubmissionDto[];
+  lanes: LaneBindingDto[];
+  chat_thinking: boolean;
+  /**
+   * 要清掉密钥的端点 id。
+   *
+   * 单独一个字段，因为空输入框已经被「保持原值」占用了：没有它，一个存错的
+   * 密钥只能被覆盖，不能被删掉。
+   */
+  clear_keys: string[];
+}
+
+/** 端点清单。第一次打开设置页时后端会把五路地址收成端点。 */
+export async function listEndpoints(): Promise<EndpointCardDto[]> {
+  return invoke<EndpointCardDto[]>("list_endpoints", {});
+}
+
+/**
+ * 保存端点清单与五路绑定（`endpoints.json` + `env.conf` + `keys.toml`）。
+ *
+ * 一个动作写三份文件，因为界面上就是一个保存按钮：分成三个命令会出现「端点存好
+ * 了、绑定没写进去」的半保存状态。
+ */
+export async function saveLlmRouting(payload: RoutingPayloadDto): Promise<void> {
+  await invoke<void>("save_llm_routing", { payload });
+}
+
+/**
+ * 问一个端点它有哪些模型。
+ *
+ * `apiKey` 留空（或给掩码）时用盘上这条端点的密钥 —— 界面上只有掩码，没法把真值
+ * 交回来。返回空数组表示这个服务没有实现模型列表路由（404/405），不是失败：那时
+ * 由用户手填模型名。连不上或密钥不对会抛错。
+ */
+export async function probeEndpointModels(
+  baseUrl: string,
+  endpointId: string | null,
+  apiKey: string,
+): Promise<string[]> {
+  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey });
 }
 
 // ─── 实验性功能：语义召回模型 ───
