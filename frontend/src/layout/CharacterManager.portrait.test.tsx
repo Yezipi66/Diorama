@@ -181,6 +181,43 @@ describe("角色管理的立绘展示", () => {
     expect(listPortrait()!.style.height).toBe("300px");
   });
 
+  it("外观里开了渐隐与不透明度，左栏那块真的带上遮罩，分隔线一起消失", async () => {
+    window.localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        listPortrait: true,
+        listPortraitHeight: "standard",
+        listPortraitFade: 30,
+        listPortraitOpacity: 60,
+      }),
+    );
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    const block = listPortrait()!;
+    // jsdom 不一定认识 mask-image，所以断在整条 style 上。
+    expect(block.getAttribute("style")).toContain("linear-gradient");
+    expect(block.style.opacity).toBe("0.6");
+    // 开了渐隐还留着那条横线，就是画在淡化的人脚下的一道切口。
+    expect(block.style.borderBottom).toBeFalsy();
+  });
+
+  it("没有开渐隐时（默认）不写遮罩，分隔线还在", async () => {
+    mountManager("char_001");
+    await waitFor(() => {
+      expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 2000 });
+    await selectCardTab();
+
+    const block = listPortrait()!;
+    expect(block.getAttribute("style")).not.toContain("linear-gradient");
+    expect(block.style.opacity).toBe("1");
+    expect(block.style.borderBottom).toContain("1px");
+  });
+
   it("外观里关掉立绘时，左栏整块不渲染（不留空框）", async () => {
     window.localStorage.setItem(
       APPEARANCE_STORAGE_KEY,

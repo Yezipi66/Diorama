@@ -53,7 +53,7 @@ import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
 import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
-import { LIST_PORTRAIT_HEIGHTS, useAppearancePrefs } from "./appearancePrefs";
+import { LIST_PORTRAIT_HEIGHTS, portraitMask, useAppearancePrefs } from "./appearancePrefs";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -97,7 +97,9 @@ export interface CharacterManagerProps {
 // ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
-/* 一块面板装一组字段；面板本身很淡，靠纯色把立绘压住（不用 backdrop-filter，跨平台稳） */
+/* 一块面板装一组字段；面板本身透明，编辑时加一点底色让输入框看得清。
+   这条规则以前附带一句「靠纯色把立绘压住」—— 立绘那时在详情区当背景，现在
+   只在左栏，那句话早就没有对象了，去掉免得下一个人去找那层压色。 */
 .cm-panel {
   background: transparent;
   border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
@@ -890,8 +892,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           >
             {/* 立绘：左栏顶部，选中角色的一张图。宽度跟着栏宽，高度由设置页
                 「外观」的档位决定；没立绘或偏好关掉时整块不渲染（不占位置）。
-                不做水印、不加遮罩 —— 这里没有文字压在它上面，立绘本身就是要
-                看的东西。缺省对齐是「贴底居中」：人物站在列表上边沿。 */}
+                不做水印 —— 这里没有文字压在它上面，立绘本身就是要看的东西。
+                缺省对齐是「贴底居中」：人物站在列表上边沿。
+
+                渐隐是用户开的（默认 0 = 不遮罩）：底边一定落在块的下沿，而图片
+                自己不会淡出，那里就永远是一条直线。开了渐隐之后那条 1px 分隔线
+                必须一起去掉 —— 留着它在淡化的人脚下画一道横线，正是渐隐要消掉
+                的那条边。 */}
             {listPortraitUrl && (
               <div
                 data-slot="list-portrait"
@@ -902,7 +909,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   backgroundSize: "contain",
                   backgroundPosition: "center bottom",
                   backgroundRepeat: "no-repeat",
-                  borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                  opacity: appearance.listPortraitOpacity / 100,
+                  maskImage: portraitMask(appearance.listPortraitFade),
+                  WebkitMaskImage: portraitMask(appearance.listPortraitFade),
+                  borderBottom:
+                    appearance.listPortraitFade > 0
+                      ? undefined
+                      : "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
                 }}
               />
             )}
