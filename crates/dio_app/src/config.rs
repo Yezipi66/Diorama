@@ -103,6 +103,12 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// `on` leaves the provider's own behaviour alone; anything else, including
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
+/// 「重写回复」一次给几条候选。`0` 表示不自动生成。
+pub const ENV_REPLY_CANDIDATES: &str = "DIORAMA_REPLY_CANDIDATES";
+/// 打开重写面板时是否立刻生成候选。
+pub const ENV_REPLY_AUTOGEN: &str = "DIORAMA_REPLY_AUTOGEN";
+/// 出厂条数：三个选择，够看出方向上的差别，又不至于让人挑花眼。
+pub const DEFAULT_REPLY_CANDIDATES: usize = 3;
 
 /// Environment variable overriding [`Settings::card_tool_enabled`].
 ///
@@ -500,6 +506,17 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// 「重写这条回复」一次给几条候选。
+    ///
+    /// owner 的口径：条数放在设置里，因为它是**按次收费**的开关 —— 一次要五条
+    /// 就是一次请求五句，而不是五次请求。`0` 与 [`Self::reply_autogen`] 为
+    /// `false` 表示同一件事的两种说法（打开面板先不花钱），两者都会被尊重。
+    pub reply_candidates: usize,
+    /// 打开「重写这条回复」面板时是否立刻生成候选。
+    ///
+    /// 默认 `true`：点开就想看到几个选择。关掉之后面板只有一个「生成」按钮 ——
+    /// 给那些只想改一两个字、不想为此付一次模型调用的人。
+    pub reply_autogen: bool,
     /// Whether the chat LLM is offered `request_card_generation`.
     ///
     /// `true` by default. When `false` the tool is absent from both the text
@@ -713,6 +730,8 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            reply_candidates: DEFAULT_REPLY_CANDIDATES,
+            reply_autogen: true,
             card_tool_enabled: true,
             director_endpoint: None,
             director_model: None,
@@ -813,6 +832,17 @@ impl Settings {
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            // 越界收进 0..=6 而不是报错：这个数是用户手填的，6 以上一次请求就会
+            // 长到模型开始交半句（见 `reply_rewrite::MAX_CANDIDATES`）。
+            reply_candidates: var(ENV_REPLY_CANDIDATES)
+                .and_then(|s| s.parse::<usize>().ok())
+                .map_or(DEFAULT_REPLY_CANDIDATES, |n| {
+                    n.min(crate::reply_rewrite::MAX_CANDIDATES)
+                }),
+            // 只有明确的 `false` 才关：缺键与写错都按「开」处理，与
+            // `card_tool_enabled` 同一条理由 —— 一个打错的词不该悄悄关掉功能。
+            reply_autogen: var(ENV_REPLY_AUTOGEN)
+                .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
             // Default true: unset means the tool is offered. Only the exact
             // word `true` (any case) enables it; `false` — and anything else,
             // which is treated as a typo'd `false` — withholds it.

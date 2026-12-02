@@ -8028,6 +8028,61 @@ impl InvalidationOutcome {
 /// not do — and the caller decides what to tell the user, because "the
 /// conversation was rewritten and the queue was not told" and "nothing
 /// happened" are different sentences.
+/// 打开这个会话的任务队列；没有队列文件时返回 `None`。
+///
+/// 队列住在记忆库旁边、按会话命名，与对话循环里解析的是同一个文件（#53 之后
+/// 每个世界一个）。抽出来是因为现在有**两个**调用方：轮次改写要「作废并重排」，
+/// 换一句台词要「取消没开始的」—— 两条路必须看同一个文件，各写一份解析逻辑
+/// 迟早会分叉。
+///
+/// 打开时**跳过崩溃恢复**：恢复会把 running / failed 的行翻回 pending，那会把
+/// 正在跑的任务再排一遍，跑两次。
+pub(crate) fn open_queue_for(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Result<Option<dio_bg_queue::Queue>, String> {
+    let queue_path = store::resolve_bg_queue_path_for(
+        Some(&repo.database_path().to_string_lossy()),
+        session.as_str(),
+    )
+    .map_err(|e| format!("cannot locate the job queue: {e}"))?;
+    if !queue_path.exists() {
+        return Ok(None);
+    }
+    dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
+        db_path: queue_path,
+        ..Default::default()
+    })
+    .map(Some)
+    .map_err(|e| format!("cannot open the job queue: {e}"))
+}
+
+/// 取消依赖这些 turn 的「还没开始」的任务。
+///
+/// 与 [`invalidate_jobs_depending_on`] 的区别见 `Queue::cancel_unstarted_depending_on`：
+/// 那个是「对话变了，读过它的结果都不作数，按新版本重排」；这个是「换了一句
+/// 台词，下一次别再花钱」—— 已经在跑的不按停，也不重排。
+///
+/// 队列是另一个数据库，所以这里失败不能回滚已经落库的改写：调用方把它报成
+/// 「改写成功，但队列没通知到」，而不是改写失败。
+pub fn cancel_unstarted_jobs(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    turn_ids: &[String],
+) -> Result<dio_bg_queue::CancelOutcome, String> {
+    let Some(mut queue) = open_queue_for(repo, session)? else {
+        return Ok(dio_bg_queue::CancelOutcome::default());
+    };
+    queue
+        .cancel_unstarted_depending_on(turn_ids)
+        .map_err(|e| format!("cannot cancel the queued work: {e}"))
+}
+
+/// 作废依赖这些 turn 的任务，并按新版本重排一份。
+///
+/// 这是**整轮改写**（`/retry`、`/edit`）用的：那一轮的每条台词都换了，读过它们的
+/// 后台任务全部失去前提，所以要作废**并且**重排 —— 工作不能丢，只是要按新文本
+/// 再做一遍。想「只取消、不重排」的调用方看 [`cancel_unstarted_jobs`]。
 pub fn invalidate_jobs_depending_on(
     repo: &SqliteCharacterMemoryRepository,
     session: &SessionId,
@@ -8038,36 +8093,16 @@ pub fn invalidate_jobs_depending_on(
         return Ok(outcome);
     }
 
-    // The queue lives beside the memory store, named after it. Resolved the
-    // same way the chat loop resolves it, so the edit path and the runtime
-    // are looking at the same file — which, since #53, is this session's own
-    // file rather than one shared by every world.
-    let queue_path = store::resolve_bg_queue_path_for(
-        Some(&repo.database_path().to_string_lossy()),
-        session.as_str(),
-    )
-    .map_err(|e| QueueFailure::NotInvalidated {
-        count: StrandedJobs::Unknown,
-        why: format!("cannot locate the job queue: {e}"),
-    })?;
-    if !queue_path.exists() {
-        // No queue file means no queued work to invalidate. Not an error:
-        // a session that never queued anything has nothing to supersede.
+    // 没有队列文件就是没有排队中的活儿，不是错误。
+    let Some(mut queue) = open_queue_for(repo, session).map_err(|why| {
+        QueueFailure::NotInvalidated {
+            count: StrandedJobs::Unknown,
+            why,
+        }
+    })?
+    else {
         return Ok(outcome);
-    }
-
-    // Opened **without** the crash-recovery replay. The replay turns running
-    // and failed rows back into pending, which would re-queue a job the
-    // running lane is executing *right now* — and that job would then run
-    // twice.
-    let mut queue = dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
-        db_path: queue_path,
-        ..Default::default()
-    })
-    .map_err(|e| QueueFailure::NotInvalidated {
-        count: StrandedJobs::Unknown,
-        why: format!("cannot open the job queue to invalidate: {e}"),
-    })?;
+    };
 
     let superseded =
         queue

@@ -33,6 +33,7 @@ pub const CONTEXT_TURNS: usize = 12;
 pub struct DraftTurn {
     /// 说话人的名字。`None` 表示这条是**玩家**说的。
     pub speaker: Option<String>,
+    /// 这一条说的内容，原样。
     pub text: String,
 }
 
@@ -107,7 +108,16 @@ pub fn clean(raw: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("");
-    let mut text = first.to_string();
+    clean_line(first)
+}
+
+/// 单行清洗：去掉包着的引号与「你：」这类前缀。
+///
+/// 抽出来给「重写一句台词」那几条候选共用 —— 模型在那儿输出多行，每一行都要
+/// 过同一把尺子；两份清洗逻辑迟早会分叉，分叉的表现是「有的候选带引号，有的不带」。
+#[must_use]
+pub fn clean_line(line: &str) -> String {
+    let mut text = line.trim().to_string();
 
     for prefix in ["你：", "你:", "玩家：", "玩家:", "我说：", "我说:"] {
         if let Some(rest) = text.strip_prefix(prefix) {

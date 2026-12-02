@@ -112,6 +112,8 @@ pub mod multi_char;
 pub mod perspective;
 pub mod portrait;
 pub mod prompt_templates;
+/// 「重写这条回复」：生成几句候选，挑一句替换（只换文案，不动轮次）。
+pub mod reply_rewrite;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]
