@@ -65,7 +65,7 @@ function AiBulbIcon({ className }: { className?: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.7}
+      strokeWidth={1.5}
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}
@@ -76,8 +76,9 @@ function AiBulbIcon({ className }: { className?: string }) {
       <path d="M12 3a6 6 0 0 0-3.4 10.9c.4.3.7.9.7 1.4v.2h5.4v-.2c0-.5.3-1.1.7-1.4A6 6 0 0 0 12 3Z" />
       <path d="M9.9 18.5h4.2M10.6 21h2.8" />
       {/* 中间的四角星 = 模型 */}
+      {/* 四角星用凹边（C 曲线把腰往里收）：直线菱形在 18px 下读成一个点的。 */}
       <path
-        d="M12 6.9l.85 1.85 1.85.85-1.85.85L12 12.3l-.85-1.85L9.3 9.6l1.85-.85L12 6.9Z"
+        d="M12 5.6C12.5 8.3 13.7 9.5 16.4 10C13.7 10.5 12.5 11.7 12 14.4C11.5 11.7 10.3 10.5 7.6 10C10.3 9.5 11.5 8.3 12 5.6Z"
         fill="currentColor"
         stroke="none"
       />
@@ -324,6 +325,7 @@ export function Composer({
               variant="ghost"
               onClick={() => void askDraft()}
               disabled={!canDraft}
+              data-testid="draft-button"
               aria-label="帮我回复"
               title={
                 hasText
@@ -337,7 +339,7 @@ export function Composer({
                   data-testid="draft-spinner"
                 />
               ) : (
-                <AiBulbIcon className="h-4 w-4 text-muted-foreground" />
+                <AiBulbIcon className="size-5 text-foreground/70" />
               )}
             </Button>
           ) : null}

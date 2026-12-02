@@ -182,29 +182,10 @@ export function NarrativeStream({
           ) : null}
 
           {canReplay ? (
-            <div
-              data-slot="replay-actions"
-              className="flex items-center gap-1 text-muted-foreground"
-            >
-              <button
-                type="button"
-                aria-label="继续回复"
-                title="继续回复：不新增发言，让角色接着往下说"
-                onClick={() => void stream.runCommand("/continue")}
-                className="rounded-md p-1.5 transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <ChevronsRight className="h-4 w-4" data-testid="continue-icon" />
-              </button>
-              <button
-                type="button"
-                aria-label="重新回复"
-                title="重新回复：撤回上一轮，用同一句话再答一次"
-                onClick={() => void stream.runCommand("/retry")}
-                className="rounded-md p-1.5 transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
-              </button>
-            </div>
+            <ReplayActions
+              onContinue={() => void stream.runCommand("/continue")}
+              onRetry={() => void stream.runCommand("/retry")}
+            />
           ) : null}
 
           <div ref={bottomRef} />
@@ -218,6 +199,46 @@ export function NarrativeStream({
         generating={stream.generating}
         onDraft={disabled ? undefined : stream.requestDraft}
       />
+    </div>
+  );
+}
+
+/**
+ * 整轮说完之后的两个动作。
+ *
+ * 单独一个组件而不是内联两段 JSX：它要能被单独渲染出来看（这台机器上截图核对
+ * 图标形状与间距就是这么做的），而叙事流整块挂上去需要会话、事件、历史三样都齐。
+ *
+ * 两个都是**图标按钮**，不放文字：它们出现在每一轮回复的正下方，带字会让叙事流
+ * 末尾长出两个按钮条；名字在 `aria-label` 与 `title` 里。
+ */
+export function ReplayActions({
+  onContinue,
+  onRetry,
+}: {
+  onContinue: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <div data-slot="replay-actions" className="flex items-center gap-1 text-foreground/70">
+      <button
+        type="button"
+        aria-label="继续回复"
+        title="继续回复：不新增发言，让角色接着往下说"
+        onClick={onContinue}
+        className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground"
+      >
+        <ChevronsRight className="h-[17px] w-[17px]" data-testid="continue-icon" />
+      </button>
+      <button
+        type="button"
+        aria-label="重新回复"
+        title="重新回复：撤回上一轮，用同一句话再答一次"
+        onClick={onRetry}
+        className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground"
+      >
+        <RotateCcw className="h-[17px] w-[17px]" data-testid="retry-icon" />
+      </button>
     </div>
   );
 }
