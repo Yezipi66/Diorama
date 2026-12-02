@@ -85,6 +85,8 @@ pub mod divergence;
 /// a human asks and never on its own.
 pub mod doctor;
 pub mod drain;
+/// 「帮我回复」：让对话模型替玩家写一句，填进输入框（不写库、不进对话循环）。
+pub mod draft_reply;
 pub mod dump;
 pub mod dump_chat;
 /// The endpoint registry: one record per gateway, editable in the settings

@@ -7616,9 +7616,56 @@ fn get_session_history(
         .collect())
 }
 
+/// 「帮我回复」：让对话那一路模型替玩家写一句，交给输入框。
+///
+/// 下面三件事都不做，每一件都是刻意的：
+///
+/// * 不写库 —— 产物是一句**建议**，用户可能改、可能删、也可能不发。写进去就是
+///   一句他没说过的话。
+/// * 不进对话循环 —— 循环的每一步都算一轮（轮次、静默、结算、写入节奏），
+///   而「想想怎么回」不是那部小说里发生的事。
+/// * 失败不兜底 —— 连不上、没配密钥都原样上报。编一句顶上，用户会把它当成
+///   模型给的建议发出去，而真正的问题（密钥）一句都不会提。
+///
+/// 上下文取**界面上看得见的历史**（`recent_turns`），不组装对话引擎那套窗口：
+/// 那套回答的是「这一轮该谁说话、他当时听得见谁」，与本功能无关。
+#[tauri::command]
+fn draft_user_reply(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<String, String> {
+    use dio_core::transcript::TranscriptStore;
+
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    let turns = repo
+        .recent_turns(&session, dio_app::draft_reply::CONTEXT_TURNS)
+        .map_err(|e| format!("无法读取最近的对话：{e}"))?;
+
+    let history: Vec<dio_app::draft_reply::DraftTurn> = turns
+        .into_iter()
+        .map(|turn| {
+            let is_user = turn.speaker.is_user();
+            dio_app::draft_reply::DraftTurn {
+                speaker: if is_user {
+                    None
+                } else {
+                    character_name(&cards_dir, turn.speaker.as_str())
+                },
+                text: turn.body,
+            }
+        })
+        .collect();
+
+    // 盘上值，与「连接与模型」页显示的是同一份。
+    let settings = dio_app::Settings::from_files();
+    dio_app::draft_reply::draft_with_settings(&settings, &history)
+}
+
 /// Regenerate a turn: mark it as superseded so the next round regenerates.
 #[tauri::command]
 fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
+
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -9264,6 +9311,7 @@ pub fn run() {
             list_endpoints,
             save_llm_routing,
             probe_endpoint_models,
+            draft_user_reply,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,
@@ -11307,7 +11355,12 @@ mod settings_secret_tests {
     /// **但它不证明命令真的能调起来**（那要 mock runtime）。
     #[test]
     fn lint_the_connection_commands_are_listed_in_the_handler() {
-        for name in ["list_endpoints", "save_llm_routing", "probe_endpoint_models"] {
+        for name in [
+            "list_endpoints",
+            "save_llm_routing",
+            "probe_endpoint_models",
+            "draft_user_reply",
+        ] {
             assert!(
                 is_registered(name),
                 "{name} 必须作为 generate_handler! 的一个条目注册：\n{}",
