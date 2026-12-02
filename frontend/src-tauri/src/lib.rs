@@ -876,6 +876,10 @@ pub struct AppSettings {
     pub state_retry_delay_ms: u64,
     // Thinking
     pub chat_thinking: bool,
+    /// 「重写这条回复」一次给几条候选；`0` = 不自动生成。
+    pub reply_candidates: usize,
+    /// 打开重写面板时是否立刻生成候选。
+    pub reply_autogen: bool,
     /// 对话模型是否被提供「生成角色卡」调用。缺键 = 开；关必须写 `false`。
     pub card_tool_enabled: bool,
     /// ComfyUI 服务地址；空串 = 没有立绘步骤。
@@ -1021,6 +1025,8 @@ impl Default for AppSettings {
             director_retry_delay_ms: 500,
             state_retry_delay_ms: 500,
             chat_thinking: false,
+            reply_candidates: dio_app::config::DEFAULT_REPLY_CANDIDATES,
+            reply_autogen: true,
             card_tool_enabled: true,
             portrait_endpoint: String::new(),
             portrait_workflow: String::new(),
@@ -1829,6 +1835,13 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
+        // 缺键 = 出厂条数；越界收进 0..=6，与 `config.rs` 同一套口径。
+        reply_candidates: parse_u64(&get_env("DIORAMA_REPLY_CANDIDATES"))
+            .map(|n| (n as usize).min(dio_app::reply_rewrite::MAX_CANDIDATES))
+            .unwrap_or(dio_app::config::DEFAULT_REPLY_CANDIDATES),
+        // 缺键 = 开；只有精确的 `false` 才关（同 `card_tool_enabled` 的读法）。
+        reply_autogen: get_env_opt("DIORAMA_REPLY_AUTOGEN")
+            .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
         // 缺键 = 开，只有精确的 `true`（不分大小写）才开；与 `config.rs` 一致。
         // 不能用 `get_env`：它把缺键也变成空串，会把默认开读成关。
         card_tool_enabled: get_env_opt("DIORAMA_CARD_TOOL_ENABLED")
@@ -2028,6 +2041,19 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     } else {
         collect_env_update(&mut updates, "DIORAMA_CHAT_THINKING", None);
     }
+
+    // 重写候选：条数每次都写（改回 3 也必须落盘，否则上一次的 5 还在生效）；
+    // 自动生成关掉时写 `false` 而不是删键 —— 删键读回来是「开」。
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_REPLY_CANDIDATES",
+        Some(&settings.reply_candidates.min(dio_app::reply_rewrite::MAX_CANDIDATES).to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_REPLY_AUTOGEN",
+        Some(if settings.reply_autogen { "true" } else { "false" }),
+    );
 
     // 角色卡生成开关与 thinking 相反：缺键是「开」，所以关掉必须写死
     // `false` —— 删键会让下一次启动又把这个调用提供给模型。
@@ -7662,6 +7688,65 @@ fn draft_user_reply(
     dio_app::draft_reply::draft_with_settings(&settings, &history)
 }
 
+/// 「重写这条回复」：生成几句候选。
+///
+/// 只读：不写库、不动轮次。`count` 为空时用设置里那个数（`DIORAMA_REPLY_CANDIDATES`，
+/// `0` 表示不自动生成 —— 那时返回空数组，一次请求都不发）。
+#[tauri::command]
+fn reply_candidates(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    turn_id: String,
+    count: Option<usize>,
+) -> Result<Vec<String>, String> {
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    dio_app::reply_rewrite::assert_in_session(&repo, &turn_id, &session)?;
+
+    let settings = dio_app::Settings::from_files();
+    let want = count.unwrap_or(settings.reply_candidates);
+    if want == 0 {
+        // 「不自动生成」在这里落地：不是前端少调一次，而是这条命令自己不发请求。
+        return Ok(Vec::new());
+    }
+
+    let name_of = |id: &str| character_name(&cards_dir, id);
+    let context = dio_app::reply_rewrite::context_for(&repo, &turn_id, &name_of)?;
+    dio_app::reply_rewrite::generate_with_settings(&settings, &context, want)
+}
+
+/// 替换成功之后后台任务的下场。
+#[derive(Debug, Clone, Serialize)]
+struct ReplaceReplyDto {
+    /// 被取消的（还没开始）。
+    cancelled: usize,
+    /// 已经开跑或已经算完，因此没有动。
+    kept: usize,
+}
+
+/// 用选中的那句替换这条台词。
+///
+/// 只换文案：位置、轮次、场景、这个角色的发言计数全部不动（见
+/// `replace_turn_text_in_place`）。依赖这条台词、**还没开始**的后台任务被取消；
+/// 已经开始的不动 —— 钱已经花了，结果可能已经落进世界。
+#[tauri::command]
+fn replace_reply_text(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    turn_id: String,
+    text: String,
+) -> Result<ReplaceReplyDto, String> {
+    let (mut repo, _cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    dio_app::reply_rewrite::assert_in_session(&repo, &turn_id, &session)?;
+
+    let report = dio_app::reply_rewrite::replace_reply(&mut repo, &turn_id, &text)?;
+    Ok(ReplaceReplyDto {
+        cancelled: report.cancelled,
+        kept: report.kept,
+    })
+}
+
 /// Regenerate a turn: mark it as superseded so the next round regenerates.
 #[tauri::command]
 fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
@@ -9312,6 +9397,8 @@ pub fn run() {
             save_llm_routing,
             probe_endpoint_models,
             draft_user_reply,
+            reply_candidates,
+            replace_reply_text,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,
@@ -11361,6 +11448,21 @@ mod settings_secret_tests {
             "probe_endpoint_models",
             "draft_user_reply",
         ] {
+            assert!(
+                is_registered(name),
+                "{name} 必须作为 generate_handler! 的一个条目注册：\n{}",
+                generate_handler_block()
+            );
+        }
+    }
+
+    /// lint：「重写这回复」的两个命令在 `generate_handler!` 里。
+    ///
+    /// 没注册 = 面板打开就报「命令不存在」，而那正是用户点了「重试」的瞬间 ——
+    /// 一个报错的面板比没有这个功能更像坏了。
+    #[test]
+    fn lint_the_reply_rewrite_commands_are_listed_in_the_handler() {
+        for name in ["reply_candidates", "replace_reply_text"] {
             assert!(
                 is_registered(name),
                 "{name} 必须作为 generate_handler! 的一个条目注册：\n{}",
