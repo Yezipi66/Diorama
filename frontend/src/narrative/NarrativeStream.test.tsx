@@ -142,6 +142,31 @@ describe("整轮说完后的两个图标", () => {
     expect(queryByLabelText("继续回复")).toBeNull();
   });
 
+  it("那一排靠左、与正文同宽 —— 父容器是 items-center，少了 w-full 就被居中", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce([
+      {
+        id: "m1",
+        turn_id: "t1",
+        role: "character",
+        text: "你终于来了。",
+        character_id: "char_001",
+        characterName: "苏晚",
+        timestamp: 0,
+      },
+    ]);
+    const { container } = render(<NarrativeStream sessionId="s1" running={true} />);
+    const row = await waitFor(() => {
+      const node = container.querySelector('[data-slot="replay-actions"]');
+      expect(node).not.toBeNull();
+      return node as HTMLElement;
+    });
+
+    // 居中不是样式偏好问题：叙事流那列是 `items-center`，这一排只有拿到
+    // 「满宽 + 与正文同宽的上限」才会靠左对齐到正文，否则会缩成内容宽度被居中。
+    expect(row.className).toContain("w-full");
+    expect(row.className).toContain("max-w-[680px]");
+  });
+
   it("命令不是发言：它不会在消息里留下自己那一行", async () => {
     vi.mocked(getSessionHistory).mockResolvedValueOnce([
       {

@@ -219,8 +219,14 @@ export function ReplayActions({
   onContinue: () => void;
   onRetry: () => void;
 }) {
+  // 与正文同一列：叙事流那列的每一项都是 `max-w-[680px] w-full`，这里跟上才
+  // 靠左对齐到正文。父容器是 `items-center`，少了 w-full 就会缩成内容宽度、
+  // 被居中 —— 居左是 owner 明确要求的（2026-12-02）。
   return (
-    <div data-slot="replay-actions" className="flex items-center gap-1 text-foreground/70">
+    <div
+      data-slot="replay-actions"
+      className="flex w-full max-w-[680px] items-center gap-0.5 text-foreground/70"
+    >
       <button
         type="button"
         aria-label="继续回复"
@@ -228,7 +234,7 @@ export function ReplayActions({
         onClick={onContinue}
         className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground"
       >
-        <ChevronsRight className="h-[17px] w-[17px]" data-testid="continue-icon" />
+        <ChevronsRight className="h-4 w-4" data-testid="continue-icon" />
       </button>
       <button
         type="button"
@@ -237,7 +243,7 @@ export function ReplayActions({
         onClick={onRetry}
         className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground"
       >
-        <RotateCcw className="h-[17px] w-[17px]" data-testid="retry-icon" />
+        <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
       </button>
     </div>
   );
