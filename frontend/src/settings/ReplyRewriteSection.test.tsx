@@ -23,7 +23,7 @@ const count = () => screen.getByTestId("field-reply-candidates") as HTMLInputEle
 const autoBox = () => screen.getByTestId("field-reply-autogen") as HTMLInputElement;
 const save = () => screen.getByTestId("reply-rewrite-save") as HTMLButtonElement;
 
-describe("重写候选的设置", () => {
+describe("修改候选的设置", () => {
   it("显示盘上的两个值", () => {
     render(<ReplyRewriteSection settings={BASE as never} onSaved={() => {}} />);
     expect(count().value).toBe("3");

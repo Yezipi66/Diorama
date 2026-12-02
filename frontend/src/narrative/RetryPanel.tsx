@@ -19,7 +19,7 @@ import {
 } from "../api";
 
 /**
- * 「重写这句话」：一次给几句候选，挑一句替换掉那一行台词。
+ * 「修改这句台词」：一次给几句候选，挑一句替换掉那一行台词。
  *
  * # 它改的只有文案
  *
@@ -155,7 +155,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogContent className="grid max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle>重写一句台词</DialogTitle>
+          <DialogTitle>修改这句台词</DialogTitle>
           <DialogDescription>
             替换「{target.speaker}」的一句台词。发言位置与所属用户回合都不变；依赖该台词、尚未开始的后台任务取消。
           </DialogDescription>

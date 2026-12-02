@@ -5,7 +5,7 @@ import { Label } from "../components/ui/label";
 import { saveSettings, type AppSettingsDto } from "../api";
 
 /**
- * 「重写候选」的两个设置：一次要几句，打开面板时要不要立刻生成。
+ * 「修改候选」的两个设置：一次要几句，打开面板时要不要立刻生成。
  *
  * # 为什么单独一节而不是塞进别处
  *
@@ -62,7 +62,7 @@ export function ReplyRewriteSection({
   if (!settings) {
     return (
       <section className="grid gap-2">
-        <h3 className="font-serif text-sm font-semibold">重写候选</h3>
+        <h3 className="font-serif text-sm font-semibold">修改候选</h3>
         <p className="text-xs text-muted-foreground">正在读取设置…</p>
       </section>
     );
@@ -71,9 +71,9 @@ export function ReplyRewriteSection({
   return (
     <section data-slot="settings-reply-rewrite" className="grid gap-3">
       <div>
-        <h3 className="font-serif text-sm font-semibold">重写候选</h3>
+        <h3 className="font-serif text-sm font-semibold">修改候选</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          叙事流末尾的重写按钮每点一次，向对话模型发起一次调用，按「一次生成几条」取回候选。
+          叙事流末尾的修改按钮每点一次，向对话模型发起一次调用，按「一次生成几条」取回候选。
         </p>
       </div>
 
@@ -102,7 +102,7 @@ export function ReplyRewriteSection({
           onChange={(e) => setAutoDraft(e.target.checked)}
           className="size-3.5 accent-primary"
         />
-        打开重写面板时自动生成候选
+        打开修改面板时自动生成候选
       </label>
       <p className="text-[11px] text-muted-foreground">
         关闭后，打开面板时不发起调用；点「生成候选」才生成。

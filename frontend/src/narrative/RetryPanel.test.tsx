@@ -37,7 +37,7 @@ beforeEach(() => {
   replaceReplyText.mockResolvedValue({ cancelled: 1, kept: 1 });
 });
 
-describe("重写这句话的面板", () => {
+describe("修改这句台词的面板", () => {
   it("打开就按设置的条数要候选", async () => {
     mount();
     await waitFor(() => expect(screen.getByText("只是有点累。")).toBeTruthy());

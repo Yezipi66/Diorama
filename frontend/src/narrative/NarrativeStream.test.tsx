@@ -95,7 +95,7 @@ describe("报错横幅可以关掉", () => {
  * `/continue` / `/retry` 这两行字。
  */
 describe("整轮说完后的两个图标", () => {
-  it("有历史时两个动作都在：继续发命令，重写打开面板", async () => {
+  it("有历史时两个动作都在：继续发命令，修改打开面板", async () => {
     vi.mocked(getSessionHistory).mockResolvedValueOnce([
       {
         id: "m1",
@@ -113,24 +113,24 @@ describe("整轮说完后的两个图标", () => {
     );
 
     const cont = await waitFor(() => getByLabelText("继续回复"));
-    expect(getByLabelText("重写这一句")).toBeTruthy();
+    expect(getByLabelText("修改这句台词")).toBeTruthy();
 
     fireEvent.click(cont);
     await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/continue"));
 
     // 命令在路上时两个图标都收起来（`commanding`）—— 连点两次就是两轮。
-    const again = await waitFor(() => getByLabelText("重写这一句"));
+    const again = await waitFor(() => getByLabelText("修改这句台词"));
 
-    // 「重写」不发命令：它打开面板（面板自己发候选请求）。
+    // 「修改」不发命令：它打开面板（面板自己发候选请求）。
     fireEvent.click(again);
-    expect(await findByText("重写一句台词")).toBeTruthy();
+    expect(await findByText("修改这句台词")).toBeTruthy();
     expect(vi.mocked(sendMessage).mock.calls.map((c) => c[0])).toEqual(["/continue"]);
   });
 
   it("一个字都没有时不出现", () => {
     const { queryByLabelText } = render(<NarrativeStream sessionId="s1" running={true} />);
     expect(queryByLabelText("继续回复")).toBeNull();
-    expect(queryByLabelText("重写这一句")).toBeNull();
+    expect(queryByLabelText("修改这句台词")).toBeNull();
   });
 
   it("没有对话在跑时不出现", () => {

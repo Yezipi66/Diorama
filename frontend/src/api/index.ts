@@ -318,12 +318,12 @@ export async function draftUserReply(sessionId: string): Promise<string> {
   return invoke<string>("draft_user_reply", { sessionId });
 }
 
-// ─── 重写一条回复 ───
+// ─── 修改这句台词 ───
 
 /**
  * 生成几句候选台词。
  *
- * `count` 为空时用设置里的条数（设置页「重写候选」）；后端拿到 `0` 会**直接返回
+ * `count` 为空时用设置里的条数（设置页「修改候选」）；后端拿到 `0` 会**直接返回
  * 空数组**，一次请求都不发 —— 「不自动生成」是后端的判断，不是前端少调一次。
  */
 export async function replyCandidates(
@@ -1020,13 +1020,13 @@ export interface AppSettingsDto {
   state_retry_delay_ms: number;
   chat_thinking: boolean;
   /**
-   * 「重写这条回复」一次给几条候选；`0` = 不自动生成。
+   * 「修改这句台词」一次给几条候选；`0` = 不自动生成。
    *
    * 条数与「自动生成」是两个开关，因为它们是两笔不同的账：条数决定**一次**
    * 请求要几行，开关决定**点开面板时**要不要发这次请求。
    */
   reply_candidates: number;
-  /** 打开重写面板时是否立刻生成候选。缺键 = 开，只有写死的 `false` 才关。 */
+  /** 打开修改面板时是否立刻生成候选。缺键 = 开，只有写死的 `false` 才关。 */
   reply_autogen: boolean;
   /** 一个用户回合内无人发言时显示的提示。空串表示不显示，不是「没填」。 */
   no_reply_notice: string;

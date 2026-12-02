@@ -89,7 +89,7 @@ export function NarrativeStream({
 
   const [retryTarget, setRetryTarget] = useState<RetryTarget | null>(null);
 
-  // 重写面板只针对**角色说过的最后一句**：那是用户刚看完、最想改的那句。
+  // 修改面板只针对**角色说过的最后一句**：那是用户刚看完、最想改的那句。
   // 一轮里可能有两个角色说过话，指向哪一句是用户点那颗按钮时看到的那一句。
   const lastReply = useMemo(() => {
     for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
@@ -277,8 +277,8 @@ export function ReplayActions({
       </button>
       <button
         type="button"
-        aria-label="重写这一句"
-        title="重写这一句：生成几句候选，选一句替换（轮次不变）"
+        aria-label="修改这句台词"
+        title="修改这句台词：生成几句候选，选一句替换（用户回合不变）"
         onClick={onRewrite}
         disabled={!rewriteEnabled}
         className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
