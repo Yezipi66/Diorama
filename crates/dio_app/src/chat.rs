@@ -3584,6 +3584,10 @@ where
                     writeln!(out).map_err(io_failed)?;
                     writeln!(out, "@note {HISTORY_CHANGED_NOTE}").map_err(io_failed)?;
                     writeln!(out, "已改写这一轮。").map_err(io_failed)?;
+                    //  接着就要把这一轮重新说一遍，所以在这里置忙：不置忙的话
+                    //  从「已改写」到第一句台词之间，界面看上去是空闲的，那颗
+                    //  按钮还能再点一次 —— 连点两次就是两轮。
+                    writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                     report_invalidation(out, &outcome.invalidation)?;
                     report_stranded(out, &outcome.stranded)?;
                     //  The rewritten line is this turn's input. No `continue`:
@@ -3651,6 +3655,8 @@ where
                     writeln!(out).map_err(io_failed)?;
                     writeln!(out, "@note {HISTORY_CHANGED_NOTE}").map_err(io_failed)?;
                     writeln!(out, "已重发这一轮。").map_err(io_failed)?;
+                    //  同 `/edit`：这一轮马上要重新说一遍，先置忙。
+                    writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                     report_invalidation(out, &outcome.invalidation)?;
                     report_stranded(out, &outcome.stranded)?;
                     //  Same as `/edit`: the round is spoken again right away.
@@ -3661,6 +3667,57 @@ where
                     continue;
                 }
             }
+        }
+
+        //  /continue — 不新增一句用户话，让角色接着往下说。
+        //
+        //  与 `/retry` 的两处不同，都是刻意的：
+        //
+        //  * **不撤回上一段回答**。`/retry` 是「这段答得不对，重来」；`/continue`
+        //    是「这段还没说完 / 想再听下去」，撤掉等于把要接着的东西删掉。
+        //  * **不写一条新的用户话**。用户什么都没说，库里就不该多一行
+        //    `UserMessage`；否则上下文窗口会看到一句他没说过的话，而那一轮的
+        //    「你这个回合说了什么」也就成了假话。
+        //
+        //  复用上一轮那条用户话的 id（`redone`）就够了：模型拿到的上下文与上一轮
+        //  完全一样（同一句话、同一批在当时听得见的人），只是这次没有撤回，新台词
+        //  接在后面。
+        //
+        //  轮次照常 +1（`round_counted` 那段与普通回合同一条路径）：一轮对话真的
+        //  发生了 ——「有人说了一轮话」和「用户打了一句话」是两件事，计数记的是
+        //  前者。
+        if said == "/continue" || said.starts_with("/continue ") {
+            if said.trim() != "/continue" {
+                writeln!(out, "用法: /continue（不带参数）").map_err(io_failed)?;
+                continue;
+            }
+            let round = match latest_round(&repo, &resolved.session)
+                .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
+            {
+                RoundLookup::Found(round) => round,
+                RoundLookup::Empty => {
+                    writeln!(out, "没有可接着说的上一轮 —— 还没有说过话。").map_err(io_failed)?;
+                    continue;
+                }
+                RoundLookup::Refused(why) => {
+                    writeln!(out, "{why}").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let Some(user_turn_id) = round.user_turn_id.as_ref() else {
+                writeln!(out, "这一轮没有你的话可以接着。").map_err(io_failed)?;
+                continue;
+            };
+            let body = repo
+                .turn(&TurnId::new(user_turn_id))
+                .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
+                .body;
+            //  提示符 `> ` 没有换行，`@busy` 必须自己占一行 —— 与下面写用户话
+            //  那处同一个理由：前端按 `strip_prefix("@busy ")` 认，挤在提示符后面
+            //  就认不出来，转圈不会出现。
+            writeln!(out).map_err(io_failed)?;
+            writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+            redone = Some((body, TurnId::new(user_turn_id)));
         }
 
         //  /lore <character-id> [@file | text] — put one character back on
