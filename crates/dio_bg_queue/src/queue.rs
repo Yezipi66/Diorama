@@ -11,7 +11,7 @@ use crate::types::session_of;
 
 // Re-export types for backward compatibility (worker.rs + external crates
 // import via `crate::queue::`)
-pub use crate::types::{Job, JobKind, JobStatus, QueueConfig, QueueError, QueueStats};
+pub use crate::types::{CancelOutcome, Job, JobKind, JobStatus, QueueConfig, QueueError, QueueStats};
 
 /// The background job queue.
 pub struct Queue {
@@ -608,6 +608,58 @@ impl Queue {
         superseded.sort_by_key(|job| job.created_at);
         superseded.dedup_by(|a, b| a.id == b.id);
         Ok(superseded)
+    }
+
+    /// 取消「还没开始」的那些任务，并如实说出哪些已经开跑。
+    ///
+    /// # 与 [`Self::supersede_jobs_depending_on`] 的区别
+    ///
+    /// 那个方法是「这条对话变了，凡是读过它的结果都不作数」，所以连正在跑的和
+    /// 刚跑完还没应用的都作废，再按新版本重排一份。这里回答的是另一个问题：
+    /// **用户换掉了一句台词，下一次别再花钱**。
+    ///
+    /// 所以只动 `pending`：
+    ///
+    /// * `running` —— 已经开跑，钱已经花了；结果可能已经写进了世界，硬作废等于
+    ///   假装那件事没发生。
+    /// * `failed` —— 跑过、失败过，重试是它自己的节奏，不该被一次改文案打断。
+    /// * `done`（未消费）—— 已经算完，只是还没应用。
+    ///
+    /// 这三类原样返回在 [`CancelOutcome::kept`] 里，让界面能说「有 2 个已经在跑，
+    /// 没有动」—— 沉默地保留同样会让人以为全部取消了。
+    pub fn cancel_unstarted_depending_on(
+        &mut self,
+        turn_ids: &[String],
+    ) -> Result<CancelOutcome, QueueError> {
+        let mut out = CancelOutcome::default();
+        if turn_ids.is_empty() {
+            return Ok(out);
+        }
+        let now = Utc::now().timestamp();
+        for turn_id in turn_ids {
+            for job in self.jobs_depending_on(turn_id)? {
+                if job.status != JobStatus::Pending {
+                    out.kept.push(job);
+                    continue;
+                }
+                let changed = self.conn.execute(
+                    "UPDATE background_jobs SET status = 'superseded', next_retry_at = NULL, \
+                     updated_at = ?1 WHERE id = ?2 AND status = 'pending'",
+                    params![now, &job.id],
+                )?;
+                if changed > 0 {
+                    out.cancelled.push(job);
+                } else {
+                    // 这一瞬间被工人领走了：现在它算「已经开跑」。
+                    out.kept.push(job);
+                }
+            }
+        }
+        out.cancelled.sort_by_key(|job| job.created_at);
+        out.cancelled.dedup_by(|a, b| a.id == b.id);
+        out.kept.sort_by_key(|job| job.created_at);
+        out.kept.dedup_by(|a, b| a.id == b.id);
+        Ok(out)
     }
 
     /// One job by its id, read without claiming it.
@@ -1354,6 +1406,70 @@ mod tests {
             q.job_by_id(&id).unwrap().unwrap().status,
             JobStatus::Superseded
         );
+    }
+
+    // ── 只取消「还没开始」的那些 ──────────────────────────────────────────
+
+    /// 排队中的取消，已经开跑的不动 —— owner 对「换掉一句台词」的要求原话：
+    /// 「如果没运行就取消这个任务，如果已经进行过，就不再改动」。
+    ///
+    /// 三种状态直接写进表里，不走 `fetch_next`：这条测的是取消的**判定**，
+    /// 不是「谁能领到任务」——混进调度会让人以为断言依赖顺序。
+    #[test]
+    fn cancelling_unstarted_work_leaves_the_running_and_finished_alone() {
+        let (mut q, _dir) = test_queue();
+        let payload = serde_json::json!({"depends_on_turns": ["T-1"]});
+        let queued = q.submit(JobKind::WriteLlm, payload.clone(), None).unwrap();
+        let running = q.submit(JobKind::StateLlm, payload.clone(), None).unwrap();
+        let computed = q.submit(JobKind::StateLlm, payload, None).unwrap();
+        for (id, status, consumed) in [
+            (&queued, "pending", "NULL"),
+            (&running, "running", "NULL"),
+            (&computed, "done", "NULL"),
+        ] {
+            q.conn
+                .execute(
+                    &format!(
+                        "UPDATE background_jobs SET status = '{status}', consumed_at = {consumed} \
+                         WHERE id = ?1"
+                    ),
+                    params![id],
+                )
+                .unwrap();
+        }
+
+        let outcome = q.cancel_unstarted_depending_on(&["T-1".to_string()]).unwrap();
+
+        assert_eq!(
+            outcome.cancelled.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(),
+            vec![queued.as_str()],
+            "只有排队那条被取消"
+        );
+        let kept: Vec<&str> = outcome.kept.iter().map(|j| j.id.as_str()).collect();
+        assert!(kept.contains(&running.as_str()), "正在跑的不动：{kept:?}");
+        assert!(kept.contains(&computed.as_str()), "算完的不动：{kept:?}");
+
+        assert_eq!(
+            q.job_by_id(&queued).unwrap().unwrap().status,
+            JobStatus::Superseded
+        );
+        assert_eq!(
+            q.job_by_id(&running).unwrap().unwrap().status,
+            JobStatus::Running,
+            "已经开跑的不降级成 superseded —— 钱已经花了，结果可能已经落地"
+        );
+        assert_eq!(
+            q.job_by_id(&computed).unwrap().unwrap().status,
+            JobStatus::Done
+        );
+    }
+
+    /// 一条都不在排队时，什么都不改，也不报错。
+    #[test]
+    fn cancelling_with_nothing_queued_is_a_no_op() {
+        let (mut q, _dir) = test_queue();
+        let outcome = q.cancel_unstarted_depending_on(&["T-9".to_string()]).unwrap();
+        assert!(outcome.cancelled.is_empty() && outcome.kept.is_empty());
     }
 
     #[test]
