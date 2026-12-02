@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronsRight, RotateCcw } from "lucide-react";
+import { RetryPanel, type RetryTarget } from "./RetryPanel";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { TurnGroup } from "./TurnGroup";
@@ -86,11 +87,25 @@ export function NarrativeStream({
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [stream.messages.length, worldNotes.notes.length]);
 
+  const [retryTarget, setRetryTarget] = useState<RetryTarget | null>(null);
+
+  // 重写面板只针对**角色说过的最后一句**：那是用户刚看完、最想改的那句。
+  // 一轮里可能有两个角色说过话，指向哪一句是用户点那颗按钮时看到的那一句。
+  const lastReply = useMemo(() => {
+    for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
+      const message = stream.messages[i];
+      if (message.role === "character" && message.turn_id) return message;
+    }
+    return null;
+  }, [stream.messages]);
+
   const disabled = stream.noSession;
   // 两个「再说一次」的入口：**说完整轮之后**才有意义。回答中不显示 ——
   // 轮次还没结束，`/retry` 会去重发一个正在进行中的回合。
   const canReplay =
     !disabled && !stream.generating && !stream.commanding && stream.messages.length > 0;
+  // 没有角色台词时那颗按钮没有对象可改 —— 藏起来，而不是点下去什么都不发生。
+  const canRewrite = canReplay && lastReply !== null;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -184,13 +199,34 @@ export function NarrativeStream({
           {canReplay ? (
             <ReplayActions
               onContinue={() => void stream.runCommand("/continue")}
-              onRetry={() => void stream.runCommand("/retry")}
+              onRewrite={() => {
+                if (!lastReply?.turn_id) return;
+                setRetryTarget({
+                  turnId: lastReply.turn_id,
+                  speaker: lastReply.characterName ?? "角色",
+                  text: lastReply.text,
+                });
+              }}
+              rewriteEnabled={canRewrite}
             />
           ) : null}
 
           <div ref={bottomRef} />
         </div>
       </ScrollArea>
+
+      {retryTarget && sessionId ? (
+        <RetryPanel
+          sessionId={sessionId}
+          target={retryTarget}
+          onClose={() => setRetryTarget(null)}
+          onReplaced={() => {
+            // 历史变了：旧的那一行不再是当前版本，界面必须重读，否则屏幕上还是
+            // 那句已经被换掉的话。
+            void stream.reload();
+          }}
+        />
+      ) : null}
 
       <Composer
         onSend={stream.send}
@@ -214,10 +250,13 @@ export function NarrativeStream({
  */
 export function ReplayActions({
   onContinue,
-  onRetry,
+  onRewrite,
+  rewriteEnabled = true,
 }: {
   onContinue: () => void;
-  onRetry: () => void;
+  onRewrite: () => void;
+  /** 没有可改的台词时那颗按钮只是摆着，点下去不会有反应 —— 那时置灰。 */
+  rewriteEnabled?: boolean;
 }) {
   // 与正文同一列：叙事流那列的每一项都是 `max-w-[680px] w-full`，这里跟上才
   // 靠左对齐到正文。父容器是 `items-center`，少了 w-full 就会缩成内容宽度、
@@ -238,10 +277,11 @@ export function ReplayActions({
       </button>
       <button
         type="button"
-        aria-label="重新回复"
-        title="重新回复：撤回上一轮，用同一句话再答一次"
-        onClick={onRetry}
-        className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground"
+        aria-label="重写这一句"
+        title="重写这一句：生成几句候选，选一句替换（轮次不变）"
+        onClick={onRewrite}
+        disabled={!rewriteEnabled}
+        className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
       >
         <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
       </button>

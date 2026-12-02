@@ -23,6 +23,7 @@ import { EndpointsSection } from "./EndpointsSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
+import { ReplyRewriteSection } from "./ReplyRewriteSection";
 import { SemanticModelSection } from "./SemanticModelSection";
 import { SessionSection } from "./SessionSection";
 import { AppearanceSection } from "./AppearanceSection";
@@ -637,6 +638,9 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               </section>
               <section className="border-t border-border/60 pt-5">
                 <NoticeField settings={settings} onSaved={reload} />
+              </section>
+              <section className="border-t border-border/60 pt-5">
+                <ReplyRewriteSection settings={settings} onSaved={reload} />
               </section>
               <section className="border-t border-border/60 pt-5">
                 <NumberFieldSection

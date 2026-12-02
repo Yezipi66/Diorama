@@ -318,6 +318,42 @@ export async function draftUserReply(sessionId: string): Promise<string> {
   return invoke<string>("draft_user_reply", { sessionId });
 }
 
+// ─── 重写一条回复 ───
+
+/**
+ * 生成几句候选台词。
+ *
+ * `count` 为空时用设置里的条数（设置页「重写候选」）；后端拿到 `0` 会**直接返回
+ * 空数组**，一次请求都不发 —— 「不自动生成」是后端的判断，不是前端少调一次。
+ */
+export async function replyCandidates(
+  sessionId: string,
+  turnId: string,
+  count?: number,
+): Promise<string[]> {
+  return invoke<string[]>("reply_candidates", { sessionId, turnId, count: count ?? null });
+}
+
+/** 替换之后后台任务的下场：取消了几个还没开始的，几个已经开始所以没动。 */
+export interface ReplaceReplyReportDto {
+  cancelled: number;
+  kept: number;
+}
+
+/**
+ * 用选中的那句替换这条台词。
+ *
+ * 只换文案：轮次、位置、场景、这个角色的发言计数都不动。依赖这句台词、**还没
+ * 开始**的后台任务被取消；已经开始的不动。
+ */
+export async function replaceReplyText(
+  sessionId: string,
+  turnId: string,
+  text: string,
+): Promise<ReplaceReplyReportDto> {
+  return invoke<ReplaceReplyReportDto>("replace_reply_text", { sessionId, turnId, text });
+}
+
 /**
  * 后端 `ChatOutput` 的真实形状（src-tauri/src/lib.rs）。
  *
@@ -983,6 +1019,15 @@ export interface AppSettingsDto {
   director_retry_delay_ms: number;
   state_retry_delay_ms: number;
   chat_thinking: boolean;
+  /**
+   * 「重写这条回复」一次给几条候选；`0` = 不自动生成。
+   *
+   * 条数与「自动生成」是两个开关，因为它们是两笔不同的账：条数决定**一次**
+   * 请求要几行，开关决定**点开面板时**要不要发这次请求。
+   */
+  reply_candidates: number;
+  /** 打开重写面板时是否立刻生成候选。缺键 = 开，只有写死的 `false` 才关。 */
+  reply_autogen: boolean;
   /** 一个用户回合内无人发言时显示的提示。空串表示不显示，不是「没填」。 */
   no_reply_notice: string;
   /**
