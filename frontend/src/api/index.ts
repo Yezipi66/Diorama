@@ -306,6 +306,19 @@ export async function sendMessage(message: string): Promise<string> {
 }
 
 /**
+ * 「帮我回复」：让对话那一路模型替玩家写一句，交给输入框。
+ *
+ * **不写库、不算一轮**：它读的是界面上看得见的历史，产物是一句建议 ——
+ * 用户可能改、可能删、也可能不发。所以这条命令不经过对话循环。
+ *
+ * 失败原样抛出（连不上、没配密钥），由调用方显示：编一句话顶上，用户会把它
+ * 当成模型给的建议发出去，而真正的问题一句都不会提。
+ */
+export async function draftUserReply(sessionId: string): Promise<string> {
+  return invoke<string>("draft_user_reply", { sessionId });
+}
+
+/**
  * 后端 `ChatOutput` 的真实形状（src-tauri/src/lib.rs）。
  *
  * 后端返回 snake_case 且**没有** id / role / timestamp —— 直接 cast 成

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { ChevronsRight, RotateCcw } from "lucide-react";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { TurnGroup } from "./TurnGroup";
@@ -86,6 +87,10 @@ export function NarrativeStream({
   }, [stream.messages.length, worldNotes.notes.length]);
 
   const disabled = stream.noSession;
+  // 两个「再说一次」的入口：**说完整轮之后**才有意义。回答中不显示 ——
+  // 轮次还没结束，`/retry` 会去重发一个正在进行中的回合。
+  const canReplay =
+    !disabled && !stream.generating && !stream.commanding && stream.messages.length > 0;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -176,6 +181,32 @@ export function NarrativeStream({
             />
           ) : null}
 
+          {canReplay ? (
+            <div
+              data-slot="replay-actions"
+              className="flex items-center gap-1 text-muted-foreground"
+            >
+              <button
+                type="button"
+                aria-label="继续回复"
+                title="继续回复：不新增发言，让角色接着往下说"
+                onClick={() => void stream.runCommand("/continue")}
+                className="rounded-md p-1.5 transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <ChevronsRight className="h-4 w-4" data-testid="continue-icon" />
+              </button>
+              <button
+                type="button"
+                aria-label="重新回复"
+                title="重新回复：撤回上一轮，用同一句话再答一次"
+                onClick={() => void stream.runCommand("/retry")}
+                className="rounded-md p-1.5 transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
+              </button>
+            </div>
+          ) : null}
+
           <div ref={bottomRef} />
         </div>
       </ScrollArea>
@@ -185,6 +216,7 @@ export function NarrativeStream({
         disabled={disabled}
         disabledReason={disabled ? "还没有进入世界。新建或进入一个世界后再发送。" : null}
         generating={stream.generating}
+        onDraft={disabled ? undefined : stream.requestDraft}
       />
     </div>
   );

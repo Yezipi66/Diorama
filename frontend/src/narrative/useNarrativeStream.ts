@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getSessionHistory, groupTurns, sendMessage, NO_ACTIVE_SESSION } from "../api";
+import {
+  draftUserReply,
+  getSessionHistory,
+  groupTurns,
+  sendMessage,
+  NO_ACTIVE_SESSION,
+} from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
@@ -68,6 +74,13 @@ export function useNarrativeStream(
    * `types/TauriEvents.ts` 里 `ChatBusyEvent` 的说明。
    */
   const [generating, setGenerating] = useState(false);
+  /**
+   * 有一条命令（`/continue`、`/retry`）正在路上。
+   *
+   * 与 `generating` 分开：`@busy` 是后端说「这一轮在回答」，而命令从发出去到
+   * 后端认领之间有一段空档 —— 那段时间里按钮还是可点的，连点两次就是两轮。
+   */
+  const [commanding, setCommanding] = useState(false);
   /**
    * 运行时状态行（`chat-note`）：`…世界正在变化...` 这类进程自己打印的行。
    *
@@ -236,6 +249,44 @@ export function useNarrativeStream(
     [onSessionLost],
   );
 
+  // ── 命令（不是发言）──
+  //
+  // 「继续回复」与「重新回复」都是后端已有的命令，走同一条 stdin 通道。
+  // **不在消息里留自己那行**：`/continue` 不是用户说的话，把它当成一条用户
+  // 消息画出来，等于让记录说他打了这三个字 —— 而那一轮的上下文里根本没有它。
+  const runCommand = useCallback(async (line: string) => {
+    setCommanding(true);
+    try {
+      await sendMessage(line);
+    } catch (e) {
+      const message = String(e);
+      if (message.includes(NO_ACTIVE_SESSION)) {
+        setError("还没有进入世界。新建或进入一个世界后再发送。");
+        onSessionLost?.();
+        return;
+      }
+      setError(`命令没有送达：${message}`);
+    } finally {
+      setCommanding(false);
+    }
+  }, [onSessionLost]);
+
+  /**
+   * 「帮我回复」：拿到一句话交给输入框。
+   *
+   * 失败在这里变成 `error` 横幅，并返回空串 —— 输入框不该被塞进一句错误信息，
+   * 也不该被清空。
+   */
+  const requestDraft = useCallback(async (): Promise<string> => {
+    if (!sessionId) return "";
+    try {
+      return await draftUserReply(sessionId);
+    } catch (e) {
+      setError(`帮我回复失败：${String(e)}`);
+      return "";
+    }
+  }, [sessionId]);
+
   // ── 分组 join ──（尾组按到达顺序，见 joinTurnGroups / #46）
   const grouped = useMemo<TurnGroupData[]>(
     () => joinTurnGroups(messages, groups),
@@ -272,6 +323,7 @@ export function useNarrativeStream(
     error,
     typingCharacterId,
     generating,
+    commanding,
     typingCharacterName,
     runtimeNotes,
     noSession,
@@ -281,6 +333,8 @@ export function useNarrativeStream(
     setSpeaker,
     setBusy,
     send,
+    runCommand,
+    requestDraft,
     setError,
   };
 }

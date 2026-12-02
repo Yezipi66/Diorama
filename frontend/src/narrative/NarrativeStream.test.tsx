@@ -23,7 +23,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 
 import { NarrativeStream } from "./NarrativeStream";
-import { sendMessage } from "../api";
+import { getSessionHistory, sendMessage } from "../api";
 
 /**
  * 问题 2：`ScrollArea` 缺 `min-h-0`。
@@ -84,5 +84,81 @@ describe("报错横幅可以关掉", () => {
     await waitFor(() =>
       expect(queryByRole("alert"), "横幅消失").toBeNull(),
     );
+  });
+});
+
+/**
+ * 「再说一次」的两个入口：继续回复 / 重新回复。
+ *
+ * 两个都在**整轮说完之后**才出现 —— 回答中撤不了、也接不了；没有一个字的
+ * 时候没有「上一轮」可操作。它们不是发言，所以点下去不能在消息里留下
+ * `/continue` / `/retry` 这两行字。
+ */
+describe("整轮说完后的两个图标", () => {
+  it("有历史时说得出这两个动作，点下去分别送出 /continue 与 /retry", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce([
+      {
+        id: "m1",
+        turn_id: "t1",
+        role: "character",
+        text: "你终于来了。",
+        character_id: "char_001",
+        characterName: "苏晚",
+        timestamp: 0,
+      },
+    ]);
+    vi.mocked(sendMessage).mockClear();
+    const { getByLabelText } = render(<NarrativeStream sessionId="s1" running={true} />);
+
+    const cont = await waitFor(() => getByLabelText("继续回复"));
+    expect(getByLabelText("重新回复")).toBeTruthy();
+
+    fireEvent.click(cont);
+    await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/continue"));
+
+    // 命令在路上时两个图标都收起来（`commanding`）—— 连点两次就是两轮。
+    const again = await waitFor(() => getByLabelText("重新回复"));
+    fireEvent.click(again);
+
+    // 顺序与内容都要对：这两个动作在后端是两个不同的命令。
+    await waitFor(() =>
+      expect(vi.mocked(sendMessage).mock.calls.map((c) => c[0])).toEqual([
+        "/continue",
+        "/retry",
+      ]),
+    );
+  });
+
+  it("一个字都没有时不出现", () => {
+    const { queryByLabelText } = render(<NarrativeStream sessionId="s1" running={true} />);
+    expect(queryByLabelText("继续回复")).toBeNull();
+    expect(queryByLabelText("重新回复")).toBeNull();
+  });
+
+  it("没有对话在跑时不出现", () => {
+    const { queryByLabelText } = render(
+      <NarrativeStream sessionId="s1" running={false} />,
+    );
+    expect(queryByLabelText("继续回复")).toBeNull();
+  });
+
+  it("命令不是发言：它不会在消息里留下自己那一行", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce([
+      {
+        id: "m1",
+        turn_id: "t1",
+        role: "character",
+        text: "你终于来了。",
+        character_id: "char_001",
+        characterName: "苏晚",
+        timestamp: 0,
+      },
+    ]);
+    const { getByLabelText, queryByText } = render(
+      <NarrativeStream sessionId="s1" running={true} />,
+    );
+    fireEvent.click(await waitFor(() => getByLabelText("继续回复")));
+    await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/continue"));
+    expect(queryByText("/continue")).toBeNull();
   });
 });

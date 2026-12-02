@@ -44,6 +44,45 @@ export interface ComposerProps {
   disabledReason?: string | null;
   /** 这一回合正在被回答（`chat-busy` 事件，#47）。 */
   generating?: boolean;
+  /**
+   * 「帮我回复」：让对话模型写一句，填进输入框。
+   *
+   * 返回空串表示没拿到（失败已经由上层显示），这时输入框保持原样。
+   * 不传这个属性就不显示那颗灯泡 —— 没有对话在跑时它没有意义。
+   */
+  onDraft?: () => Promise<string>;
+}
+
+/**
+ * 灯泡里嵌一颗四角星：灯泡是「给你一个主意」，四角星是「这个主意是模型给的」。
+ *
+ * 自绘而不是叠两个 lucide 图标：16px 的按钮里叠两个图案，对不齐就是一团糊，
+ * 而对齐的比例每换一次图标库都要重调。一条 path 一个 viewBox 最稳。
+ */
+function AiBulbIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      data-testid="draft-icon"
+    >
+      {/* 灯泡：玻璃泡 + 灯座两道横线 */}
+      <path d="M12 3a6 6 0 0 0-3.4 10.9c.4.3.7.9.7 1.4v.2h5.4v-.2c0-.5.3-1.1.7-1.4A6 6 0 0 0 12 3Z" />
+      <path d="M9.9 18.5h4.2M10.6 21h2.8" />
+      {/* 中间的四角星 = 模型 */}
+      <path
+        d="M12 6.9l.85 1.85 1.85.85-1.85.85L12 12.3l-.85-1.85L9.3 9.6l1.85-.85L12 6.9Z"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
+  );
 }
 
 export function Composer({
@@ -51,9 +90,12 @@ export function Composer({
   disabled = false,
   disabledReason = null,
   generating = false,
+  onDraft,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  /** 「帮我回复」正在等模型 —— 那一刻灯泡转圈，避免连点发两次请求。 */
+  const [drafting, setDrafting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   /**
    * IME 组字标志（fcitx5 / ibus 等，Linux + Tauri 走 WebKit2GTK）。
@@ -135,6 +177,24 @@ export function Composer({
   // 箭头（灰色），因为用户确实有东西要发。
   const showSpinner = generating && !hasText && !sending;
   const busyTint = generating || sending;
+
+  // 输入框里有字时不提供草稿：那是「补完」，不是「帮我回复」——
+  // 而悄悄覆盖用户已经写下的半句话，比不给这个按钮更糟。
+  const canDraft = Boolean(onDraft) && !disabled && !sending && !drafting && !hasText;
+
+  const askDraft = async () => {
+    if (!onDraft || !canDraft) return;
+    setDrafting(true);
+    try {
+      const next = await onDraft();
+      if (next) {
+        setText(next);
+        textareaRef.current?.focus();
+      }
+    } finally {
+      setDrafting(false);
+    }
+  };
 
   const submit = async () => {
     if (!canSend) return;
@@ -257,6 +317,30 @@ export function Composer({
             rows={1}
             className="flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 min-h-6"
           />
+          {onDraft ? (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              onClick={() => void askDraft()}
+              disabled={!canDraft}
+              aria-label="帮我回复"
+              title={
+                hasText
+                  ? "输入框为空时才可用（不清空已经写下的内容）"
+                  : "帮我回复：由对话模型写一句，填进输入框"
+              }
+            >
+              {drafting ? (
+                <LoaderCircle
+                  className="h-4 w-4 animate-spin text-muted-foreground"
+                  data-testid="draft-spinner"
+                />
+              ) : (
+                <AiBulbIcon className="h-4 w-4 text-muted-foreground" />
+              )}
+            </Button>
+          ) : null}
           <Button
             size="icon"
             onClick={() => void submit()}
