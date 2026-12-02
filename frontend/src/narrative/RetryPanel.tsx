@@ -112,7 +112,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
       // 一次只要一条：刷新是「这一条不满意，换一条」，不是「整组重来」。
       const [one] = await replyCandidates(sessionId, target.turnId, 1);
       if (!one) {
-        setError("没有拿到新的候选。");
+        setError("未取得新的候选。");
         return;
       }
       setCandidates((prev) => {
@@ -122,7 +122,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
       });
       setSelected(index);
     } catch (e) {
-      setError(`刷新失败：${String(e)}`);
+      setError(`重新生成失败：${String(e)}`);
     } finally {
       setRefreshing(null);
     }
@@ -131,7 +131,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
   const apply = async () => {
     const text = custom.trim() !== "" ? custom.trim() : (selected !== null ? candidates?.[selected] : undefined);
     if (!text) {
-      setError("先选一句，或者自己写一句。");
+      setError("尚未选择候选，也没有填写自定义台词。");
       return;
     }
     setBusy("replacing");
@@ -153,17 +153,17 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
-      <DialogContent className="sm:max-w-[560px]">
+      <DialogContent className="grid max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle>重写这句话</DialogTitle>
+          <DialogTitle>重写一句台词</DialogTitle>
           <DialogDescription>
-            「{target.speaker}」的这一句换成另一句。轮次与场景不变；依赖这句台词、还没开始的后台任务会被取消。
+            替换「{target.speaker}」的一句台词。发言位置与所属用户回合都不变；依赖该台词、尚未开始的后台任务取消。
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
+        <div data-slot="rewrite-body" className="min-h-0 space-y-3 overflow-y-auto pr-1">
           <div>
-            <p className="text-[11px] text-muted-foreground">现在这一句</p>
+            <p className="text-[11px] text-muted-foreground">当前台词</p>
             <p className="mt-1 rounded-md border border-border/60 bg-muted/30 px-3 py-2 font-serif text-sm text-muted-foreground">
               {target.text}
             </p>
@@ -192,7 +192,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
               <p className="mt-2 text-xs text-muted-foreground">正在生成。</p>
             ) : (candidates ?? []).length === 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">
-                还没有候选。「生成候选」会请求一次对话模型。
+                暂无候选。点「生成候选」发起一次模型调用。
               </p>
             ) : (
               <ul className="mt-2 space-y-1">
@@ -217,8 +217,8 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
                       type="button"
                       size="icon"
                       variant="ghost"
-                      aria-label="刷新这一条"
-                      title="刷新这一条"
+                      aria-label="重新生成该条"
+                      title="重新生成该条"
                       onClick={() => void refresh(index)}
                       disabled={busy !== "idle" || refreshing !== null}
                     >
@@ -235,7 +235,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
           </div>
 
           <div>
-            <p className="text-[11px] text-muted-foreground">自己写一句</p>
+            <p className="text-[11px] text-muted-foreground">自定义台词</p>
             <Textarea
               value={custom}
               onChange={(e) => {
@@ -243,7 +243,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
                 if (e.target.value.trim() !== "") setSelected(null);
               }}
               rows={2}
-              placeholder="直接写要替换成的那句话"
+              placeholder="填写替换后的台词"
               className="mt-1 font-serif text-sm"
             />
           </div>
@@ -260,7 +260,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
             关闭
           </Button>
           <Button type="button" onClick={() => void apply()} disabled={!canApply}>
-            {busy === "replacing" ? "替换中…" : "用这句替换"}
+            {busy === "replacing" ? "替换中…" : "替换"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -275,8 +275,8 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
  * 「已经开始所以没动」是**故意**没动，不说会让人以为漏了。
  */
 function describeReport(report: ReplaceReplyReportDto): string {
-  const parts: string[] = ["已替换这一句。"];
-  if (report.cancelled > 0) parts.push(`取消了 ${report.cancelled} 个还没开始的后台任务。`);
-  if (report.kept > 0) parts.push(`${report.kept} 个后台任务已经开始，没有改动。`);
+  const parts: string[] = ["已替换台词。"];
+  if (report.cancelled > 0) parts.push(`取消 ${report.cancelled} 个尚未开始的后台任务。`);
+  if (report.kept > 0) parts.push(`${report.kept} 个后台任务已开始，未作改动。`);
   return parts.join("");
 }

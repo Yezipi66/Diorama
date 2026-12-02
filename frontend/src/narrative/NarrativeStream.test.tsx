@@ -123,7 +123,7 @@ describe("整轮说完后的两个图标", () => {
 
     // 「重写」不发命令：它打开面板（面板自己发候选请求）。
     fireEvent.click(again);
-    expect(await findByText("重写这句话")).toBeTruthy();
+    expect(await findByText("重写一句台词")).toBeTruthy();
     expect(vi.mocked(sendMessage).mock.calls.map((c) => c[0])).toEqual(["/continue"]);
   });
 

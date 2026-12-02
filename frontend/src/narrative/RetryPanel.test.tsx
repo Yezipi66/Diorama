@@ -52,7 +52,7 @@ describe("重写这句话的面板", () => {
     getSettings.mockResolvedValue(baseSettings({ reply_autogen: false }));
     mount();
 
-    await waitFor(() => expect(screen.getByText(/还没有候选/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/暂无候选/)).toBeTruthy());
     expect(replyCandidates).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /生成候选/ }));
@@ -63,7 +63,7 @@ describe("重写这句话的面板", () => {
   it("设置读不到时不猜「自动生成」——那是替用户付钱", async () => {
     getSettings.mockRejectedValue("读不到设置");
     mount();
-    await waitFor(() => expect(screen.getByText(/还没有候选/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/暂无候选/)).toBeTruthy());
     expect(replyCandidates).not.toHaveBeenCalled();
   });
 
@@ -72,7 +72,7 @@ describe("重写这句话的面板", () => {
     await waitFor(() => expect(screen.getByText("只是有点累。")).toBeTruthy());
 
     fireEvent.click(screen.getByText("只是有点累。"));
-    fireEvent.click(screen.getByRole("button", { name: "用这句替换" }));
+    fireEvent.click(screen.getByRole("button", { name: "替换" }));
 
     await waitFor(() => expect(replaceReplyText).toHaveBeenCalledWith("s1", "t7", "只是有点累。"));
     await waitFor(() => expect(onReplaced).toHaveBeenCalledWith({ cancelled: 1, kept: 1 }));
@@ -85,10 +85,10 @@ describe("重写这句话的面板", () => {
 
     // 先选中一条，再写字 —— 写字应当把选中清掉，交出去的是手写的那句。
     fireEvent.click(screen.getByText("只是有点累。"));
-    fireEvent.change(screen.getByPlaceholderText("直接写要替换成的那句话"), {
+    fireEvent.change(screen.getByPlaceholderText("填写替换后的台词"), {
       target: { value: "别担心。" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "用这句替换" }));
+    fireEvent.click(screen.getByRole("button", { name: "替换" }));
 
     await waitFor(() => expect(replaceReplyText).toHaveBeenCalledWith("s1", "t7", "别担心。"));
   });
@@ -98,7 +98,7 @@ describe("重写这句话的面板", () => {
     await waitFor(() => expect(screen.getByText("先走吧。")).toBeTruthy());
 
     replyCandidates.mockResolvedValueOnce(["换过的一句。"]);
-    const refreshButtons = screen.getAllByLabelText("刷新这一条");
+    const refreshButtons = screen.getAllByLabelText("重新生成该条");
     fireEvent.click(refreshButtons[1]);
 
     await waitFor(() => expect(screen.getByText("换过的一句。")).toBeTruthy());
@@ -113,18 +113,33 @@ describe("重写这句话的面板", () => {
     const { onClose } = mount();
     await waitFor(() => expect(screen.getByText("我没事，真的。")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: "用这句替换" }));
+    fireEvent.click(screen.getByRole("button", { name: "替换" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("这句话已经被替换过一次"),
     );
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("六条候选时列表自己滚，面板高度有上限", async () => {
+    // owner 问过「一次生成 6 条会自动调整高度吗」：整块面板跟着长，会把页脚的
+    // 「替换」推出屏幕。上限在列表上，标题、自定义框与页脚都不动。
+    replyCandidates.mockResolvedValue(
+      Array.from({ length: 6 }, (_, i) => `第 ${i + 1} 句候选。`),
+    );
+    mount();
+    await waitFor(() => expect(screen.getByText("第 6 句候选。")).toBeTruthy());
+
+    // 中间区（原句 + 候选 + 自定义）自己滚，页脚固定 —— 否则「替换」会被推出屏幕。
+    const body = document.querySelector('[data-slot="rewrite-body"]') as HTMLElement;
+    expect(body.className).toContain("min-h-0");
+    expect(body.className).toContain("overflow-y-auto");
+  });
+
   it("没有候选也没有手写时不发替换请求", async () => {
     getSettings.mockResolvedValue(baseSettings({ reply_autogen: false }));
     mount();
-    await waitFor(() => expect(screen.getByText(/还没有候选/)).toBeTruthy());
-    const button = screen.getByRole("button", { name: "用这句替换" }) as HTMLButtonElement;
+    await waitFor(() => expect(screen.getByText(/暂无候选/)).toBeTruthy());
+    const button = screen.getByRole("button", { name: "替换" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     expect(replaceReplyText).not.toHaveBeenCalled();
