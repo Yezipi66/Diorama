@@ -886,6 +886,53 @@ const HISTORY_CHANGED_NOTE: &str = "history-changed";
 /// path that comes back around (a command, a failed round, a normal round)
 /// clears it without having to remember to. A command is not a round: it
 /// never sets busy in the first place.
+/// 附件声明行的前缀。`\u{1}` 是控制字符，用户在输入框里打不出来，所以它不会
+/// 与正常发言、斜杠命令或任何协议行撞车。
+///
+/// 一条声明带一张图；多张图就是连续多行。声明本身**不是发言**：不写库、不推进
+/// 轮次、不触发任何计数 —— 它只是把图挂到「下一条用户发言」上。
+const ATTACH_PREFIX: &str = "\u{1}attach ";
+
+/// `\u{1}attach` 后面那一段 JSON 的形状。
+///
+/// 路径是**相对世界目录**的；这里同时拒绝绝对路径与 `..`，因为声明来自前端进程
+/// 边界之外，不能假设它守规矩。
+#[derive(Debug, serde::Deserialize)]
+struct AttachLine {
+    path: String,
+    sha256: String,
+    #[serde(default = "default_image_media_type")]
+    media_type: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+fn default_image_media_type() -> String {
+    "image/png".to_string()
+}
+
+impl AttachLine {
+    /// 变成存储层要的形状；路径不合规时返回原因。
+    fn into_new_attachment(self) -> Result<dio_core::transcript::NewAttachment, String> {
+        let path = self.path.replace('\\', "/");
+        if path.is_empty() {
+            return Err("路径为空".to_string());
+        }
+        if path.starts_with('/') || path.contains(':') || path.split('/').any(|p| p == "..") {
+            return Err(format!("路径必须是世界内的相对路径：{}", self.path));
+        }
+        Ok(dio_core::transcript::NewAttachment {
+            path,
+            sha256: self.sha256,
+            media_type: self.media_type,
+            width: self.width,
+            height: self.height,
+        })
+    }
+}
+
 const BUSY_ON: &str = "@busy 1";
 const BUSY_OFF: &str = "@busy 0";
 
@@ -2639,6 +2686,13 @@ where
         .collect();
     let name_resolver = crate::display::resolver_from(cast_names);
 
+    //  本轮「已经声明、但还没挂到发言上」的图。
+    //
+    //  放在 loop 外：声明行与它对应的那句发言之间可能隔着别的行（甚至是别的
+    //  命令），图要一直等到真正的发言出现。命令不消费它 —— 贴了图又敲 `/status`
+    //  的人，图还应该挂在他接下来那句话上。
+    let mut pending_attachments: Vec<dio_core::transcript::NewAttachment> = Vec::new();
+
     let leaving = loop {
         crate::interrupt::arm();
 
@@ -2659,6 +2713,24 @@ where
             },
         };
         let said = line.trim();
+
+        //  附件声明：`\u{1}attach {json}`。不是发言 —— 不写库、不推进轮次，
+        //  只是把图暂存到下一条用户发言上。解析失败只说一句并丢掉这一行：
+        //  一张图挂错了比丢掉更糟（那会让模型看见一张用户没打算发的图）。
+        if let Some(payload) = said.strip_prefix(ATTACH_PREFIX) {
+            match serde_json::from_str::<AttachLine>(payload) {
+                Ok(parsed) => match parsed.into_new_attachment() {
+                    Ok(attachment) => pending_attachments.push(attachment),
+                    Err(why) => {
+                        writeln!(out, "附件未接受：{why}").map_err(io_failed)?;
+                    }
+                },
+                Err(e) => {
+                    writeln!(out, "附件声明无法解析：{e}").map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
 
         if said == QUIT_COMMAND {
             break Leaving::Quit;
@@ -4164,8 +4236,13 @@ where
                 //  documents right below.
                 writeln!(out).map_err(io_failed)?;
                 writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+                //  与图片同一个事务：分开写会留下「有发言没图」或「有图没发言」。
+                let attachments = std::mem::take(&mut pending_attachments);
                 let turn_id = repo
-                    .append_turn(user_turn.take().expect("just built"))
+                    .append_turn_with_attachments(
+                        user_turn.take().expect("just built"),
+                        &attachments,
+                    )
                     .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
                 answering = Some(turn_id.clone());
                 recorded += 1;
