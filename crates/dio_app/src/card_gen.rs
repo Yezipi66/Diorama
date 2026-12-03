@@ -186,6 +186,58 @@ pub fn stage_draft(
     Ok(proposal)
 }
 
+/// 只有草稿能生成。已经是成品再点一次 = 再花一次钱，而界面看起来什么都不会变。
+///
+/// 单独一个函数是为了能被直接测：`fill_draft` 的其余部分都要真实模型。
+pub fn ensure_draft(proposal: &CardProposal) -> Result<(), String> {
+    match proposal.status {
+        ProposalStatus::Draft => Ok(()),
+        ProposalStatus::Generated => Err("这张提案已经生成过；直接预览或编辑即可".to_string()),
+    }
+}
+
+/// 把一张草稿变成成品：**这是唯一花钱的动作**。
+///
+/// 成功后草稿被消耗（删掉），返回新提案。id 会变 —— 列表按 `created_at` 排序，
+/// 视觉上仍是同一条；调用方拿到返回值后按新 id 处理，不要缓存旧的。
+///
+/// 失败时草稿**原样保留**：用户可以再点一次生成，或者改完意图再点。删草稿放在
+/// 生成成功之后，就是为了让一次模型失败不吞掉用户填好的表单。
+#[cfg(feature = "llm-http")]
+pub fn fill_draft<T: crate::card_gen_tools::CardGenTool>(
+    settings: &crate::config::Settings,
+    tool: &T,
+    pending: &crate::card_pending::PendingStore,
+    proposal_id: &str,
+) -> Result<CardProposal, String> {
+    let draft = pending
+        .read(proposal_id)
+        .map_err(|e| format!("cannot read the draft: {e}"))?;
+    ensure_draft(&draft)?;
+
+    let request = crate::card_gen_handler::CardGenRequest {
+        intent: draft.intent.clone(),
+        importance: draft.importance,
+        caller: draft.caller,
+        session_id: draft
+            .session_id
+            .as_deref()
+            .map(dio_core::session::SessionId::new),
+        source_turn_ids: draft.source_turn_ids.clone(),
+        created_at: draft.created_at,
+        name_hint: draft.name_hint.clone(),
+        species_hint: draft.species_hint.clone(),
+    };
+    let generated =
+        crate::card_gen_handler::generate_card_with_settings(settings, tool, pending, request)
+            .map_err(|e| e.to_string())?;
+
+    pending
+        .remove(proposal_id)
+        .map_err(|e| format!("cannot retire the draft after generating: {e}"))?;
+    Ok(generated)
+}
+
 impl CardProposal {
     /// Stamp `id` into the card body and parse it into a library card.
     ///
@@ -245,6 +297,56 @@ mod tests {
             .expect("card object")
             .remove("character_id");
         value
+    }
+
+    /// 已经生成过的提案不能再生成一次：那会重复花钱，而界面看起来没变。
+    #[test]
+    fn a_generated_proposal_refuses_to_generate_again() {
+        let proposal = CardProposal {
+            status: ProposalStatus::Generated,
+            proposal_id: "prop-1".to_string(),
+            session_id: None,
+            caller: ProposalCaller::Chat,
+            importance: Importance::Minor,
+            intent: "一个在驿站帮忙的沉默女人".to_string(),
+            name_hint: None,
+            species_hint: None,
+            created_at: 1,
+            source_turn_ids: Vec::new(),
+            card: sample_body(),
+            portrait_prompt: None,
+            portrait_crop: None,
+            avatar_crop: None,
+            raw: None,
+        };
+        let err = ensure_draft(&proposal).expect_err("成品不能再生成");
+        assert!(err.contains("已经生成过"), "{err}");
+    }
+
+    #[test]
+    fn a_draft_is_allowed_to_generate() {
+        let mut proposal = CardProposal {
+            status: ProposalStatus::Draft,
+            proposal_id: "prop-2".to_string(),
+            session_id: None,
+            caller: ProposalCaller::User,
+            importance: Importance::Minor,
+            intent: "一个在渡口等人的人".to_string(),
+            name_hint: None,
+            species_hint: None,
+            created_at: 2,
+            source_turn_ids: Vec::new(),
+            card: serde_json::json!({}),
+            portrait_prompt: None,
+            portrait_crop: None,
+            avatar_crop: None,
+            raw: None,
+        };
+        assert!(ensure_draft(&proposal).is_ok());
+        // 草稿不能有卡体，否则「有没有生成过」就有两个答案了。
+        proposal.card = sample_body();
+        // 这里只钉判断的输入是 status，不看 card —— 记录这个取舍。
+        assert!(ensure_draft(&proposal).is_ok());
     }
 
     #[test]
