@@ -122,6 +122,29 @@ impl fmt::Display for ChatRole {
     }
 }
 
+/// 一张随消息发出的图片。
+///
+/// 只带编码后的内容，不带文件路径：`dio_llm` 不认识磁盘，读文件与编码是调用方
+/// 的事。base64 也由调用方完成 —— 那个 crate 里没有 base64 依赖，为了两张图
+/// 拉一个依赖不值得。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagePart {
+    /// MIME 类型，如 `image/png`、`image/jpeg`。
+    pub media_type: String,
+    /// base64 编码后的内容，**不含** `data:` 前缀 —— 前缀由适配层按各家的格式拼。
+    pub data_base64: String,
+}
+
+impl ImagePart {
+    /// A picture the message carries.
+    pub fn new(media_type: impl Into<String>, data_base64: impl Into<String>) -> Self {
+        Self {
+            media_type: media_type.into(),
+            data_base64: data_base64.into(),
+        }
+    }
+}
+
 /// One message in the payload handed to a conversation backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -129,6 +152,11 @@ pub struct ChatMessage {
     pub role: ChatRole,
     /// The text, verbatim from the rendered segments it came from.
     pub content: String,
+    /// 这条消息附带的图片；空表示纯文本。
+    ///
+    /// 与 `content` 并列而不是把 content 改成 part 数组：文本那条路径（组装、
+    /// 合并、所有现有测试）逐字不变，图只是在发送前拼上去。
+    pub images: Vec<ImagePart>,
     /// Who actually spoke this message, when the render carried that fact.
     ///
     /// `None` means the segment had no speaker — framing, world canon, or a
@@ -145,8 +173,16 @@ impl ChatMessage {
         Self {
             role,
             content: content.into(),
+            images: Vec::new(),
             speaker,
         }
+    }
+
+    /// 挂上图片。空列表等于没调用 —— 适配层据此决定 content 是字符串还是数组。
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<ImagePart>) -> Self {
+        self.images = images;
+        self
     }
 }
 
@@ -387,6 +423,12 @@ pub struct ChatRequest<'a> {
     /// An identity the cast does not know falls back to its id as the label,
     /// so an empty cast is a degraded prefix and never an invalid one.
     pub names: &'a CastNames,
+    /// 本轮玩家贴的图，挂在**最后一条 user 消息**上。
+    ///
+    /// 为什么不是让组装器产出带图的分段：图片不是「一段文本」，它是玩家那句话
+    /// 的附件；而组装器（Composer 表）负责的是分段与顺序，不该知道磁盘和 base64。
+    /// 空列表表示这一轮没有图 —— 此时请求与加图片之前逐字相同。
+    pub images: Vec<ImagePart>,
 }
 
 impl<'a> ChatRequest<'a> {
@@ -402,6 +444,7 @@ impl<'a> ChatRequest<'a> {
             prior_tool_calls: Vec::new(),
             tool_results: Vec::new(),
             names: empty_names(),
+            images: Vec::new(),
         }
     }
 
@@ -416,6 +459,13 @@ impl<'a> ChatRequest<'a> {
     #[must_use]
     pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> Self {
         self.tools = tools;
+        self
+    }
+
+    /// 这一轮玩家贴的图。空列表等于没调用。
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<ImagePart>) -> Self {
+        self.images = images;
         self
     }
 
@@ -444,7 +494,22 @@ impl<'a> ChatRequest<'a> {
     /// This request as a message list.
     #[must_use]
     pub fn messages(&self) -> Vec<ChatMessage> {
-        to_messages(self.rendered)
+        let mut messages = to_messages(self.rendered);
+        if self.images.is_empty() {
+            return messages;
+        }
+        // 最后一条 user 消息就是玩家这一句：本轮的图属于它。
+        //
+        // 找不到 user 消息时**不挂**而不是挂到 system：图片挂错角色比丢掉更糟，
+        // 那会让模型以为某个角色看见了图。
+        if let Some(last_user) = messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == ChatRole::User)
+        {
+            last_user.images = self.images.clone();
+        }
+        messages
     }
 }
 
@@ -619,6 +684,52 @@ mod tests {
             text: text.to_owned(),
             speaker: None,
         }
+    }
+
+    // ── 图片挂在最后一条 user 消息上 ─────────────────────────────────────
+
+    #[test]
+    fn images_ride_on_the_last_user_message_and_nothing_else() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.framing", "你是一个角色"),
+                seg(CURRENT_USER_INPUT_LABEL, "看看这张船票"),
+            ],
+        };
+        let messages = ChatRequest::new(&input)
+            .with_images(vec![ImagePart::new("image/png", "AAAA")])
+            .messages();
+
+        let user = messages.iter().find(|m| m.role == ChatRole::User).expect("user");
+        assert_eq!(user.images.len(), 1, "图属于玩家那一句");
+        for message in messages.iter().filter(|m| m.role != ChatRole::User) {
+            assert!(message.images.is_empty(), "别的角色不该凭空看到图");
+        }
+    }
+
+    #[test]
+    fn no_images_means_the_message_list_is_unchanged() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "看看这张船票")],
+        };
+        let plain = ChatRequest::new(&input).messages();
+        let empty = ChatRequest::new(&input).with_images(Vec::new()).messages();
+        assert_eq!(plain, empty, "空列表等于没调用");
+        assert!(plain.iter().all(|m| m.images.is_empty()));
+    }
+
+    /// 一条 user 消息都没有时，图**不挂**在 system 上。
+    ///
+    /// 挂错比丢掉更糟：那会让模型以为某个角色看见了图。
+    #[test]
+    fn images_are_dropped_when_there_is_no_user_message() {
+        let input = RenderedInput {
+            segments: vec![seg("system.framing", "你是一个角色")],
+        };
+        let messages = ChatRequest::new(&input)
+            .with_images(vec![ImagePart::new("image/png", "AAAA")])
+            .messages();
+        assert!(messages.iter().all(|m| m.images.is_empty()));
     }
 
     fn spoken(label: &str, text: &str, speaker: TurnSpeaker) -> RenderedSegment {
