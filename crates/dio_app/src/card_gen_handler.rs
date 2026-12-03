@@ -428,11 +428,15 @@ fn complete(
         object.remove("character_id");
     }
     let mut proposal = CardProposal {
+        // 走到这里说明模型已经把卡写完了 —— 手头这份是成品，不是草稿。
+        status: crate::card_gen::ProposalStatus::Generated,
         proposal_id: format!("prop_{:016x}", rand::random::<u64>()),
         session_id: request.session_id.as_ref().map(|s| s.as_str().to_owned()),
         caller: request.caller,
         importance: request.importance,
         intent: request.intent.clone(),
+        name_hint: request.name_hint.clone(),
+        species_hint: request.species_hint.clone(),
         created_at: request.created_at,
         source_turn_ids: request.source_turn_ids.clone(),
         card,

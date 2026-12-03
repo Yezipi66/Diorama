@@ -105,7 +105,11 @@ impl PendingStore {
             }
             Err(e) => return Err(io_err(e)),
         }
-        write_json(&dir.join("card.json"), &proposal.card)?;
+        // 草稿没有卡体：`card.json` 缺席就是「还没生成」这个事实本身。
+        // 写一个空对象进去会让「有没有生成过」变成需要看别的字段才知道。
+        if proposal.status != crate::card_gen::ProposalStatus::Draft {
+            write_json(&dir.join("card.json"), &proposal.card)?;
+        }
         let mut meta = serde_json::to_value(proposal).map_err(json_err)?;
         if let Some(object) = meta.as_object_mut() {
             object.remove("card");
@@ -151,7 +155,13 @@ impl PendingStore {
         if !dir.is_dir() {
             return Err(PendingError::NotFound(proposal_id.to_owned()));
         }
-        let card = read_json(&dir.join("card.json"))?;
+        // 草稿没有 `card.json`；其它阶段的缺失才是损坏（不是空卡）。
+        let card_path = dir.join("card.json");
+        let card = if card_path.exists() {
+            read_json(&card_path)?
+        } else {
+            serde_json::json!({})
+        };
         let mut meta = read_json(&dir.join("meta.json"))?;
         let raw = match std::fs::read(dir.join("raw.png")) {
             Ok(bytes) => Some(bytes),
@@ -324,6 +334,84 @@ mod tests {
         Fixture { dir, cards, repo }
     }
 
+    fn a_draft_request() -> crate::card_gen_handler::CardGenRequest {
+        crate::card_gen_handler::CardGenRequest {
+            intent: "一个在渡口等人的人".to_owned(),
+            importance: Importance::Minor,
+            caller: ProposalCaller::Chat,
+            session_id: None,
+            source_turn_ids: Vec::new(),
+            created_at: 7,
+            name_hint: Some("苏晚".to_owned()),
+            species_hint: None,
+        }
+    }
+
+    /// 草稿：能列出来、能读回来、`card` 为空 —— 而且**没有** `card.json`。
+    ///
+    /// 这一条是两阶段的地基：待批准的东西必须能被列表看到，否则用户永远不知道
+    /// 有个请求在等他。
+    #[test]
+    fn a_draft_is_listed_and_has_no_card_body() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
+
+        assert_eq!(draft.status, crate::card_gen::ProposalStatus::Draft);
+        let listed = store.list().expect("list");
+        assert_eq!(listed.len(), 1, "草稿要在列表里");
+        assert_eq!(listed[0].status, crate::card_gen::ProposalStatus::Draft);
+        assert!(
+            listed[0].card.as_object().is_some_and(|o| o.is_empty()),
+            "草稿没有卡体"
+        );
+        assert_eq!(listed[0].name_hint.as_deref(), Some("苏晚"), "预填提示要留着");
+        assert!(
+            !f.cards
+                .join(".pending")
+                .join(&draft.proposal_id)
+                .join("card.json")
+                .exists(),
+            "草稿目录里不该有 card.json：它的缺席就是「还没生成」"
+        );
+    }
+
+    /// 旧提案没有 `status` 字段：读回来必须是**已生成**，不能变成空草稿。
+    #[test]
+    fn a_proposal_from_before_this_change_reads_as_generated() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let dir = f.cards.join(".pending").join("prop_old");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("card.json"),
+            serde_json::to_string_pretty(&sample_body()).expect("json"),
+        )
+        .expect("card");
+        std::fs::write(
+            dir.join("meta.json"),
+            serde_json::json!({
+                "proposal_id": "prop_old",
+                "session_id": null,
+                "caller": "user",
+                "importance": "minor",
+                "intent": "旧提案",
+                "created_at": 1,
+                "source_turn_ids": []
+            })
+            .to_string(),
+        )
+        .expect("meta");
+
+        let read = store.read("prop_old").expect("read");
+        assert_eq!(
+            read.status,
+            crate::card_gen::ProposalStatus::Generated,
+            "缺 status 的旧数据按已生成处理，否则卡片内容会被当成空表单"
+        );
+        assert!(read.card.as_object().is_some_and(|o| !o.is_empty()));
+    }
+
     fn sample_body() -> serde_json::Value {
         let card = dio_core::character_card::CharacterCard {
             schema_version: CARD_SCHEMA_VERSION.to_string(),
@@ -352,8 +440,11 @@ mod tests {
 
     fn proposal(id: &str, created_at: i64) -> CardProposal {
         CardProposal {
+            status: crate::card_gen::ProposalStatus::Generated,
             proposal_id: id.to_string(),
             session_id: Some("story_00000001".to_string()),
+            name_hint: None,
+            species_hint: None,
             caller: ProposalCaller::Chat,
             importance: Importance::Minor,
             intent: "一个在驿站帮忙的沉默女人".to_string(),

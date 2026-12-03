@@ -88,8 +88,31 @@ impl std::fmt::Display for ProposalCaller {
 /// boundary is where the type begins.
 ///
 /// [`CharacterId`]: dio_core::session::CharacterId
+/// 提案处在哪一阶段。
+///
+/// 只有两态，因为中间没有第三种事实：要么还没花钱（草稿），要么已经生成（成品）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    /// 一张填好的表单，还没提交。没有 `card.json`。
+    Draft,
+    /// 已经生成过：`card.json` 在，等着保存或丢弃。
+    Generated,
+}
+
+impl Default for ProposalStatus {
+    /// 旧提案没有这个字段，它们都是**已生成**的 —— 缺省成 `Draft` 会让旧卡片
+    /// 变成一张空表单，那等于把用户已有的提案内容抹掉。
+    fn default() -> Self {
+        Self::Generated
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardProposal {
+    /// 草稿还是成品。缺省（旧数据）为成品。
+    #[serde(default)]
+    pub status: ProposalStatus,
     /// Stable id of this proposal; names the `.pending/{proposal_id}/` dir.
     pub proposal_id: String,
     /// The session the request came from. `None` for a manual request with no
@@ -101,6 +124,12 @@ pub struct CardProposal {
     pub importance: Importance,
     /// The one-line idea the caller wrote, verbatim.
     pub intent: String,
+    /// 名字提示（可选）。草稿阶段就要带着它 —— 用户点进编辑时表单是预填的。
+    #[serde(default)]
+    pub name_hint: Option<String>,
+    /// 物种提示（可选）。同上。
+    #[serde(default)]
+    pub species_hint: Option<String>,
     /// When the proposal was created, as Unix milliseconds.
     pub created_at: i64,
     /// Turn ids the generation was based on. Empty for a manual request.
@@ -124,6 +153,37 @@ pub struct CardProposal {
     /// card field: it is the source the frontend crops from, never inlined into
     /// the card.
     pub raw: Option<Vec<u8>>,
+}
+
+/// 只登记一张**草稿**：记下意图与参数，不调模型、不花一分钱。
+///
+/// 这是两阶段的第一阶段。角色与用户都能落草稿；角色那条多一道「用户点生成」
+/// 的门，但那道门由界面把守（见 `docs/design/CARD-GEN-DESIGN.md` §4），暂存层
+/// 不区分 —— 它只负责把表单安全地放好。
+pub fn stage_draft(
+    store: &crate::card_pending::PendingStore,
+    request: &crate::card_gen_handler::CardGenRequest,
+) -> Result<CardProposal, crate::card_pending::PendingError> {
+    let proposal = CardProposal {
+        status: ProposalStatus::Draft,
+        proposal_id: format!("prop_{:016x}", rand::random::<u64>()),
+        session_id: request.session_id.as_ref().map(|s| s.as_str().to_owned()),
+        caller: request.caller,
+        importance: request.importance,
+        intent: request.intent.clone(),
+        name_hint: request.name_hint.clone(),
+        species_hint: request.species_hint.clone(),
+        created_at: request.created_at,
+        source_turn_ids: request.source_turn_ids.clone(),
+        // 草稿没有卡体：`card.json` 不写，`{}` 只是这个类型要求一个值。
+        card: serde_json::json!({}),
+        portrait_prompt: None,
+        portrait_crop: None,
+        avatar_crop: None,
+        raw: None,
+    };
+    store.stage(&proposal)?;
+    Ok(proposal)
 }
 
 impl CardProposal {
@@ -190,6 +250,9 @@ mod tests {
     #[test]
     fn proposal_serde_round_trips() {
         let proposal = CardProposal {
+            status: ProposalStatus::Generated,
+            name_hint: None,
+            species_hint: None,
             proposal_id: "prop-1".to_string(),
             session_id: Some("sess-1".to_string()),
             caller: ProposalCaller::Chat,
@@ -212,6 +275,9 @@ mod tests {
     #[test]
     fn a_body_with_no_id_becomes_a_typed_card_once_stamped() {
         let proposal = CardProposal {
+            status: ProposalStatus::Generated,
+            name_hint: None,
+            species_hint: None,
             proposal_id: "prop-1".to_string(),
             session_id: None,
             caller: ProposalCaller::User,
@@ -243,6 +309,9 @@ mod tests {
             serde_json::json!("char_99999999"),
         );
         let proposal = CardProposal {
+            status: ProposalStatus::Generated,
+            name_hint: None,
+            species_hint: None,
             proposal_id: "prop-1".to_string(),
             session_id: None,
             caller: ProposalCaller::User,
@@ -264,6 +333,9 @@ mod tests {
     #[test]
     fn a_body_that_is_not_a_card_is_refused_at_approval() {
         let proposal = CardProposal {
+            status: ProposalStatus::Generated,
+            name_hint: None,
+            species_hint: None,
             proposal_id: "prop-1".to_string(),
             session_id: None,
             caller: ProposalCaller::User,
@@ -298,6 +370,9 @@ mod tests {
     #[test]
     fn a_manual_proposal_may_omit_session_and_source_turns() {
         let proposal = CardProposal {
+            status: ProposalStatus::Generated,
+            name_hint: None,
+            species_hint: None,
             proposal_id: "prop-2".to_string(),
             session_id: None,
             caller: ProposalCaller::User,
