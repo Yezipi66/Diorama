@@ -223,30 +223,11 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(bk)?;
-        // `seq` is the counter value the id was spelled from, not a second
-        // counter, so append order and id order can never disagree.
-        let (id, seq) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
-        Self::insert_turn(&tx, &turn, &id, seq)?;
-        // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
-        //
-        // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
-        // 的不一致——`last_reply_at` 会永远落后一拍，而窗口会把漏掉的那拍
-        // 当作"还没回复"。同一事务让 turn 和时间戳作为同一个事实落盘。
-        //
-        // 只写与这条 turn 相关的那一列。用户发言 → `last_user_message_at`，
-        // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
-        match turn.kind {
-            dio_core::memory::SourceType::UserMessage => {
-                Self::touch_session_wall_clock(&tx, &turn.session, "last_user_message_at")?;
-            }
-            dio_core::memory::SourceType::CharacterMessage => {
-                Self::touch_session_wall_clock(&tx, &turn.session, "last_reply_at")?;
-            }
-            _ => {}
-        }
+        let id = self.append_turn_in_tx(&tx, &turn)?;
         tx.commit().map_err(bk)?;
         Ok(id)
     }
+
 
     fn ensure_session(&mut self, session: &SessionId, title: &str) -> TranscriptResult<()> {
         let conn = self.conn().map_err(bk)?;
@@ -490,6 +471,60 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(bk)?;
 
+        Ok(id)
+    }
+
+    /// 在已有事务里写一条发言：铸 id、写行、推进会话墙钟。
+    ///
+    /// `append_turn` 与 `append_turn_with_attachments` 共用这一截 —— 后者只是
+    /// 在同一事务里再写附件行。两份实现会让「墙钟在哪个事务里推进」这个问题
+    /// 有两个答案。
+    fn append_turn_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        turn: &NewTurn,
+    ) -> TranscriptResult<TurnId> {
+        // `seq` is the counter value the id was spelled from, not a second
+        // counter, so append order and id order can never disagree.
+        let (id, seq) = ids::next_turn(tx, &self.prefix).map_err(bk)?;
+        Self::insert_turn(tx, turn, &id, seq)?;
+        // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
+        //
+        // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
+        // 的不一致——`last_reply_at` 会永远落后一拍，而窗口会把漏掉的那拍
+        // 当作"还没回复"。同一事务让 turn 和时间戳作为同一个事实落盘。
+        //
+        // 只写与这条 turn 相关的那一列。用户发言 → `last_user_message_at`，
+        // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
+        match turn.kind {
+            dio_core::memory::SourceType::UserMessage => {
+                Self::touch_session_wall_clock(tx, &turn.session, "last_user_message_at")?;
+            }
+            dio_core::memory::SourceType::CharacterMessage => {
+                Self::touch_session_wall_clock(tx, &turn.session, "last_reply_at")?;
+            }
+            _ => {}
+        }
+        Ok(id)
+    }
+
+    /// 用户发言连同它带的图片，**一个事务**写下去。
+    ///
+    /// 分开写会在崩溃时留下两种都说不过去的状态：有发言没图（用户明明贴了），
+    /// 或者有图没发言（图指向一条不存在的消息，之后再也挂不上去）。所以宁可
+    /// 一张图写失败就整条发言不落库 —— 用户重发一次即可，比留下半条记录好。
+    pub fn append_turn_with_attachments(
+        &mut self,
+        turn: NewTurn,
+        attachments: &[dio_core::transcript::NewAttachment],
+    ) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+        let id = self.append_turn_in_tx(&tx, &turn)?;
+        super::attachments::insert_rows(&tx, &id, attachments, 0).map_err(bk)?;
+        tx.commit().map_err(bk)?;
         Ok(id)
     }
 

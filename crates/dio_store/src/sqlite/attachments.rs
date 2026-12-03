@@ -37,6 +37,36 @@ fn row_to_attachment(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnAttachment
     })
 }
 
+/// 在已有事务里写附件行，`next` 是这条发言的下一个 `ordinal`。
+///
+/// 抽出来是因为有两个写入方：单独补附件（`attach_to_turn`），和「发言 + 附件」
+/// 同一个事务（`append_turn_with_attachments`）。两处各写一份 SQL 迟早分叉 ——
+/// 分叉的表现是同一句话里的图顺序在一处对、另一处错。
+pub(super) fn insert_rows(
+    tx: &rusqlite::Transaction<'_>,
+    turn: &TurnId,
+    items: &[NewAttachment],
+    next: i64,
+) -> Result<(), StoreError> {
+    for (offset, item) in items.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO turn_attachments (turn, ordinal, path, sha256, media_type, width, height) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                turn.as_str(),
+                next + offset as i64,
+                item.path,
+                item.sha256,
+                item.media_type,
+                item.width as i64,
+                item.height as i64,
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(format!("attach image: {e}")))?;
+    }
+    Ok(())
+}
+
 impl SqliteCharacterMemoryRepository {
     /// 给一条发言追加若干张图，返回写入后的完整列表（含本次追加的）。
     ///
@@ -63,22 +93,7 @@ impl SqliteCharacterMemoryRepository {
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
 
-        for (offset, item) in items.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO turn_attachments (turn, ordinal, path, sha256, media_type, width, height) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    turn.as_str(),
-                    next + offset as i64,
-                    item.path,
-                    item.sha256,
-                    item.media_type,
-                    item.width as i64,
-                    item.height as i64,
-                ],
-            )
-            .map_err(|e| StoreError::Sqlite(format!("attach image: {e}")))?;
-        }
+        insert_rows(&tx, turn, items, next)?;
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
 
         self.attachments_for_turn(turn)
@@ -239,6 +254,55 @@ mod tests {
         assert_eq!(map.len(), 1, "没有附件的发言不出现");
         assert_eq!(map.get(with.as_str()).map(Vec::len), Some(1));
         assert_eq!(map.get(without.as_str()), None);
+    }
+
+    /// 发言与附件同一个事务：写下去之后两者都在，且轮次只有一条。
+    #[test]
+    fn a_turn_and_its_images_land_together() {
+        let (mut r, _dir) = repo();
+        let turn = r
+            .append_turn_with_attachments(
+                NewTurn::new(
+                    SessionId::new(SESSION),
+                    CharacterId::new("user_00000001"),
+                    SourceType::UserMessage,
+                    "看看这两张",
+                )
+                .expect("valid turn"),
+                &[image("a.png"), image("b.png")],
+            )
+            .expect("append with images");
+
+        let images = r.attachments_for_turn(&turn).expect("read");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].ordinal, 0, "顺序从 0 开始");
+        assert_eq!(images[1].ordinal, 1);
+
+        // 轮次只有一条：附件不是第二条发言。
+        let recent = r
+            .recent_turns(&SessionId::new(SESSION), 10)
+            .expect("recent");
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id.as_str(), turn.as_str());
+    }
+
+    /// 不带附件时与普通 append 等价 —— 现有路径逐字不变。
+    #[test]
+    fn appending_without_images_is_the_plain_append() {
+        let (mut r, _dir) = repo();
+        let turn = r
+            .append_turn_with_attachments(
+                NewTurn::new(
+                    SessionId::new(SESSION),
+                    CharacterId::new("user_00000001"),
+                    SourceType::UserMessage,
+                    "没有图",
+                )
+                .expect("valid turn"),
+                &[],
+            )
+            .expect("append");
+        assert!(r.attachments_for_turn(&turn).expect("read").is_empty());
     }
 
     #[test]
