@@ -234,6 +234,17 @@ impl SqliteCharacterMemoryRepository {
 
         out.proposals = run(&tx, "proposals", "DELETE FROM proposals WHERE session = ?1")?;
         out.memories = run(&tx, "memories", "DELETE FROM memories WHERE session = ?1")?;
+        // 附件必须先于发言删：它没有 session 列，只能靠 `turn` 指回本世界的发言。
+        // 顺序反了就会留下指向已不存在发言的孤儿行 —— 之后再无人能找出它们属于
+        // 哪个世界。
+        //
+        // 不计入 `out`：附件是一条发言的一部分，删除回执里单独报「删了 N 张图」
+        // 只会让人以为那是另一类实体。
+        tx.execute(
+            "DELETE FROM turn_attachments WHERE turn IN (SELECT id FROM turns WHERE session = ?1)",
+            params![session],
+        )
+        .map_err(|e| StoreError::Sqlite(format!("delete turn_attachments: {e}")))?;
         out.turns = run(&tx, "turns", "DELETE FROM turns WHERE session = ?1")?;
 
         // 其余按 session 列记的表。清单来自 `tmp/task54_tables.md`，逐张核对过

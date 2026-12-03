@@ -1,6 +1,7 @@
 //! SQLite-backed [`CharacterMemoryRepository`] (B6b) and
 //! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
 
+mod attachments;
 mod card_revisions;
 /// 清单第 9 项：删卡时把角色从所有世界撤下。
 mod cast_removal;
