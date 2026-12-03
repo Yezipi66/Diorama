@@ -22,7 +22,15 @@
 | 手动（角色管理器「生成角色」按钮） | 一句设想 + 重要等级（+ 可选名字/物种） | 有会话就带上 |
 | LLM 调用（chat/director 的工具 `request_card_generation`） | `intent` + `importance` | 必带 |
 
-两个入口调用**同一个**车卡 LLM role（`Role::card()`），走同一条生成 + 暂存 + 审批链路。
+两个入口调用**同一个**车卡 LLM role（`Role::card()`），但**路径不同**：
+
+```
+角色     → 提请求 → 软件用户编辑草稿并点「生成」→ 已生成 → 预览/编辑 → 保存或丢弃
+软件用户 →          直接「生成」              → 已生成 → 预览/编辑 → 保存或丢弃
+```
+
+角色那条多一道「批准」，因为花钱的决定不该由角色做。批准落成「点生成」这个动作，
+没有单独的批准按钮（见 §4）。
 
 ## 3. 提案与暂存布局
 
@@ -55,16 +63,30 @@
 ```
 
 - **列表**：扫 `.pending/`，不进正式 `list_characters`。
-- **版本水位**：`.pending/` 阶段不碰版本链；只有「同意」落盘时才 `seed_baseline` 记 v0。
+- **版本水位**：`.pending/` 阶段不碰版本链；只有**保存落盘**时才 `seed_baseline` 记 v0。
 
-## 4. 审批（查看 / 同意 / 拒绝 / 同意并加入世界）
+## 4. 两阶段：草稿 → 已生成
 
-- **查看**：打开 tmp 卡 = 复用新建角色卡的 draft 表单（`frontend/src/layout/CharacterManager.tsx` 的 `saveEdit` 草稿路径），只读 + 裁剪可调。
-- **同意**：前端把派生的 portrait/avatar data URL + 裁剪框交来 → `mint_id(dir, IdNamespace::Cast)` → 写 `<cards>/{id}.json`（`character_id` 与 `extensions.*_ref` 改成真名）→ 三件资产落 `<cards>/{id}_raw.png` / `_portrait.png` / `_avatar.png` → `seed_baseline` 记 v0 → 删 `.pending/`。仅进卡片库。
-- **拒绝**：删 `.pending/`。
-- **同意并加入世界**（可选）：同意 + `add_character_to_session`（`frontend/src-tauri/src/lib.rs`）。注意该命令会**重启当前对话**（`ChatSession::start`），是重动作。
+**一条提案是一张已填好、未提交的表单**，不是已经生成好的卡。状态只有两态：
 
-**加入世界 ≠ 登场**：入册（roster）后角色仍不自动出场；出场要导演/用户 @点名（`parse_mentions` / `decide`）。旁白点名**未建**——代码里明确 narrator 无 binding、无 turn、不能是 `CharacterId`（`crates/dio_core/src/session/ids.rs`），是设计边界，不在本轮。
+| 阶段 | `.pending/` 里有 | 界面 | 出口 |
+|---|---|---|---|
+| 草稿（待批准） | `meta.json`（意图 / 重要性 / 提示） | 编辑表单，字段由意图预填 | 编辑 / 拒绝 |
+| 已生成（待确认） | 上面 + `card.json` / `raw.png` | 复用新建角色那一套（预览 / 编辑 / 立绘） | 保存 / 丢弃 |
+
+- **没有「同意」按钮。** 进入编辑等于不拒绝；编辑界面里的「生成」才是同意，也是整条链上**唯一花钱且不可逆**的动作。
+- **逃生口**：点「生成」之前随时退出，都回到草稿，状态与进去之前一样；点「生成」之后退出，卡停在已生成态，不回草稿 —— 回去会让用户再点一次生成、再花一次钱。
+- **保存才发号**：`.pending/` 里没有 `character_id`（见 §3），`mint_id` 只在保存那一步。
+- **两条路径在「已生成」合流**：角色路径多一道「编辑草稿并生成」，软件用户路径直接生成；从预览 / 编辑往后，界面与出口完全相同。
+- **一套组件、两个状态，不是两套页面**：字段表、校验、立绘、裁剪共用；差异只有三处 —— 数据来源、页脚动作（生成 / 保存·丢弃）、来源提示（谁提的、从哪个世界提的）。
+- **保存的去向是一个选项，不是两个按钮**：只进角色库，或同时加入当前世界（后者会重启对话，见下）。
+
+## 4.1 保存与拒绝
+
+- **保存**：前端把派生的 portrait/avatar data URL + 裁剪框交来 → `mint_id(dir, IdNamespace::Cast)` → 写 `<cards>/{id}.json`（`character_id` 与 `extensions.*_ref` 改成真名）→ 三件资产落 `<cards>/{id}_raw.png` / `_portrait.png` / `_avatar.png` → `seed_baseline` 记 v0 → 删 `.pending/`。
+- **丢弃**：删 `.pending/`。界面上要写清不可恢复：钱已经花过，这张卡不会再见。
+- **同时加入世界**（可选）：保存 + `add_character_to_session`。该命令会**重启当前对话**（`ChatSession::start`），是重动作。
+
 
 ## 5. 车卡 LLM 调用
 
