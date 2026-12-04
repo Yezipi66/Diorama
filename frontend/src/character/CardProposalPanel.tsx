@@ -7,14 +7,16 @@
  * 先把意图摆进来，用户打开它、改两行、再决定要不要花这笔钱；软件用户自己点「生成」
  * 的那条路，落到这里时字段已经由模型填满了。
  *
- * 两态与出口：
+ * 两态与出口，**两种界面各管一态**：
  *
- * - **草稿**：只有意图与参数。出口是「生成」（唯一花钱且不可逆）与「拒绝」。
- * - **已生成**：卡体在 `.pending/` 里。出口是「保存」（带发号落盘）与「丢弃」。
+ * - **草稿**：只有意图与参数。审阅它用的是「生成角色」那个对话框（同一套四行输入，
+ *   预填好）—— 本面板只给两个出口：「审阅」与「拒绝」。点「审阅」把提案交给宿主
+ *   打开对话框，批准确认就在那里（那是唯一花钱的动作）。
+ * - **已生成**：卡体在 `.pending/` 里。展开就是新建角色那一套字段行，出口是「保存」
+ *   （带发号落盘）与「丢弃」。
  *
- * 改过的值两条路都要能落进去：草稿改的是输入（意图 / 等级 / 提示），走
- * `fillCardDraft` 的 `edits`；成品改的是字段，走 `approveCardProposal` 的 `edits`。
- * 少了这一段，界面就变成「改了保存不上」。
+ * 为什么不在这里再画一遍草稿的四行输入：同一个请求字段有两份实现，就一定会分叉
+ * （占位文案、等级选项、必填校验）。草稿归对话框，成品归字段行，各一份。
  */
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -27,7 +29,7 @@ import {
   type CardProposalDto,
 } from "../api";
 import { CARD_FIELDS, type CharacterCardData } from "../character/types";
-import { AutoTextarea, CardFieldRow } from "../character/CardFieldRow";
+import { CardFieldRow } from "../character/CardFieldRow";
 import {
   DEFAULT_AVATAR_CROP,
   bakePortraitCrop,
@@ -53,23 +55,6 @@ const CALLER_LABELS: Record<CardProposalDto["caller"], string> = {
   director: "导演",
 };
 
-/** 草稿上可以改的四行输入。 */
-interface DraftInputs {
-  intent: string;
-  importance: CardProposalDto["importance"];
-  nameHint: string;
-  speciesHint: string;
-}
-
-function draftInputsOf(p: CardProposalDto): DraftInputs {
-  return {
-    intent: p.intent,
-    importance: p.importance,
-    nameHint: p.name_hint ?? "",
-    speciesHint: p.species_hint ?? "",
-  };
-}
-
 /** 成品卡体的当前输入：一开始就是卡里写的那一版。 */
 function cardValuesOf(p: CardProposalDto): Record<string, string> {
   const body = p.card as CharacterCardData;
@@ -82,9 +67,16 @@ export interface CardProposalPanelProps {
   cardsDir: string;
   onApproved?: (characterId: string) => void;
   onClose?: () => void;
+  /**
+   * 审阅一张草稿：交给宿主的「生成角色」对话框，用同一套四行输入并预填好。
+   *
+   * 面板**不自己画**那四行。同一个请求字段有两份实现就一定会分叉（占位的说法、
+   * 等级的选项、必填的判定），而分叉的结果是「面板里能改，生成时不算数」。
+   */
+  onReviewDraft: (proposal: CardProposalDto) => void;
 }
 
-export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposalPanelProps) {
+export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft }: CardProposalPanelProps) {
   const [proposals, setProposals] = useState<CardProposalDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -99,8 +91,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
   const [cropsById, setCropsById] = useState<Record<string, { portraitCrop?: RectCrop; avatarCrop?: AvatarCrop }>>({});
   // 当前开着的裁剪器：哪条提案 + 立绘（false）还是头像（true）。
   const [editor, setEditor] = useState<{ proposalId: string; square: boolean } | null>(null);
-  // 展开时才初始化：草稿的四行输入、成品的字段值。只留改过的那一份。
-  const [draftInputs, setDraftInputs] = useState<Record<string, DraftInputs>>({});
+  // 展开时才初始化成品字段值。只留改过的那一份。
   const [cardValues, setCardValues] = useState<Record<string, Record<string, string>>>({});
   /**
    * 保存时是否同时把新角色加入当前世界。
@@ -129,27 +120,18 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
   /**
    * 把草稿变成成品：**唯一花钱且不可逆**的动作。
    *
-   * 带上展开态里改过的输入。成功后草稿被消耗、列表里换成成品（id 会变），刷新即可；
-   * 失败时草稿原样留着 —— 改过的输入也已经存回草稿，可以再点一次。
+   * 成功后草稿被消耗、列表里换成成品（id 会变），刷新即可。失败时草稿原样留着，
+   * 可以再点一次。
    */
   const generate = useCallback(
-    async (proposalId: string, inputs: DraftInputs | undefined) => {
+    async (proposalId: string) => {
       setBusyId(proposalId);
       setError(null);
       setNotice(null);
       try {
-        await fillCardDraft(
-          cardsDir,
-          proposalId,
-          inputs
-            ? {
-                intent: inputs.intent,
-                importance: inputs.importance,
-                nameHint: inputs.nameHint.trim() || undefined,
-                speciesHint: inputs.speciesHint.trim() || undefined,
-              }
-            : undefined,
-        );
+        // 不带改动：手上的输入就是提案里那一份。要改先「审阅」——改在对话框里做，
+        // 那里才有唯一的四行输入实现，改完 `fill_draft` 会把改动存回草稿再生成。
+        await fillCardDraft(cardsDir, proposalId);
         setNotice("角色卡已生成");
         await refresh();
       } catch (e) {
@@ -169,11 +151,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
       }
       setViewingId(p.proposal_id);
       // 展开就装填入场值：之后所有改动都在这份内存里，不碰盘。
-      if (p.status === "draft") {
-        setDraftInputs((m) => (m[p.proposal_id] ? m : { ...m, [p.proposal_id]: draftInputsOf(p) }));
-      } else {
-        setCardValues((m) => (m[p.proposal_id] ? m : { ...m, [p.proposal_id]: cardValuesOf(p) }));
-      }
+      setCardValues((m) => (m[p.proposal_id] ? m : { ...m, [p.proposal_id]: cardValuesOf(p) }));
       if (rawById[p.proposal_id] !== undefined) return;
       setRawLoadingId(p.proposal_id);
       setError(null);
@@ -309,7 +287,6 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
           const isDraft = p.status === "draft";
           // 提案卡体没有 character_id；占位 id 只为复用 CARD_FIELDS 的渲染。
           const body: CharacterCardData = { ...p.card, character_id: `proposal-${p.proposal_id}` };
-          const inputs = draftInputs[p.proposal_id];
           const values = cardValues[p.proposal_id];
           return (
             <div key={p.proposal_id} style={{ borderTop: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
@@ -324,22 +301,24 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                   {isDraft ? (
                     <>
-                      {/* 草稿：还没有卡体。两个出口 —— 编辑（展开）与决定花钱。
-                          没有「同意」：进编辑本身就等于不拒绝。 */}
+                      {/* 草稿：还没有卡体。出口是「审阅」（把这张提案交给「生成角色」
+                          对话框，同一套四行输入，预填好）与「拒绝」。「生成」是审阅之后
+                          那一步的快捷方式：不打算改就不必先打开对话框。
+                          没有「同意」——花钱的动作只有一个，就是「生成」。 */}
                       <span style={{ fontSize: 10, color: "var(--primary)" }}>草稿</span>
                       <button
                         className="cm-btn"
                         style={{ padding: "3px 10px", fontSize: 11 }}
                         disabled={busy}
-                        onClick={() => void toggleView(p)}
+                        onClick={() => onReviewDraft(p)}
                       >
-                        {expanded ? "收起" : "编辑"}
+                        审阅
                       </button>
                       <button
                         className="cm-btn-accent"
                         style={{ padding: "3px 10px", fontSize: 11 }}
                         disabled={busy}
-                        onClick={() => void generate(p.proposal_id, draftInputs[p.proposal_id])}
+                        onClick={() => void generate(p.proposal_id)}
                       >
                         生成
                       </button>
@@ -397,77 +376,9 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
                   )}
                 </div>
               </div>
-              {expanded && (
+              {expanded && !isDraft && (
                 <div style={{ padding: "0 14px 10px" }}>
-                  {isDraft ? (
-                    <div className="flex flex-col gap-2" style={{ padding: "6px 0" }}>
-                      <div className="cm-row">
-                        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 84 }}>设想</span>
-                        <AutoTextarea
-                          value={inputs?.intent ?? p.intent}
-                          onChange={(e) =>
-                            setDraftInputs((m) => ({
-                              ...m,
-                              [p.proposal_id]: { ...(m[p.proposal_id] ?? draftInputsOf(p)), intent: e.target.value },
-                            }))
-                          }
-                          rows={2}
-                          className="cm-input flex-1"
-                          style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--font-serif)" }}
-                        />
-                      </div>
-                      <div className="cm-row">
-                        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 84 }}>重要等级</span>
-                        <select
-                          value={inputs?.importance ?? p.importance}
-                          onChange={(e) =>
-                            setDraftInputs((m) => ({
-                              ...m,
-                              [p.proposal_id]: {
-                                ...(m[p.proposal_id] ?? draftInputsOf(p)),
-                                importance: e.target.value as CardProposalDto["importance"],
-                              },
-                            }))
-                          }
-                          className="cm-input cm-select flex-1"
-                          style={{ padding: "4px 8px", fontSize: 12 }}
-                        >
-                          {(Object.keys(IMPORTANCE_LABELS) as CardProposalDto["importance"][]).map((value) => (
-                            <option key={value} value={value}>{IMPORTANCE_LABELS[value]}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="cm-row">
-                        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 84 }}>名字提示</span>
-                        <input
-                          value={inputs?.nameHint ?? p.name_hint ?? ""}
-                          onChange={(e) =>
-                            setDraftInputs((m) => ({
-                              ...m,
-                              [p.proposal_id]: { ...(m[p.proposal_id] ?? draftInputsOf(p)), nameHint: e.target.value },
-                            }))
-                          }
-                          className="cm-input flex-1"
-                          style={{ padding: "5px 8px", fontSize: 12 }}
-                        />
-                      </div>
-                      <div className="cm-row">
-                        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 84 }}>物种提示</span>
-                        <input
-                          value={inputs?.speciesHint ?? p.species_hint ?? ""}
-                          onChange={(e) =>
-                            setDraftInputs((m) => ({
-                              ...m,
-                              [p.proposal_id]: { ...(m[p.proposal_id] ?? draftInputsOf(p)), speciesHint: e.target.value },
-                            }))
-                          }
-                          className="cm-input flex-1"
-                          style={{ padding: "5px 8px", fontSize: 12 }}
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    CARD_FIELDS.map((f) => (
+                    {CARD_FIELDS.map((f) => (
                       <CardFieldRow
                         key={f.path}
                         spec={f}
@@ -483,8 +394,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
                           }))
                         }
                       />
-                    ))
-                  )}
+                    ))}
                   {rawLoadingId === p.proposal_id ? (
                     <div style={{ padding: "6px 0", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>读取原图…</div>
                   ) : rawById[p.proposal_id] ? (

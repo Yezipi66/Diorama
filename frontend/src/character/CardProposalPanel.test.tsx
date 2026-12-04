@@ -78,7 +78,7 @@ beforeEach(() => {
 
 describe("CardProposalPanel", () => {
   it("渲染提案的名字与意图", async () => {
-    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} />);
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
 
     await waitFor(() => {
       expect(screen.getByText("林晚")).toBeTruthy();
@@ -87,7 +87,7 @@ describe("CardProposalPanel", () => {
   });
 
   it("无原图：点「保存」按 cardsDir + proposal_id 纯文本批准", async () => {
-    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} />);
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
 
     await waitFor(() => {
       expect(screen.getByText("林晚")).toBeTruthy();
@@ -112,7 +112,7 @@ describe("CardProposalPanel", () => {
     vi.mocked(listCardProposals).mockResolvedValueOnce([rawProposal]);
     vi.mocked(getCardProposalRaw).mockResolvedValue("data:image/png;base64,RAW");
 
-    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} />);
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
 
     await waitFor(() => {
       expect(screen.getByText("林晚")).toBeTruthy();
@@ -143,7 +143,7 @@ describe("CardProposalPanel", () => {
   });
 
   it("点「拒绝」按 cardsDir + proposal_id 拒绝", async () => {
-    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} />);
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
 
     await waitFor(() => {
       expect(screen.getByText("林晚")).toBeTruthy();
@@ -175,28 +175,41 @@ describe("草稿态的提案", () => {
     vi.mocked(listCardProposals).mockResolvedValue([draft]);
   });
 
-  it("草稿只有「生成」与「拒绝」，没有「查看」", async () => {
-    render(<CardProposalPanel cardsDir="/cards" />);
+  it("草稿的出口是「审阅」「生成」「拒绝」，没有「查看」与「保存」", async () => {
+    render(<CardProposalPanel cardsDir="/cards" onReviewDraft={() => {}} />);
     expect(await screen.findByText("草稿")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "审阅" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "生成" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "拒绝" })).toBeTruthy();
+    // 「查看」是成品那一侧的展开态：草稿没有卡体可看。
     expect(screen.queryByRole("button", { name: "查看" })).toBeNull();
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
   });
 
+  it("「审阅」把提案交给宿主 —— 四行输入由「生成角色」对话框实现，面板不再画一份", async () => {
+    const onReviewDraft = vi.fn();
+    render(<CardProposalPanel cardsDir="/cards" onReviewDraft={onReviewDraft} />);
+    fireEvent.click(await screen.findByRole("button", { name: "审阅" }));
+    expect(onReviewDraft).toHaveBeenCalledTimes(1);
+    expect(onReviewDraft.mock.calls[0][0]).toMatchObject({
+      proposal_id: "prop_draft",
+      intent: "一个在渡口等人的信使",
+    });
+  });
+
   it("点「生成」把这张草稿变成成品", async () => {
     const { fillCardDraft } = await import("../api");
-    render(<CardProposalPanel cardsDir="/cards" />);
+    render(<CardProposalPanel cardsDir="/cards" onReviewDraft={() => {}} />);
     const button = await screen.findByRole("button", { name: "生成" });
     fireEvent.click(button);
-    // 没展开过（没改输入）时第三项是 `undefined`：后端按草稿原样生成。
+    // 不带改动：手上的输入就是提案里那一份。要改先「审阅」，改在对话框里做。
     await waitFor(() =>
-      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith("/cards", "prop_draft", undefined),
+      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith("/cards", "prop_draft"),
     );
   });
 
   it("草稿没有卡体时也能显示意图，用户知道自己在批什么", async () => {
-    render(<CardProposalPanel cardsDir="/cards" />);
+    render(<CardProposalPanel cardsDir="/cards" onReviewDraft={() => {}} />);
     expect(await screen.findByText("一个在渡口等人的信使")).toBeTruthy();
   });
 });
@@ -215,7 +228,7 @@ describe("展开后改的值", () => {
   });
 
   it("成品：改姓名，保存时把这一处交出去", async () => {
-    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} />);
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onReviewDraft={() => {}} />);
     await waitFor(() => expect(screen.getByText("林晚")).toBeTruthy());
 
     fireEvent.click(screen.getByText("查看"));
@@ -236,29 +249,4 @@ describe("展开后改的值", () => {
     );
   });
 
-  it("草稿：改设想，生成时把改过的那一句交出去", async () => {
-    const { fillCardDraft } = await import("../api");
-    const draft: CardProposalDto = {
-      ...proposal,
-      proposal_id: "prop_draft",
-      status: "draft",
-      intent: "一个在渡口等人的信使",
-      card: {} as CharacterCardData,
-    };
-    vi.mocked(listCardProposals).mockResolvedValue([draft]);
-
-    render(<CardProposalPanel cardsDir="/cards" />);
-    fireEvent.click(await screen.findByText("编辑"));
-    const intentBox = await screen.findByDisplayValue("一个在渡口等人的信使");
-    fireEvent.change(intentBox, { target: { value: "一个在渡口等了三天的信使" } });
-    fireEvent.click(screen.getByRole("button", { name: "生成" }));
-
-    await waitFor(() =>
-      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith(
-        "/cards",
-        "prop_draft",
-        expect.objectContaining({ intent: "一个在渡口等了三天的信使" }),
-      ),
-    );
-  });
 });

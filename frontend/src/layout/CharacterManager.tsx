@@ -27,10 +27,12 @@ import {
   deleteCharacterRelationship,
   updateCharacterInterior,
   createCharacter,
+  fillCardDraft,
   generateUserCard,
   requestCardGeneration,
   saveCharacterPortrait,
   getRoleWorld,
+  type CardProposalDto,
   type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
@@ -264,9 +266,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
      * 与去向（角色进提案、用户卡直接落盘）。所以它是一个选择，不是第二张表单。
      */
     kind: "character" | "user";
+    /**
+     * 非空时这个对话框是在**审阅一张草稿**，不是新提一个请求。
+     *
+     * 同一个对话框承担两件事，因为它们要填的是同一套四行输入：从面板点「审阅」
+     * 进来时预填提案里的值、提交调 `fillCardDraft`（批准 = 花钱）；从「生成角色」
+     * 按钮进来时字段是空的、提交调 `requestCardGeneration` 或 `generateUserCard`。
+     */
+    proposalId?: string;
   }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
   const [proposalPanelOpen, setProposalPanelOpen] = useState(false);
+  // 面板挂载时读一次清单。改了清单的入口（审阅草稿点了生成）改这个数让它重挂。
+  const [proposalKey, setProposalKey] = useState(0);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [diff, setDiff] = useState<Array<{ field: string; label: string; before: string; after: string }>>([]);
   const [editing, setEditing] = useState(false);
@@ -375,6 +387,21 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     setGenBusy(true);
     setError(null);
     try {
+      if (genForm.proposalId) {
+        // 审阅草稿的出口：批准 = 生成 = 花钱。改过的四行随 `fill_draft` 存回草稿再生成。
+        await fillCardDraft(cardsDir, genForm.proposalId, {
+          intent,
+          importance: genForm.importance,
+          nameHint: genForm.nameHint.trim() || undefined,
+          speciesHint: genForm.speciesHint.trim() || undefined,
+        });
+        setNotice("角色卡已生成，可以在「角色卡提案」里查看后保存");
+        setGenFormOpen(false);
+        // 面板挂载时读一次清单；用 key 重挂让它看到新生成的那一条。
+        setProposalKey((k) => k + 1);
+        setProposalPanelOpen(true);
+        return;
+      }
       if (genForm.kind === "user") {
         // 用户卡直接落盘：它不进世界名册、没有谁需要批准。生成即入库，不合意再改。
         const id = await generateUserCard(
@@ -405,6 +432,26 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       setGenBusy(false);
     }
   }, [cardsDir, genForm]);
+
+  /**
+   * 审阅一张草稿：把四行输入预填进「生成角色」对话框。
+   *
+   * 面板不自己画那四行，所以这里是草稿唯一的审阅入口。生成对象固定为「角色」：
+   * 草稿是角色或导演提的，用户卡那条路没有草稿（自己花钱、自己决定，不用批准）。
+   */
+  const reviewDraft = useCallback((p: CardProposalDto) => {
+    setGenForm({
+      intent: p.intent,
+      importance: p.importance,
+      nameHint: p.name_hint ?? "",
+      speciesHint: p.species_hint ?? "",
+      kind: "character",
+      proposalId: p.proposal_id,
+    });
+    setError(null);
+    setNotice(null);
+    setGenFormOpen(true);
+  }, []);
 
   // 立绘 / 主题色
   // 立绘读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
@@ -1389,10 +1436,17 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             }}
           >
             <div style={{ fontSize: 14, fontWeight: 600 }}>
-              {genForm.kind === "user" ? "生成用户" : "生成角色"}
+              {genForm.proposalId ? "审阅角色卡提案" : genForm.kind === "user" ? "生成用户" : "生成角色"}
             </div>
-            {/* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与
-                去向（角色进提案、用户卡直接落盘）。 */}
+            {genForm.proposalId ? (
+              /* 审阅一张草稿：生成对象由提案决定（角色或导演提的），不在这里选。 */
+              <p style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 70%, transparent)" }}>
+                这是一张待批准的提案。下面的四行可以在生成前改；点「生成」才真的花这笔钱，
+                生成后还要在提案里看过再保存。
+              </p>
+            ) : (
+            /* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与
+                去向（角色进提案、用户卡直接落盘）。 */
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>生成对象</label>
               <select
@@ -1411,6 +1465,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 用户卡不进世界名册，生成后直接入角色库；角色卡先生成提案，看过之后再决定保存。
               </p>
             </div>
+            )}
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>意图（必填）</label>
               <textarea
@@ -1476,7 +1531,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 disabled={genBusy || !cardsDir}
                 onClick={() => void submitCardGeneration()}
               >
-                {genBusy ? "生成中…" : "提交"}
+                {genBusy ? "生成中…" : genForm.proposalId ? "生成" : "提交"}
               </button>
             </div>
           </div>
@@ -1510,9 +1565,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             }}
           >
             <CardProposalPanel
+              key={proposalKey}
               cardsDir={cardsDir}
               onApproved={(id) => onSelect(id)}
               onClose={() => setProposalPanelOpen(false)}
+              onReviewDraft={reviewDraft}
             />
           </div>
         </div>
