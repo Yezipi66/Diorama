@@ -219,6 +219,46 @@ describe("草稿态的提案", () => {
 // 面板与角色管理页共用同一套字段行（`CardFieldRow`）。既然人是在界面上改的，
 // 「保存」就必须把那一版交出去；否则界面说改了、卡里还是旧的。
 
+// ── 导不导入由来源决定 ──────────────────────────────────────────────────
+//
+// owner 的图：G → H{通过导演提案生成} → 是：默认把角色导入当前对话 / 否：只创建卡，
+// 导入是之后的显式动作。判据是提案自己的 `caller`，不是保存时的一个勾选。
+
+describe("保存时导不导入世界", () => {
+  beforeEach(() => {
+    vi.mocked(getCardProposalRaw).mockResolvedValue("");
+  });
+
+  it("导演来源：保存走「保存并加入世界」，且不给取消的开关", async () => {
+    vi.mocked(listCardProposals).mockResolvedValue([{ ...proposal, caller: "director" }]);
+    const { approveAndJoin } = await import("../api");
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onReviewDraft={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText("林晚")).toBeTruthy());
+    // 生效时机写在按钮旁边，不是等保存完才知道。
+    expect(screen.getByText("导演提案：保存后自动导入本世界")).toBeTruthy();
+    expect(screen.queryByLabelText("同时加入当前世界")).toBeNull();
+
+    fireEvent.click(screen.getByText("保存"));
+    await waitFor(() => expect(approveAndJoin).toHaveBeenCalled());
+    expect(approveCardProposal).not.toHaveBeenCalled();
+  });
+
+  it("角色/用户来源：保存只入库，不碰当前世界", async () => {
+    // `clearAllMocks` 不清实现：上一条把清单钉在导演来源上了，这里要显式改回来。
+    vi.mocked(listCardProposals).mockResolvedValue([proposal]);
+    const { approveAndJoin } = await import("../api");
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onReviewDraft={() => {}} />);
+
+    await waitFor(() => expect(screen.getByText("林晚")).toBeTruthy());
+    expect(screen.queryByText("导演提案：保存后自动导入本世界")).toBeNull();
+    fireEvent.click(screen.getByText("保存"));
+
+    await waitFor(() => expect(approveCardProposal).toHaveBeenCalled());
+    expect(approveAndJoin).not.toHaveBeenCalled();
+  });
+});
+
 describe("展开后改的值", () => {
   // 上一组把列表钉在草稿上了：`clearAllMocks` 只清调用记录，不清实现。
   beforeEach(() => {

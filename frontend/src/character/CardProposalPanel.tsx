@@ -93,13 +93,6 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
   const [editor, setEditor] = useState<{ proposalId: string; square: boolean } | null>(null);
   // 展开时才初始化成品字段值。只留改过的那一份。
   const [cardValues, setCardValues] = useState<Record<string, Record<string, string>>>({});
-  /**
-   * 保存时是否同时把新角色加入当前世界。
-   *
-   * 一个勾选，不是第二个按钮：两阶段统一之后，「入库」与「入库并加入世界」是同一个
-   * 动作的两种去向，摆成两个按钮会让人以为它们是两件事。
-   */
-  const [joinWorld, setJoinWorld] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -184,7 +177,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
   );
 
   const act = useCallback(
-    async (p: CardProposalDto, action: "approve" | "reject" | "join") => {
+    async (p: CardProposalDto, action: "approve" | "reject") => {
       const proposalId = p.proposal_id;
       setBusyId(proposalId);
       setError(null);
@@ -226,14 +219,18 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
           const edits = CARD_FIELDS.filter((f) => (values[f.path] ?? f.read(body)) !== f.read(body)).map(
             (f) => ({ field: f.path, value: f.write(values[f.path] ?? f.read(body)) }),
           );
-          const newId =
-            action === "approve"
-              ? await approveCardProposal(cardsDir, proposalId, portrait, avatar, portraitCrop, avatarCrop, edits)
-              : await approveAndJoin(cardsDir, proposalId, portrait, avatar, portraitCrop, avatarCrop, edits);
+          //  导不导入由**提案来源**决定，不是保存时的一个勾选：
+          //  导演提的是「这一场缺这个人」，导入是那条链的一部分，不给取消；
+          //  角色提的与软件用户自按的只创建卡，导入是之后显式的动作（角色管理页
+          //  的「导入到本世界」）。一个勾选框会让前一条链随时断掉。
+          const fromDirector = p.caller === "director";
+          const newId = fromDirector
+            ? await approveAndJoin(cardsDir, proposalId, portrait, avatar, portraitCrop, avatarCrop, edits)
+            : await approveCardProposal(cardsDir, proposalId, portrait, avatar, portraitCrop, avatarCrop, edits);
           setNotice(
-            action === "approve"
-              ? `已保存，新角色：${newId}`
-              : `已保存并加入世界，对话已用新角色重启：${newId}`,
+            fromDirector
+              ? `已保存并导入本世界，新角色：${newId}`
+              : `已保存，新角色：${newId}`,
           );
           onApproved?.(newId);
         }
@@ -340,27 +337,17 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
                       >
                         {expanded ? "收起" : "查看"}
                       </button>
-                      <label
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 4,
-                          fontSize: 10,
-                          color: "var(--muted-foreground)",
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={joinWorld}
-                          onChange={(e) => setJoinWorld(e.target.checked)}
-                        />
-                        同时加入当前世界
-                      </label>
+                      {p.caller === "director" && (
+                        //  生效时机要说在前面：这条保存会连带重启对话。
+                        <span style={{ fontSize: 10, color: "var(--muted-foreground)" }}>
+                          导演提案：保存后自动导入本世界
+                        </span>
+                      )}
                       <button
                         className="cm-btn-accent"
                         style={{ padding: "3px 10px", fontSize: 11 }}
                         disabled={busy}
-                        onClick={() => void act(p, joinWorld ? "join" : "approve")}
+                        onClick={() => void act(p, "approve")}
                       >
                         保存
                       </button>
