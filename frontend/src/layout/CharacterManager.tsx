@@ -235,6 +235,18 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     [exchangeTab, selectedId],
   );
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
+  /**
+   * 当前选中的是玩家人格卡。
+   *
+   * 判据是 id 前缀：角色与人格共用一个计数器、两套命名空间（`char_` / `user_`），
+   * 前缀就是身份，不需要再查一次库。
+   */
+  const selectedIsUser = selectedId?.startsWith("user_") ?? false;
+  // 换到人格卡时那个 tab 就不存在了，停在它上面会让内容区渲染一栏没有对应标签的
+  // 状态。切回「角色卡」——那是人格卡唯一有内容的一栏。
+  useEffect(() => {
+    if (selectedIsUser && activeTab === "state") setActiveTab("card");
+  }, [selectedIsUser, activeTab]);
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
   const [roster, setRoster] = useState<SessionRosterEntryDto[]>([]);
@@ -1167,7 +1179,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 
                 {/* Tab */}
                 <div className="flex border-b" style={{ padding: "0 20px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)", background: "transparent" }}>
-                  {(["state", "card"] as const).map((tab) => (
+                  {/* 人格卡没有「角色状态」：情绪、关系、内在、冷启动都是角色参与回合
+                      结算的产物，玩家不参与结算。留着那一栏只会显示一套永远不动的状态。 */}
+                  {(["state", "card"] as const)
+                    .filter((tab) => !selectedIsUser || tab !== "state")
+                    .map((tab) => (
                     <div
                       key={tab}
                       onClick={() => setActiveTab(tab)}
