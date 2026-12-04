@@ -1663,6 +1663,13 @@ export interface CardProposalDto {
   caller: "user" | "chat" | "director";
   importance: "one_shot" | "minor" | "major" | "protagonist";
   intent: string;
+  /**
+   * 提议者给的名字 / 物种提示。可以没有；用户在草稿上也能改。
+   *
+   * 它们是**给模型的提示**，不是卡上的字段 —— 卡上的名字在 `card.core.name`。
+   */
+  name_hint?: string | null;
+  species_hint?: string | null;
   created_at: number;
   source_turn_ids: string[];
   card: Omit<CharacterCardData, "character_id">;
@@ -1711,8 +1718,22 @@ export async function stageCardDraft(
  * 成功后草稿被消耗，返回新提案（id 会变）。失败时草稿原样保留：用户可以改完
  * 意图再点一次。
  */
-export async function fillCardDraft(cardsDir: string, proposalId: string): Promise<CardProposalDto> {
-  return invoke("fill_card_draft", { cardsDir, proposalId });
+export async function fillCardDraft(
+  cardsDir: string,
+  proposalId: string,
+  /**
+   * 批准之前改过的输入。缺一项就是「这一项不变」——不是清空。
+   *
+   * 后端会先把它们写回草稿再生成：一次模型失败不该把用户改的那几行一起吞掉。
+   */
+  edits?: {
+    intent?: string;
+    importance?: CardProposalDto["importance"];
+    nameHint?: string;
+    speciesHint?: string;
+  },
+): Promise<CardProposalDto> {
+  return invoke("fill_card_draft", { cardsDir, proposalId, ...(edits ?? {}) });
 }
 
 /**
@@ -1765,6 +1786,14 @@ export async function approveCardProposal(
   avatar?: string | null,
   portraitCrop?: unknown | null,
   avatarCrop?: unknown | null,
+  /**
+   * 预览里改过的字段，只带改过的：`[{ field, value }]`。
+   *
+   * 不传 = 按盘上那张卡落盘。传了 = 落盘的是用户看到的那一版 —— 与角色管理页
+   * 共用同一个校验器（`set_card_field_value`），两处能改同一个字段，就由同一段
+   * 代码判定什么算合法。
+   */
+  edits?: Array<{ field: string; value: string }>,
 ): Promise<string> {
   return invoke<string>("approve_card_proposal", {
     cardsDir,
@@ -1773,6 +1802,7 @@ export async function approveCardProposal(
     avatar,
     portraitCrop,
     avatarCrop,
+    edits,
   });
 }
 
@@ -1789,6 +1819,7 @@ export async function approveAndJoin(
   avatar?: string | null,
   portraitCrop?: unknown | null,
   avatarCrop?: unknown | null,
+  edits?: Array<{ field: string; value: string }>,
 ): Promise<string> {
   return invoke<string>("approve_and_join", {
     cardsDir,
@@ -1797,5 +1828,6 @@ export async function approveAndJoin(
     avatar,
     portraitCrop,
     avatarCrop,
+    edits,
   });
 }

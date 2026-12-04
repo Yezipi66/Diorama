@@ -189,6 +189,23 @@ pub fn stage_draft(
     Ok(proposal)
 }
 
+/// 用户在「生成」之前改过的草稿输入。
+///
+/// 每一个字段都是 `Option`：`None` 表示「这一行没改」，不是「清空」。草稿的五项
+/// 输入里，`intent` 与 `importance` 是必填，`name_hint` / `species_hint` 可以没有；
+/// 用 `None` 表达「没改」，就不必为「清空一个可选项」再造一个维度。
+#[derive(Debug, Clone, Default)]
+pub struct DraftEdits {
+    /// 改过的设想。`None` = 沿用草稿里那一句。
+    pub intent: Option<String>,
+    /// 改过的重要等级。`None` = 沿用草稿里的等级。
+    pub importance: Option<dio_core::card_gen::Importance>,
+    /// 改过的名字提示。`None` = 沿用；有值就覆盖。
+    pub name_hint: Option<String>,
+    /// 改过的物种提示。`None` = 沿用；有值就覆盖。
+    pub species_hint: Option<String>,
+}
+
 /// 只有草稿能生成。已经是成品再点一次 = 再花一次钱，而界面看起来什么都不会变。
 ///
 /// 单独一个函数是为了能被直接测：`fill_draft` 的其余部分都要真实模型。
@@ -212,11 +229,24 @@ pub fn fill_draft<T: crate::card_gen_tools::CardGenTool>(
     tool: &T,
     pending: &crate::card_pending::PendingStore,
     proposal_id: &str,
+    // 用户在批准之前改过的那几行输入。`None` = 原样按草稿生成。
+    edits: Option<DraftEdits>,
 ) -> Result<CardProposal, String> {
-    let draft = pending
+    let mut draft = pending
         .read(proposal_id)
         .map_err(|e| format!("cannot read the draft: {e}"))?;
     ensure_draft(&draft)?;
+    if let Some(edits) = edits {
+        // 先把改动**存回草稿**再生成：生成失败时草稿原样留着，用户改的那几行
+        // 不该跟着一次模型失败一起消失。
+        draft.intent = edits.intent.unwrap_or(draft.intent);
+        draft.importance = edits.importance.unwrap_or(draft.importance);
+        draft.name_hint = edits.name_hint.or(draft.name_hint);
+        draft.species_hint = edits.species_hint.or(draft.species_hint);
+        pending
+            .rewrite_draft(&draft)
+            .map_err(|e| format!("cannot save the draft: {e}"))?;
+    }
 
     let request = crate::card_gen_handler::CardGenRequest {
         intent: draft.intent.clone(),

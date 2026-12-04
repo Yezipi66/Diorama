@@ -95,7 +95,16 @@ describe("CardProposalPanel", () => {
     fireEvent.click(screen.getByText("保存"));
 
     await waitFor(() => {
-      expect(approveCardProposal).toHaveBeenCalledWith(CARDS_DIR, "prop_1", undefined, undefined, null, null);
+      // 第七个参数是「预览里改过的字段」：没改过就是空数组。
+      expect(approveCardProposal).toHaveBeenCalledWith(
+        CARDS_DIR,
+        "prop_1",
+        undefined,
+        undefined,
+        null,
+        null,
+        [],
+      );
     });
   });
 
@@ -128,6 +137,7 @@ describe("CardProposalPanel", () => {
         "data:image/png;base64,AVATAR",
         null,
         null,
+        [],
       );
     });
   });
@@ -179,13 +189,76 @@ describe("草稿态的提案", () => {
     render(<CardProposalPanel cardsDir="/cards" />);
     const button = await screen.findByRole("button", { name: "生成" });
     fireEvent.click(button);
+    // 没展开过（没改输入）时第三项是 `undefined`：后端按草稿原样生成。
     await waitFor(() =>
-      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith("/cards", "prop_draft"),
+      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith("/cards", "prop_draft", undefined),
     );
   });
 
   it("草稿没有卡体时也能显示意图，用户知道自己在批什么", async () => {
     render(<CardProposalPanel cardsDir="/cards" />);
     expect(await screen.findByText("一个在渡口等人的信使")).toBeTruthy();
+  });
+});
+
+// ── 改动必须落得进去 ────────────────────────────────────────────────────
+//
+// 面板与角色管理页共用同一套字段行（`CardFieldRow`）。既然人是在界面上改的，
+// 「保存」就必须把那一版交出去；否则界面说改了、卡里还是旧的。
+
+describe("展开后改的值", () => {
+  // 上一组把列表钉在草稿上了：`clearAllMocks` 只清调用记录，不清实现。
+  beforeEach(() => {
+    vi.mocked(listCardProposals).mockResolvedValue([proposal]);
+    // 上一个用例把原图钉成了一张 data URL，同样不会被 clearAllMocks 清掉。
+    vi.mocked(getCardProposalRaw).mockResolvedValue("");
+  });
+
+  it("成品：改姓名，保存时把这一处交出去", async () => {
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} />);
+    await waitFor(() => expect(screen.getByText("林晚")).toBeTruthy());
+
+    fireEvent.click(screen.getByText("查看"));
+    const nameBox = await screen.findByDisplayValue("林晚");
+    fireEvent.change(nameBox, { target: { value: "林小晚" } });
+    fireEvent.click(screen.getByText("保存"));
+
+    await waitFor(() =>
+      expect(approveCardProposal).toHaveBeenCalledWith(
+        CARDS_DIR,
+        "prop_1",
+        undefined,
+        undefined,
+        null,
+        null,
+        [{ field: "core.name", value: "林小晚" }],
+      ),
+    );
+  });
+
+  it("草稿：改设想，生成时把改过的那一句交出去", async () => {
+    const { fillCardDraft } = await import("../api");
+    const draft: CardProposalDto = {
+      ...proposal,
+      proposal_id: "prop_draft",
+      status: "draft",
+      intent: "一个在渡口等人的信使",
+      card: {} as CharacterCardData,
+    };
+    vi.mocked(listCardProposals).mockResolvedValue([draft]);
+
+    render(<CardProposalPanel cardsDir="/cards" />);
+    fireEvent.click(await screen.findByText("编辑"));
+    const intentBox = await screen.findByDisplayValue("一个在渡口等人的信使");
+    fireEvent.change(intentBox, { target: { value: "一个在渡口等了三天的信使" } });
+    fireEvent.click(screen.getByRole("button", { name: "生成" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith(
+        "/cards",
+        "prop_draft",
+        expect.objectContaining({ intent: "一个在渡口等了三天的信使" }),
+      ),
+    );
   });
 });

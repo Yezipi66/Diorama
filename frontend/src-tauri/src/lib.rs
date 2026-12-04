@@ -8540,6 +8540,8 @@ fn generate_user_card(
         chrono::Utc::now().timestamp_millis(),
         dio_app::card_pending::ApprovalAssets::default(),
         dio_app::cards::IdNamespace::User,
+        // 用户卡这条路一步到底：生成完就入库，中间没有预览，也就没有改动要交。
+        &[],
     )
     .map_err(|e| e.to_string())?;
     Ok(id.as_str().to_string())
@@ -8554,16 +8556,35 @@ fn fill_card_draft(
     state: tauri::State<'_, AppState>,
     cards_dir: String,
     proposal_id: String,
+    intent: Option<String>,
+    importance: Option<String>,
+    name_hint: Option<String>,
+    species_hint: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (repo, _default_cards) = read_store_for(&state)?;
     let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
     let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
-    let proposal = dio_app::card_gen::fill_draft(
-        &chat_settings(),
-        &tool,
-        &pending,
-        &proposal_id,
-    )?;
+    let edits = if intent.is_some() || importance.is_some() || name_hint.is_some() || species_hint.is_some() {
+        let importance = match importance {
+            Some(raw) => Some(
+                serde_json::from_value::<dio_core::card_gen::Importance>(
+                    serde_json::Value::String(raw),
+                )
+                .map_err(|e| format!("invalid importance: {e}"))?,
+            ),
+            None => None,
+        };
+        Some(dio_app::card_gen::DraftEdits {
+            intent,
+            importance,
+            name_hint,
+            species_hint,
+        })
+    } else {
+        None
+    };
+    let proposal =
+        dio_app::card_gen::fill_draft(&chat_settings(), &tool, &pending, &proposal_id, edits)?;
     serde_json::to_value(&proposal).map_err(|e| e.to_string())
 }
 
@@ -8634,6 +8655,8 @@ fn approve_staged_proposal(
     avatar: Option<String>,
     portrait_crop: Option<serde_json::Value>,
     avatar_crop: Option<serde_json::Value>,
+    // 预览里改过的字段：`[{ field, value }]`，只带改过的。
+    edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
     let (repo, _) = read_store_for(state)?;
     let pending = dio_app::card_pending::PendingStore::new(cards_dir);
@@ -8658,6 +8681,20 @@ fn approve_staged_proposal(
         portrait_crop,
         avatar_crop,
     };
+    // `[{ field, value }]` → `[(field, value)]`。字段名与值都是字符串：界面那边
+    // 用的是同一套 `CARD_FIELDS`，`write` 已经把值转成了后端认的写法。
+    let edits: Vec<(String, String)> = edits
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let field = item
+                .get("field")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "配错：每处改动都要带 field".to_string())?;
+            let value = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            Ok((field.to_string(), value.to_string()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let id = dio_app::card_pending::approve_proposal(
         &pending,
         proposal_id,
@@ -8666,6 +8703,7 @@ fn approve_staged_proposal(
         assets,
         // 作者在管理页保存的是角色；人格卡走 `generate_user_card`，那条自己铸 User 号。
         dio_app::cards::IdNamespace::Cast,
+        &edits,
     )
         .map_err(|e| e.to_string())?;
     Ok(id.as_str().to_string())
@@ -8681,6 +8719,7 @@ fn approve_card_proposal(
     avatar: Option<String>,
     portrait_crop: Option<serde_json::Value>,
     avatar_crop: Option<serde_json::Value>,
+    edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
     approve_staged_proposal(
         &state,
@@ -8690,6 +8729,7 @@ fn approve_card_proposal(
         avatar,
         portrait_crop,
         avatar_crop,
+        edits,
     )
 }
 
@@ -8714,6 +8754,7 @@ fn approve_and_join(
     avatar: Option<String>,
     portrait_crop: Option<serde_json::Value>,
     avatar_crop: Option<serde_json::Value>,
+    edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
     let id = approve_staged_proposal(
         &state,
@@ -8723,6 +8764,7 @@ fn approve_and_join(
         avatar,
         portrait_crop,
         avatar_crop,
+        edits,
     )?;
     add_character_to_session(app, state, cards_dir, id)
 }

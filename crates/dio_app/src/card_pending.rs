@@ -122,6 +122,31 @@ impl PendingStore {
         Ok(())
     }
 
+    /// Rewrite the `meta.json` of a **draft that already exists**.
+    ///
+    /// 用户能在草稿上改输入（意图 / 等级 / 名字与物种提示），改完得存回去 ——
+    /// 否则生成失败重试一次，他刚才改的那几行就没了。
+    ///
+    /// 只对草稿开这个口：成品有 `card.json`，那条路径改的是卡体，走
+    /// [`super::card_gen::fill_draft`] 与批准时的 `edits`，不在这里。
+    pub fn rewrite_draft(&self, proposal: &CardProposal) -> Result<(), PendingError> {
+        if proposal.status != crate::card_gen::ProposalStatus::Draft {
+            return Err(PendingError::Card(
+                "only a draft can be rewritten in place".to_string(),
+            ));
+        }
+        let dir = self.proposal_dir(&proposal.proposal_id);
+        if !dir.is_dir() {
+            return Err(PendingError::NotFound(proposal.proposal_id.clone()));
+        }
+        let mut meta = serde_json::to_value(proposal).map_err(json_err)?;
+        if let Some(object) = meta.as_object_mut() {
+            object.remove("card");
+            object.remove("raw");
+        }
+        write_json(&dir.join("meta.json"), &meta)
+    }
+
     /// Every staged proposal, oldest first. Unreadable entries are skipped;
     /// a missing `.pending/` is an empty list, not an error.
     pub fn list(&self) -> Result<Vec<CardProposal>, PendingError> {
@@ -237,6 +262,11 @@ pub fn approve_proposal(
     // 铸哪种号：角色走 `Cast`，用户卡走 `User`。**由调用方给**而不是在这里
     // 猜 —— 同一个提案目录既能出角色也能出用户卡，区别只在批准时选了哪一种。
     namespace: IdNamespace,
+    // 用户在预览里改过的字段：`(字段路径, 新值)`，只传改过的。
+    //
+    // 为什么要这个参数：预览与角色管理页共用同一套字段表，改完的值必须能落进
+    // 卡里，否则「改了保存不上」——而用户是照着界面改的，界面说改了他就以为改了。
+    edits: &[(String, String)],
 ) -> Result<CharacterId, PendingError> {
     let proposal = pending.read(proposal_id)?;
     let id = mint_id(pending.cards_dir(), namespace)
@@ -244,6 +274,12 @@ pub fn approve_proposal(
     let mut card = proposal
         .to_card(&id)
         .map_err(|e| PendingError::Card(e.to_string()))?;
+    // 走**和角色管理页同一个**校验器：两处能编辑同一个字段，就必须由同一段
+    // 代码判定什么算合法，否则同一个值在一处能存、在另一处被静默丢掉。
+    for (field, value) in edits {
+        dio_core::card_field::set_card_field_value(&mut card, field, value)
+            .map_err(|e| PendingError::Card(format!("{field}: {e}")))?;
+    }
     let cards_dir = pending.cards_dir();
     let path = cards_dir.join(format!("{id}.{CARD_EXTENSION}"));
     if path.exists() {
@@ -415,6 +451,110 @@ mod tests {
         assert!(read.card.as_object().is_some_and(|o| !o.is_empty()));
     }
 
+    /// 草稿的输入能被改，而且改完立刻读得回来。
+    ///
+    /// 这是「批准之前可以改意图」的地基：用户改的那几行存在 `.pending/` 里，
+    /// 生成失败重试一次不会丢。
+    #[test]
+    fn a_draft_can_be_rewritten_in_place() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let mut draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage");
+
+        draft.intent = "一个在渡口等了三天的信使".to_string();
+        draft.importance = Importance::Major;
+        store.rewrite_draft(&draft).expect("rewrite");
+
+        let read = store.read(&draft.proposal_id).expect("read");
+        assert_eq!(read.intent, "一个在渡口等了三天的信使");
+        assert_eq!(read.importance, Importance::Major);
+        assert_eq!(read.name_hint.as_deref(), Some("苏晚"), "没改的那一行要留着");
+        assert!(
+            !f.cards
+                .join(".pending")
+                .join(&draft.proposal_id)
+                .join("card.json")
+                .exists(),
+            "改写草稿不该长出一张卡体"
+        );
+    }
+
+    /// 成品不能被 `rewrite_draft` 改写：它有自己的副本与版本链。
+    #[test]
+    fn rewriting_a_generated_proposal_is_refused() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+        let err = store
+            .rewrite_draft(&proposal("prop-1", 0))
+            .expect_err("成品不能原地改写");
+        assert!(matches!(err, PendingError::Card(_)), "错误类别要是卡，不是 IO");
+    }
+
+    /// 批准时把预览里改过的字段落进卡 —— 与角色管理页同一个校验器。
+    ///
+    /// 没有这一条，「改了保存不上」就是一个界面看不出来的缺陷：保存成功、
+    /// 卡里还是旧的。
+    #[test]
+    fn approval_applies_the_fields_edited_in_the_preview() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+            &[
+                ("core.name".to_string(), "林小晚".to_string()),
+                ("core.core_personality".to_string(), "沉静; 嘴硬".to_string()),
+            ],
+        )
+        .expect("approve");
+
+        let library = CardLibrary::load_dir(&f.cards).expect("library");
+        let loaded = library.get(&id).expect("card loaded");
+        assert_eq!(loaded.card.core.name, "林小晚");
+        assert_eq!(
+            loaded.card.core.core_personality,
+            vec!["沉静".to_string(), "嘴硬".to_string()],
+            "列表字段按分号重新拆开"
+        );
+    }
+
+    /// 校验失败就整笔拒绝，不留半张卡。
+    #[test]
+    fn an_invalid_edit_refuses_the_whole_approval() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+
+        let err = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+            // 性别是闭集，写错就是错 —— 与角色管理页同一个 `set_card_field_value`。
+            // （姓名可以清空：那个字段后端只要求非空的是**列表**与**策略**。）
+            &[("core.gender".to_string(), "femlae".to_string())],
+        )
+        .expect_err("闭集字段写错要被拒");
+        assert!(matches!(err, PendingError::Card(_)), "错误类别要是卡");
+        assert!(
+            CardLibrary::load_dir(&f.cards).expect("library").iter().next().is_none(),
+            "拒绝之后一张卡都不该落盘"
+        );
+        assert!(
+            store.read("prop-1").is_ok(),
+            "提案还在，用户可以改完再存一次"
+        );
+    }
+
     fn sample_body() -> serde_json::Value {
         let card = dio_core::character_card::CharacterCard {
             schema_version: CARD_SCHEMA_VERSION.to_string(),
@@ -531,6 +671,7 @@ mod tests {
             42,
             ApprovalAssets::default(),
             IdNamespace::Cast,
+            &[],
         )
             .expect("approve");
         assert!(f.cards.join(format!("{id}.json")).is_file());
@@ -579,7 +720,7 @@ mod tests {
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
         };
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets, IdNamespace::Cast)
+        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets, IdNamespace::Cast, &[])
             .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");
@@ -628,6 +769,7 @@ mod tests {
             42,
             ApprovalAssets::default(),
             IdNamespace::Cast,
+            &[],
         )
             .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
