@@ -109,6 +109,12 @@ pub const ENV_REPLY_CANDIDATES: &str = "DIORAMA_REPLY_CANDIDATES";
 pub const ENV_REPLY_AUTOGEN: &str = "DIORAMA_REPLY_AUTOGEN";
 /// 出厂条数：三个选择，够看出方向上的差别，又不至于让人挑花眼。
 pub const DEFAULT_REPLY_CANDIDATES: usize = 3;
+/// 历史图片按哪种轮次重发。
+pub const ENV_IMAGE_REPLAY_MODE: &str = "DIORAMA_IMAGE_REPLAY_MODE";
+/// 保留多少轮以内的图；`0` 表示只发当前轮。
+pub const ENV_IMAGE_REPLAY_ROUNDS: &str = "DIORAMA_IMAGE_REPLAY_ROUNDS";
+/// 出厂轮数：5 轮的下限式过滤。
+pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 
 /// Environment variable overriding [`Settings::card_tool_enabled`].
 ///
@@ -443,6 +449,37 @@ pub const DEFAULT_NO_REPLY_NOTICE: &str = "此刻没有可回应的角色。";
 /// pretending otherwise would be a `bool` that lies. Nothing keys a map or
 /// deduplicates on a `Settings`; the equality that exists is for tests that
 /// compare a resolved configuration against an expected one.
+/// 历史图片的边界按什么算。
+///
+/// 两种都实现、都露在设置里、默认用户轮 —— 选择权归用户，不替他挑一个「更优」的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageReplayMode {
+    /// 用户回合：与角色说不说话无关，群聊里沉默的角色不会放大范围。
+    UserRounds,
+    /// 角色回合：这个角色自己最近 N 次开口之间。沉默久了范围会变宽，这是定义。
+    CharacterRounds,
+}
+
+impl ImageReplayMode {
+    /// 稳定标识，写进 `env.conf`。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserRounds => "user",
+            Self::CharacterRounds => "character",
+        }
+    }
+
+    /// 从配置值读；不认识的一律按默认（用户轮）。
+    #[must_use]
+    pub fn from_str(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "character" => Self::CharacterRounds,
+            _ => Self::UserRounds,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// OpenAI-compatible base URL for the write role.
@@ -517,6 +554,10 @@ pub struct Settings {
     /// 默认 `true`：点开就想看到几个选择。关掉之后面板只有一个「生成」按钮 ——
     /// 给那些只想改一两个字、不想为此付一次模型调用的人。
     pub reply_autogen: bool,
+    /// 历史图片按哪种轮次重发。默认用户轮。
+    pub image_replay_mode: ImageReplayMode,
+    /// 保留多少轮以内的图；`0` 表示只发当前轮。**不设上限**：上限就是上下文窗口。
+    pub image_replay_rounds: usize,
     /// Whether the chat LLM is offered `request_card_generation`.
     ///
     /// `true` by default. When `false` the tool is absent from both the text
@@ -732,6 +773,8 @@ impl Default for Settings {
             chat_thinking: false,
             reply_candidates: DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
+            image_replay_mode: ImageReplayMode::UserRounds,
+            image_replay_rounds: DEFAULT_IMAGE_REPLAY_ROUNDS,
             card_tool_enabled: true,
             director_endpoint: None,
             director_model: None,
@@ -843,6 +886,13 @@ impl Settings {
             // `card_tool_enabled` 同一条理由 —— 一个打错的词不该悄悄关掉功能。
             reply_autogen: var(ENV_REPLY_AUTOGEN)
                 .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
+            // 不设上限：更早的发言已经被窗口裁掉，再写一个上限等于把窗口大小
+            // 抄一份到图片设置里，两份迟早对不上（owner 明确过）。
+            image_replay_mode: var(ENV_IMAGE_REPLAY_MODE)
+                .map_or(ImageReplayMode::UserRounds, |v| ImageReplayMode::from_str(&v)),
+            image_replay_rounds: var(ENV_IMAGE_REPLAY_ROUNDS)
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(DEFAULT_IMAGE_REPLAY_ROUNDS),
             // Default true: unset means the tool is offered. Only the exact
             // word `true` (any case) enables it; `false` — and anything else,
             // which is treated as a typo'd `false` — withholds it.

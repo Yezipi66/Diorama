@@ -24,21 +24,13 @@ use dio_core::session::CharacterId;
 use dio_core::transcript::{TurnAttachment, TurnRecord};
 use dio_llm::ImagePart;
 
-/// 重发按哪种轮次算。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplayMode {
-    /// 用户回合：与「这个角色说不说话」无关，群聊里沉默的角色不会放大范围。
-    UserRounds,
-    /// 角色回合：这个角色自己最近 N 次开口之间发生的事。沉默久了范围会变宽，
-    /// 这是该模式的定义，不是漏洞。
-    CharacterRounds,
-}
+use crate::config::{ImageReplayMode, Settings};
 
 /// 一次请求的图片重发配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayConfig {
     /// 按哪种轮次算。
-    pub mode: ReplayMode,
+    pub mode: ImageReplayMode,
     /// 保留多少轮以内的图；`0` 表示不重发历史图。
     pub rounds: usize,
 }
@@ -46,34 +38,24 @@ pub struct ReplayConfig {
 impl Default for ReplayConfig {
     fn default() -> Self {
         Self {
-            mode: ReplayMode::UserRounds,
+            mode: ImageReplayMode::UserRounds,
             rounds: 5,
         }
     }
 }
 
 impl ReplayConfig {
-    /// 从环境变量读。设置页接上之前，这是唯一的入口。
+    /// 从盘上的设置读。**唯一来源**：设置页写哪里，这里就读哪里。
     ///
-    /// `0` 表示不重发历史图（只发当前轮）。**不设上限**：更早的发言已经被窗口
-    /// 裁掉，图跟着发言走 —— 角色窗口 20 轮时，设 50 也只是 20 轮。在这里另加
-    /// 一个上限，等于把「窗口有多大」抄一份到图片设置里，两份迟早对不上。
+    /// 早先这里读进程环境变量，而设置页写的是 `env.conf` 文件 —— 两者不同步，
+    /// 改了设置要重启才生效，甚至重启也不生效（新进程从文件读，而 `from_env`
+    /// 读的是父进程继承的环境）。设置是这个值的唯一真相。
     #[must_use]
-    pub fn from_lookup(var: &dyn Fn(&str) -> Option<String>) -> Self {
-        let mode = match var("DIORAMA_IMAGE_REPLAY_MODE").as_deref() {
-            Some("character") => ReplayMode::CharacterRounds,
-            _ => ReplayMode::UserRounds,
-        };
-        let rounds = var("DIORAMA_IMAGE_REPLAY_ROUNDS")
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .map_or(5, |n| n);
-        Self { mode, rounds }
-    }
-
-    /// 从进程环境读。
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::from_lookup(&|name| std::env::var(name).ok())
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            mode: settings.image_replay_mode,
+            rounds: settings.image_replay_rounds,
+        }
     }
 }
 
@@ -104,11 +86,11 @@ pub fn pick_replay(
         let is_user = turn.speaker.is_user();
         if is_user {
             let in_range = match config.mode {
-                ReplayMode::UserRounds => latest_user_round.is_some_and(|latest| {
+                ImageReplayMode::UserRounds => latest_user_round.is_some_and(|latest| {
                     // 含最后一条：差 0 表示「就是最近这一轮」。
                     latest.saturating_sub(turn.user_round) < config.rounds as u64
                 }),
-                ReplayMode::CharacterRounds => turn.seq >= floor,
+                ImageReplayMode::CharacterRounds => turn.seq >= floor,
             };
             if in_range {
                 if let Some(images) = attachments.get(turn.id.as_str()) {
@@ -343,7 +325,7 @@ mod tests {
         let picked = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 5 },
+            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 5 },
             &attachments,
         );
         // 7 条用户发言里最近 5 条带图：序号 2..6。
@@ -363,7 +345,7 @@ mod tests {
         let picked = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 0 },
+            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 0 },
             &map(&r, &all),
         );
         assert!(picked.is_empty());
@@ -389,13 +371,13 @@ mod tests {
         let by_user = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 5 },
+            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 5 },
             &attachments,
         );
         let by_character = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ReplayMode::CharacterRounds, rounds: 5 },
+            ReplayConfig { mode: ImageReplayMode::CharacterRounds, rounds: 5 },
             &attachments,
         );
         assert_eq!(by_user.len(), 5, "用户轮 5：只剩最后五句");
@@ -420,7 +402,7 @@ mod tests {
         let picked = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 5 },
+            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 5 },
             &map(&r, &all),
         );
         assert_eq!(

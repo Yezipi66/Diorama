@@ -5291,7 +5291,7 @@ where
             //  `visible` 与组装结果同序（同一个切点、同一道可见性闸），去掉本轮
             //  正在回答的那条之后，它的 user 发言序号就是 `to_messages` 里 user
             //  消息的序号 —— 图因此能挂回它当时那句话。
-            let replay_config = crate::image_input::ReplayConfig::from_env();
+            let replay_config = crate::image_input::ReplayConfig::from_settings(settings);
             let image_root = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
             let index_turns: Vec<dio_core::transcript::TurnRecord> = visible
                 .iter()
