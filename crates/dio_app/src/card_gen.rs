@@ -146,7 +146,9 @@ impl ProposalAction {
 /// 一个在某个状态上不存在的动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IllegalTransition {
+    /// 提案当时所在的状态。
     pub status: ProposalStatus,
+    /// 被要求执行、但在这个状态上不存在的动作。
     pub action: ProposalAction,
 }
 
