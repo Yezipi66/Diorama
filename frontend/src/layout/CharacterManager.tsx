@@ -7,7 +7,7 @@
  * 字段卡片带半透明底（立绘在后面看得见）。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MANAGER_TOKENS_CSS } from "./managerTokens";
 import { Edit2, ImagePlus, Palette, Save, Settings, Sparkles, Upload, User, Download } from "lucide-react";
 import { CharExchange } from "./CharExchange";
@@ -36,6 +36,7 @@ import {
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
 import { CARD_FIELDS, DASH } from "../character/types";
+import { AutoTextarea, CardFieldRow } from "../character/CardFieldRow";
 import {
   bakePortraitCrop,
   DEFAULT_AVATAR_CROP,
@@ -1899,96 +1900,20 @@ function CardTab({
 
   if (!card) return null;
 
-  const renderField = (f: (typeof CARD_FIELDS)[number]) => {
-    const current = editing ? (fieldValues[f.path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
-    // 直接比 fieldValues 和卡体原值，不绕 diff state —— 更稳，改过即亮。
-    const changed = editing && (fieldValues[f.path] ?? "") !== readFieldValue(card, f);
-    // 这一段是多行散文：列表字段本来就 2 行；开场三问与默认情绪是整句，也给 2 行。
-    const isList =
-      CORE_PATHS.slice(1).includes(f.path) ||
-      f.path.startsWith("cold_start.") ||
-      f.path.startsWith("adaptive.");
-
-    // 「启用开场设定」那一行右侧挂一句边界说明，和按钮同一行、不换行。
-    const rightHint =
-      f.path === "cold_start.enabled"
-        ? "改某个世界的状态，入口是该世界的「角色状态」"
-        : null;
-
-    return (
-      <div key={f.path} className="cm-row" style={isList ? { alignItems: "center" } : undefined}>
-        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{f.label}</span>
-        {editing ? (
-          // 性别与「启用」都是闭集：用分段按钮，和主题一致（原生 select 的
-          // 深色箭头在暗色下几乎看不见）。
-          f.path === "core.gender" || f.path === "cold_start.enabled" ? (
-            <div className={`flex flex-wrap gap-1${rightHint ? "" : " flex-1"}`}>
-              {f.choices?.map((c) => {
-                const active = current === c.value;
-                return (
-                  <button
-                    key={c.value}
-                    onClick={() => onFieldChange(f.path, c.value)}
-                    className="rounded-md transition-colors"
-                    style={{
-                      padding: "3px 9px",
-                      fontSize: 11,
-                      border: `1px solid ${active ? (themeColor ?? "var(--primary)") : "var(--border)"}`,
-                      background: active ? "color-mix(in srgb, var(--secondary) 90%, transparent)" : "transparent",
-                      color: active ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-                    }}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : f.path === "cold_start.expiry_policy" ? (
-            <ExpiryEditor
-              value={current}
-              onChange={(next) => onFieldChange(f.path, next)}
-            />
-          ) : (
-            <textarea
-              key={`${characterId}:${f.path}`}
-              defaultValue={current}
-              onChange={(e) => {
-                if (composingRef.current) return;
-                onFieldChange(f.path, e.target.value);
-              }}
-              onCompositionStart={() => { composingRef.current = true; }}
-              onCompositionEnd={(e) => {
-                composingRef.current = false;
-                onFieldChange(f.path, e.currentTarget.value);
-              }}
-              rows={isList ? 2 : 1}
-              className={`cm-input flex-1 resize-none${changed ? " is-changed" : ""}`}
-              style={{ padding: "5px 8px", fontSize: 13, fontFamily: "var(--font-serif)" }}
-            />
-          )
-        ) : (
-          <span
-            className={rightHint ? "" : "flex-1"}
-            style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}
-          >
-            {current || DASH}
-          </span>
-        )}
-        {rightHint && (
-          <span
-            style={{
-              marginLeft: "auto",
-              fontSize: 10,
-              color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {rightHint}
-          </span>
-        )}
-      </div>
-    );
-  };
+  const renderField = (f: (typeof CARD_FIELDS)[number]) => (
+    <CardFieldRow
+      key={f.path}
+      spec={f}
+      card={card}
+      value={fieldValues[f.path]}
+      editing={editing}
+      onChange={onFieldChange}
+      keyPrefix={characterId}
+      accentColor={themeColor}
+      // 「启用开场设定」那一行右侧挂一句边界说明，和按钮同一行、不换行。
+      rightHint={f.path === "cold_start.enabled" ? "改某个世界的状态，入口是该世界的「角色状态」" : null}
+    />
+  );
 
   const identityFields = CARD_FIELDS.filter((f) => IDENTITY_PATHS.includes(f.path));
   const coreFields = CARD_FIELDS.filter((f) => CORE_PATHS.includes(f.path));
@@ -2181,37 +2106,6 @@ function CardTab({
 }
 
 // ── 通用小组件 ──────────────────────────────────────────────────────────
-/**
- * 编辑态文本框：随内容行数自动撑高（不再固定 1 行被截断）。
- * 用法同 <textarea>，支持受控（value+onChange）与非受控（defaultValue）。
- * 保留纵向拖拽（resize-y），内容多时可手动再拉高。
- */
-function autoGrow(el: HTMLTextAreaElement | null, minRows = 1, maxRows = 12) {
-  if (!el) return;
-  el.style.height = "auto";
-  // 单行高度 = 行高 + 上下 padding + 边框；用 el.scrollHeight 量实际
-  const lineH = parseFloat(getComputedStyle(el).lineHeight) || 18;
-  const pad = parseFloat(getComputedStyle(el).paddingTop) + parseFloat(getComputedStyle(el).paddingBottom);
-  const border = parseFloat(getComputedStyle(el).borderTopWidth) + parseFloat(getComputedStyle(el).borderBottomWidth);
-  const minH = lineH * minRows + pad + border;
-  const maxH = lineH * maxRows + pad + border;
-  const next = Math.min(maxH, Math.max(minH, el.scrollHeight));
-  el.style.height = `${next}px`;
-}
-function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    autoGrow(ref.current);
-  });
-  return (
-    <textarea
-      ref={ref}
-      rows={props.rows ?? 1}
-      {...props}
-      style={{ resize: "vertical", overflow: "hidden", ...props.style }}
-    />
-  );
-}
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
@@ -2459,55 +2353,3 @@ function InteriorSection({
   );
 }
 
-/**
- * 过期策略编辑：三种形状（手动 / N 轮后 / 首次关系记忆后）。
- *
- * 值走点号形式 `manual` / `after_turns:N` / `on_first_relationship_memory`，
- * 后端把它转成卡上的 serde 写法（`"Manual"` / `{ "AfterTurns": n }`）。
- * 选「N 轮后」时多出来的数字框是**策略的一部分**，不是另一条设置 ——
- * 所以它跟策略在同一个控件里，不留一个「轮数」孤立字段。
- */
-function ExpiryEditor({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (next: string) => void;
-}) {
-  const isTurns = value.startsWith("after_turns:");
-  const mode = isTurns ? "after_turns" : value;
-  const turns = isTurns ? value.slice("after_turns:".length) : "5";
-  return (
-    <div className="flex items-center gap-1.5 flex-1">
-      <select
-        value={mode}
-        onChange={(e) => {
-          const next = e.target.value;
-          onChange(next === "after_turns" ? `after_turns:${turns || "5"}` : next);
-        }}
-        className="cm-input cm-select flex-1"
-        style={{ padding: "4px 8px", fontSize: 11 }}
-      >
-        <option value="manual">手动（不自动停用）</option>
-        <option value="after_turns">指定角色发言次数后停用</option>
-        <option value="on_first_relationship_memory">首次关系记忆后停用</option>
-      </select>
-      {mode === "after_turns" && (
-        <input
-          type="text"
-          inputMode="numeric"
-          pattern="[0-9]*"
-          value={turns}
-          onChange={(e) => onChange(`after_turns:${e.target.value.replace(/[^0-9]/g, "")}`)}
-          onBlur={() => {
-            // 清空时给个可用默认，别把 `after_turns:`（空数字）写进卡里。
-            if (!turns) onChange("after_turns:5");
-          }}
-          className="cm-input"
-          style={{ width: 64, padding: "4px 8px", fontSize: 11 }}
-          title="停用前的角色发言次数"
-        />
-      )}
-    </div>
-  );
-}
