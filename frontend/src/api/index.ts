@@ -1653,6 +1653,13 @@ export type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
 export interface CardProposalDto {
   proposal_id: string;
   session_id: string | null;
+  /**
+   * 草稿还是成品。
+   *
+   * 草稿：只有意图与参数，`card` 为空 —— 还没花钱。成品：`card` 有内容，等着
+   * 保存或丢弃。旧数据没有这个字段，后端按 `generated` 读。
+   */
+  status?: "draft" | "generated";
   caller: "user" | "chat" | "director";
   importance: "one_shot" | "minor" | "major" | "protagonist";
   intent: string;
@@ -1676,7 +1683,33 @@ export async function requestCardGeneration(
   return invoke("request_card_generation", { cardsDir, intent, importance, nameHint, speciesHint });
 }
 
-/** 列当前所有待审批的车卡提案。 */
+/**
+ * 登记一张**草稿**：只记意图与参数，不调模型、不花钱。
+ *
+ * 角色提的请求与用户自己起草都走它。真正的生成要等用户在草稿上点「生成」。
+ */
+export async function stageCardDraft(
+  cardsDir: string,
+  intent: string,
+  importance: CardProposalDto["importance"],
+  nameHint?: string,
+  speciesHint?: string,
+  caller?: "user" | "chat" | "director",
+): Promise<CardProposalDto> {
+  return invoke("stage_card_draft", { cardsDir, intent, importance, nameHint, speciesHint, caller });
+}
+
+/**
+ * 把一张草稿变成成品 —— 两阶段里**唯一花钱且不可逆**的动作。
+ *
+ * 成功后草稿被消耗，返回新提案（id 会变）。失败时草稿原样保留：用户可以改完
+ * 意图再点一次。
+ */
+export async function fillCardDraft(cardsDir: string, proposalId: string): Promise<CardProposalDto> {
+  return invoke("fill_card_draft", { cardsDir, proposalId });
+}
+
+/** 列当前所有待处理的车卡提案（草稿与成品都在）。 */
 export async function listCardProposals(cardsDir: string): Promise<CardProposalDto[]> {
   return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir });
 }
