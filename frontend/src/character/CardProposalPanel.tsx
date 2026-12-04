@@ -100,7 +100,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose }: CardProposa
       setNotice(null);
       try {
         await fillCardDraft(cardsDir, proposalId);
-        setNotice("已生成，请查看后决定保存或丢弃");
+        setNotice("角色卡已生成");
         await refresh();
       } catch (e) {
         setError(String(e));
