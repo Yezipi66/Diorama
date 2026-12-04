@@ -24,6 +24,12 @@ pub struct CardGenSubmitter<'a> {
     pub cards_dir: &'a str,
     /// Session the proposed character is meant to join.
     pub session: &'a SessionId,
+    /// 本回合还能不能提。
+    ///
+    /// owner 定：**一个用户回合里只有一次**。提过一张草稿就置成 `false`，同一个
+    /// 回合里导演再被叫起来（比如提案被拒之后重新选人）时，工具不再出现在它的
+    /// 候选里 —— 否则它会一直提，"这一场缺人"就成了绕过选人的后门。
+    pub available: &'a mut bool,
 }
 
 /// A director LLM decides which character responds next.
@@ -336,10 +342,14 @@ fn submit_card_request(
         importance,
         crate::card_gen::ProposalCaller::Director,
     ) {
-        Ok(id) => (
-            true,
-            format!("已登记一张新角色草稿（{id}），等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"),
-        ),
+        Ok(id) => {
+            // 一次就收走：本回合剩下的决策里不再有这个工具。
+            *submitter.available = false;
+            (
+                true,
+                format!("已登记一张新角色草稿（{id}），等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"),
+            )
+        }
         Err(why) => (false, why),
     }
 }
@@ -984,6 +994,7 @@ mod tests {
             "char_00000001",
         ]);
         let director = HttpDirectorLlm::new(model);
+        let mut available = true;
         let result = director.decide(
             &one_candidate(),
             &[],
@@ -991,6 +1002,7 @@ mod tests {
             Some(CardGenSubmitter {
                 cards_dir: &cards_dir,
                 session: &session,
+                available: &mut available,
             }),
         );
         assert!(result.is_ok(), "{result:?}");
@@ -1016,5 +1028,6 @@ mod tests {
             crate::card_gen::ProposalStatus::Draft,
             "导演只登记，不生成"
         );
+        assert!(!available, "提过一次就收走：本回合不再给这个工具");
     }
 }

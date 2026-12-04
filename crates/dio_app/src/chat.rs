@@ -4283,6 +4283,9 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
+        //  导演本回合还能不能提「加人」。owner 定：一个用户回合只有一次；提过就收走，
+        //  被拒之后重新选人时也不给回来 —— 否则「这一场缺人」会变成绕过选人的后门。
+        let mut card_request_available = settings.card_tool_enabled;
 
         //  The line this round is answering, and where each candidate stood
         //  **when it was said**. Both are read once per user turn, not once per
@@ -4476,13 +4479,15 @@ where
                     //  之后的重试也会亮回来 —— 那一格该一直亮着，直到这一次有结果。
                     writeln!(out, "{LANE_DIRECTOR} working").map_err(io_failed)?;
                     //  Stage 1d: the director gets the same card tool as the
-                    // chat LLM, but only when the switch is on — otherwise the
-                    // prompt must not advertise it. It needs no queue: the tool
-                    // stages a draft, and a draft costs nothing.
-                    let card_gen = if settings.card_tool_enabled {
+                    // chat LLM, but only when the switch is on and it has not
+                    // already asked this turn — otherwise the prompt must not
+                    // advertise it. It needs no queue: the tool stages a draft,
+                    // and a draft costs nothing.
+                    let card_gen = if card_request_available {
                         Some(crate::director_llm::CardGenSubmitter {
                             cards_dir: args.cards.as_str(),
                             session: &resolved.session,
+                            available: &mut card_request_available,
                         })
                     } else {
                         None
