@@ -8490,6 +8490,74 @@ fn request_card_generation(
     serde_json::to_value(&proposal).map_err(|e| e.to_string())
 }
 
+/// 把一张草稿变成成品 —— 两阶段里**唯一花钱且不可逆**的动作。
+///
+/// 角色提的请求先落成草稿；用户点「生成」时才走到这里。作者自己点生成走的是
+/// `request_card_generation`（直接生成），不经过草稿。
+#[tauri::command]
+fn fill_card_draft(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    proposal_id: String,
+) -> Result<serde_json::Value, String> {
+    let (repo, _default_cards) = read_store_for(&state)?;
+    let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
+    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+    let proposal = dio_app::card_gen::fill_draft(
+        &chat_settings(),
+        &tool,
+        &pending,
+        &proposal_id,
+    )?;
+    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+}
+
+/// 登记一张**草稿**：只记意图与参数，不调模型、不花钱。
+///
+/// 给「角色提请求」与「用户自己先起草」两条路用。作者点了「生成」的那种走
+/// `request_card_generation`，一步到位。
+#[tauri::command]
+fn stage_card_draft(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    intent: String,
+    importance: String,
+    name_hint: Option<String>,
+    species_hint: Option<String>,
+    caller: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let importance = serde_json::from_value::<dio_core::card_gen::Importance>(
+        serde_json::Value::String(importance),
+    )
+    .map_err(|e| format!("invalid importance: {e}"))?;
+    let session_id = state
+        .config
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|c| c.session.clone())
+        .filter(|s| !s.is_empty())
+        .map(dio_core::session::SessionId::new);
+    let request = dio_app::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        // 只有 `chat` 与 `director` 会走到这里；其余一律按作者。
+        caller: match caller.as_deref() {
+            Some("chat") => dio_app::card_gen::ProposalCaller::Chat,
+            Some("director") => dio_app::card_gen::ProposalCaller::Director,
+            _ => dio_app::card_gen::ProposalCaller::User,
+        },
+        session_id,
+        source_turn_ids: Vec::new(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint,
+        species_hint,
+    };
+    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+    let proposal = dio_app::card_gen::stage_draft(&pending, &request).map_err(|e| e.to_string())?;
+    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+}
+
 /// List staged card proposals, oldest first. No session required.
 #[tauri::command]
 fn list_card_proposals(cards_dir: String) -> Result<Vec<serde_json::Value>, String> {
@@ -9545,6 +9613,8 @@ pub fn run() {
             replace_reply_text,
             stage_image,
             read_attachment_data_url,
+            stage_card_draft,
+            fill_card_draft,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,
@@ -11597,6 +11667,21 @@ mod settings_secret_tests {
             assert!(
                 is_registered(name),
                 "{name} 必须作为 generate_handler! 的一个条目注册：\n{}",
+                generate_handler_block()
+            );
+        }
+    }
+
+    /// lint：车卡两阶段的命令注册了吗。
+    ///
+    /// 没注册的话，角色提完请求、用户点开编辑那一刻才报「命令不存在」——
+    /// 那正是两阶段设计的入口。
+    #[test]
+    fn lint_the_card_draft_commands_are_listed_in_the_handler() {
+        for name in ["stage_card_draft", "fill_card_draft"] {
+            assert!(
+                is_registered(name),
+                "{name} 必须注册：\n{}",
                 generate_handler_block()
             );
         }
