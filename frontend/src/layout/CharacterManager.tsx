@@ -242,11 +242,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
    * 前缀就是身份，不需要再查一次库。
    */
   const selectedIsUser = selectedId?.startsWith("user_") ?? false;
-  // 换到用户卡时那个 tab 就不存在了，停在它上面会让内容区渲染一栏没有对应标签的
-  // 状态。切回「角色卡」——那是用户卡唯一有内容的一栏。
-  useEffect(() => {
-    if (selectedIsUser && activeTab === "state") setActiveTab("card");
-  }, [selectedIsUser, activeTab]);
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
   const [roster, setRoster] = useState<SessionRosterEntryDto[]>([]);
@@ -1175,11 +1170,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 
                 {/* Tab */}
                 <div className="flex border-b" style={{ padding: "0 20px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)", background: "transparent" }}>
-                  {/* 用户卡没有「角色状态」：情绪、关系、内在、冷启动都是角色参与回合
-                      结算的产物，玩家不参与结算。留着那一栏只会显示一套永远不动的状态。 */}
-                  {(["state", "card"] as const)
-                    .filter((tab) => !selectedIsUser || tab !== "state")
-                    .map((tab) => (
+                  {(["state", "card"] as const).map((tab) => (
                     <div
                       key={tab}
                       onClick={() => setActiveTab(tab)}
@@ -1224,6 +1215,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                       <StateTab
                         entry={rosterEntry}
                         hasSession={!!sessionId}
+                        isUser={selectedIsUser}
                         rosterError={rosterError}
                         runtime={runtime}
                         runtimeError={runtimeError}
@@ -1538,9 +1530,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 }
 
 // ── 角色状态 tab ────────────────────────────────────────────────────────
+/**
+ * 健康与位置、情绪、关系、内在、角色立场、开场设定。
+ *
+ * `isUser` 为真时只画**健康状态**与**四层位置**：用户与角色同构（#72 裁决），
+ * 这两项在库里有真实的行 —— 开局为用户写一行 `character_states`（健康 + 种子
+ * 位置），`/move` 也会移动它。其余五项是回合结算的产物，而结算的候选表来自
+ * 已绑定的角色（`state_settlement_payload` 的 characters），用户不在其中，
+ * 所以它们对用户卡没有写入方。留着就是一套永远不动的空值。
+ */
 function StateTab({
   entry,
   hasSession,
+  isUser,
   rosterError,
   runtime,
   runtimeError,
@@ -1555,6 +1557,7 @@ function StateTab({
 }: {
   entry?: SessionRosterEntryDto;
   hasSession: boolean;
+  isUser: boolean;
   rosterError: string | null;
   runtime: RuntimeStateDto | null;
   runtimeError: string | null;
@@ -1686,6 +1689,10 @@ function StateTab({
         )}
       </div>
 
+      {/* 以下五项是回合结算的产物：结算的候选表来自已绑定角色，用户不在其中。
+          用户卡上没有写入方，所以不画。 */}
+      {!isUser && (
+        <>
       {/* 情绪状态：角色自己写自己的心情；主人可以改道（空串 = 清掉） */}
       <div>
         <SectionTitle>情绪状态</SectionTitle>
@@ -1762,6 +1769,8 @@ function StateTab({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );
