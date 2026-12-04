@@ -116,6 +116,8 @@ const SETTINGS: AppSettingsDto = {
   chat_thinking: false,
   reply_candidates: 3,
   reply_autogen: true,
+  image_replay_mode: "user",
+  image_replay_rounds: 5,
   no_reply_notice: "此刻没有可回应的角色。",
   semantic_recall_threshold: 0.5,
 card_tool_enabled: true,

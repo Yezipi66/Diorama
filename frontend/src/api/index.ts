@@ -1095,6 +1095,10 @@ export interface AppSettingsDto {
   reply_candidates: number;
   /** 打开修改面板时是否立刻生成候选。缺键 = 开，只有写死的 `false` 才关。 */
   reply_autogen: boolean;
+  /** 历史图片按哪种轮次重发：`user`（默认）或 `character`。 */
+  image_replay_mode: string;
+  /** 保留多少轮以内的图；`0` = 只带当前轮。 */
+  image_replay_rounds: number;
   /** 一个用户回合内无人发言时显示的提示。空串表示不显示，不是「没填」。 */
   no_reply_notice: string;
   /**

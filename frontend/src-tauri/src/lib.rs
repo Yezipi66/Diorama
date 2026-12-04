@@ -898,6 +898,10 @@ pub struct AppSettings {
     pub reply_candidates: usize,
     /// 打开重写面板时是否立刻生成候选。
     pub reply_autogen: bool,
+    /// 历史图片按哪种轮次重发：`user`（默认）或 `character`。
+    pub image_replay_mode: String,
+    /// 保留多少轮以内的图；`0` = 只发当前轮。
+    pub image_replay_rounds: u32,
     /// 对话模型是否被提供「生成角色卡」调用。缺键 = 开；关必须写 `false`。
     pub card_tool_enabled: bool,
     /// ComfyUI 服务地址；空串 = 没有立绘步骤。
@@ -1045,6 +1049,8 @@ impl Default for AppSettings {
             chat_thinking: false,
             reply_candidates: dio_app::config::DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
+            image_replay_mode: "user".to_string(),
+            image_replay_rounds: dio_app::config::DEFAULT_IMAGE_REPLAY_ROUNDS as u32,
             card_tool_enabled: true,
             portrait_endpoint: String::new(),
             portrait_workflow: String::new(),
@@ -1860,6 +1866,16 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         // 缺键 = 开；只有精确的 `false` 才关（同 `card_tool_enabled` 的读法）。
         reply_autogen: get_env_opt("DIORAMA_REPLY_AUTOGEN")
             .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
+        // 缺键 = 用户轮；只认 `character` 这一个例外，其余一律按默认。
+        image_replay_mode: match get_env("DIORAMA_IMAGE_REPLAY_MODE").to_ascii_lowercase().as_str()
+        {
+            "character" => "character".to_string(),
+            _ => "user".to_string(),
+        },
+        // 缺键 = 出厂 5 轮。不设上限：上限就是上下文窗口（owner 明确过）。
+        image_replay_rounds: parse_u64(&get_env("DIORAMA_IMAGE_REPLAY_ROUNDS"))
+            .map(|n| n as u32)
+            .unwrap_or(dio_app::config::DEFAULT_IMAGE_REPLAY_ROUNDS as u32),
         // 缺键 = 开，只有精确的 `true`（不分大小写）才开；与 `config.rs` 一致。
         // 不能用 `get_env`：它把缺键也变成空串，会把默认开读成关。
         card_tool_enabled: get_env_opt("DIORAMA_CARD_TOOL_ENABLED")
@@ -2071,6 +2087,23 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         &mut updates,
         "DIORAMA_REPLY_AUTOGEN",
         Some(if settings.reply_autogen { "true" } else { "false" }),
+    );
+
+    // 图片重发：两项都每次写。`user` 是默认值也要落盘 —— 从 `character` 改回来时
+    // 删键也能读到 `user`，但写上让盘上的值与界面显示的一致，排查时不用猜。
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_IMAGE_REPLAY_MODE",
+        Some(if settings.image_replay_mode == "character" {
+            "character"
+        } else {
+            "user"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_IMAGE_REPLAY_ROUNDS",
+        Some(&settings.image_replay_rounds.to_string()),
     );
 
     // 角色卡生成开关与 thinking 相反：缺键是「开」，所以关掉必须写死
