@@ -423,6 +423,12 @@ pub struct ChatRequest<'a> {
     /// An identity the cast does not know falls back to its id as the label,
     /// so an empty cast is a degraded prefix and never an invalid one.
     pub names: &'a CastNames,
+    /// 按「第几条 user 消息」挂的图，从 0 数。
+    ///
+    /// 重发历史图必须走这一条：历史里的图不属于最后一句，它们各自属于当时那句话。
+    /// 用序号而不是 turn id，是因为 `to_messages` 之后 turn 身份已经丢了，而 user
+    /// 消息**不会被合并**（只有相邻 System 会），序号是稳的。
+    pub images_by_user: Vec<(usize, Vec<ImagePart>)>,
     /// 本轮玩家贴的图，挂在**最后一条 user 消息**上。
     ///
     /// 为什么不是让组装器产出带图的分段：图片不是「一段文本」，它是玩家那句话
@@ -445,6 +451,7 @@ impl<'a> ChatRequest<'a> {
             tool_results: Vec::new(),
             names: empty_names(),
             images: Vec::new(),
+            images_by_user: Vec::new(),
         }
     }
 
@@ -466,6 +473,17 @@ impl<'a> ChatRequest<'a> {
     #[must_use]
     pub fn with_images(mut self, images: Vec<ImagePart>) -> Self {
         self.images = images;
+        self
+    }
+
+    /// 按「第几条 user 消息」挂图，用于重发历史图。空列表等于没调用。
+    ///
+    /// 序号从 0 数，指**组装结果里的第几条 user 消息**（不是第几个回合：一个回合
+    /// 可能有多条 user 消息）。越界的序号不挂，也不报错 —— 一个对不上的图应当
+    /// 丢掉，而不是让整次请求失败。
+    #[must_use]
+    pub fn with_images_by_user(mut self, images: Vec<(usize, Vec<ImagePart>)>) -> Self {
+        self.images_by_user = images;
         self
     }
 
@@ -508,6 +526,32 @@ impl<'a> ChatRequest<'a> {
             .find(|m| m.role == ChatRole::User)
         {
             last_user.images = self.images.clone();
+        }
+        messages
+    }
+
+    /// 组装结果里的 message 列表，历史的图按 user 序号挂好。
+    ///
+    /// 与 [`Self::messages`] 分开，是因为 `messages` 被所有后端当作纯函数调用；
+    /// 这里只是把 `images_by_user` 归位，归位规则与 `to_messages` 的合并规则绑在
+    /// 一起（只有相邻 System 会合并 → user 序号稳定）。
+    #[must_use]
+    pub fn messages_with_history_images(&self) -> Vec<ChatMessage> {
+        let mut messages = self.messages();
+        if self.images_by_user.is_empty() {
+            return messages;
+        }
+        let mut seen = 0usize;
+        for message in messages.iter_mut().filter(|m| m.role == ChatRole::User) {
+            for (index, images) in &self.images_by_user {
+                if *index == seen && !images.is_empty() {
+                    // 同一序号只应出现一次；多条声明取第一条，后面的丢掉。
+                    if message.images.is_empty() {
+                        message.images = images.clone();
+                    }
+                }
+            }
+            seen += 1;
         }
         messages
     }
@@ -730,6 +774,62 @@ mod tests {
             .with_images(vec![ImagePart::new("image/png", "AAAA")])
             .messages();
         assert!(messages.iter().all(|m| m.images.is_empty()));
+    }
+
+    /// 历史里的图挂在**它当时那句话**上，不是最后一句。
+    #[test]
+    fn history_images_ride_on_the_user_message_they_belong_to() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.framing", "框架"),
+                seg(CURRENT_USER_INPUT_LABEL, "第一句"),
+                spoken(
+                    "character.speech",
+                    "回答",
+                    TurnSpeaker::Character {
+                        id: CharacterId::new("char_00000001"),
+                    },
+                ),
+                seg(CURRENT_USER_INPUT_LABEL, "第二句"),
+            ],
+        };
+        let messages = ChatRequest::new(&input)
+            .with_images_by_user(vec![(0, vec![ImagePart::new("image/png", "AAAA")])])
+            .messages_with_history_images();
+
+        let users: Vec<_> = messages.iter().filter(|m| m.role == ChatRole::User).collect();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].images.len(), 1, "图属于第一句");
+        assert!(users[1].images.is_empty(), "第二句不该凭空有图");
+    }
+
+    /// 序号越界时丢掉，不报错：一张对不上的图不该让整次请求失败。
+    #[test]
+    fn an_out_of_range_index_is_dropped_silently() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "只有一句")],
+        };
+        let messages = ChatRequest::new(&input)
+            .with_images_by_user(vec![(7, vec![ImagePart::new("image/png", "AAAA")])])
+            .messages_with_history_images();
+        assert!(messages.iter().all(|m| m.images.is_empty()));
+    }
+
+    /// 同一序号出现两次时取第一条 —— 两条声明指向同一条消息是调用方的 bug，
+    /// 但让后一条覆盖前一条会让「多贴的图」静默替换掉真正的图。
+    #[test]
+    fn a_duplicate_index_keeps_the_first_declaration() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "一句")],
+        };
+        let messages = ChatRequest::new(&input)
+            .with_images_by_user(vec![
+                (0, vec![ImagePart::new("image/png", "FIRST")]),
+                (0, vec![ImagePart::new("image/png", "SECOND")]),
+            ])
+            .messages_with_history_images();
+        let user = messages.iter().find(|m| m.role == ChatRole::User).expect("user");
+        assert_eq!(user.images[0].data_base64, "FIRST");
     }
 
     fn spoken(label: &str, text: &str, speaker: TurnSpeaker) -> RenderedSegment {
