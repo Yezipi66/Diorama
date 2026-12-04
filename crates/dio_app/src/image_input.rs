@@ -164,6 +164,95 @@ pub fn read_images(
     (images, failures)
 }
 
+/// 一张已经落到磁盘上的图：路径是相对 store 根的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedImage {
+    /// 相对 store 根目录的路径，直接可以写进 `turn_attachments.path`。
+    pub path: String,
+    /// 内容哈希（小写 hex），路径的主干就是它。
+    pub sha256: String,
+    /// MIME 类型，白名单内的那一个。
+    pub media_type: String,
+    /// 像素宽（前端读出来的；未知为 0）。
+    pub width: u32,
+    /// 像素高。
+    pub height: u32,
+}
+
+/// 把一张图写进世界目录，返回它的元数据。
+///
+/// - **文件名是内容哈希**：同一张图贴两次不占两份空间，也让「这份文件还是原来
+///   那份吗」能核对。
+/// - **路径基准是 store 根目录**：与组装读图、删世界清文件用的是同一个根。
+/// - **不设大小上限**：能传多大由对方的 endpoint 与模型决定，软件不拦（owner 定）。
+///   空内容仍然拒收 —— 那是坏数据，不是「很大的图」。
+pub fn stage(
+    root: &Path,
+    session: &str,
+    bytes: &[u8],
+    media_type: &str,
+    width: u32,
+    height: u32,
+) -> Result<StagedImage, String> {
+    if bytes.is_empty() {
+        return Err("图片内容为空".to_string());
+    }
+    let extension = match media_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        other => return Err(format!("不支持的类型：{other}")),
+    };
+    // 会话 id 会拼进路径，必须挡在目录之外 —— 一个带 `../` 的 id 会把别人的图写到别处。
+    if session.is_empty()
+        || !session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!("非法的会话 id：{session}"));
+    }
+
+    let sha256 = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let relative = format!("attachments/{session}/{sha256}.{extension}");
+    let absolute = root.join(&relative);
+    if !absolute.exists() {
+        if let Some(parent) = absolute.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create the attachment directory: {e}"))?;
+        }
+        std::fs::write(&absolute, bytes).map_err(|e| format!("cannot write the image: {e}"))?;
+    }
+
+    Ok(StagedImage {
+        path: relative,
+        sha256,
+        media_type: media_type.to_string(),
+        width,
+        height,
+    })
+}
+
+/// [`stage`] 的 base64 入口：前端手里是 data URL 里那一段，不是字节。
+///
+/// 解码放在这里而不是调用方：base64 严格校验的规则只有一份，前端也没有理由
+/// 自己解一遍再传字节数组（那样一次几 MB 的数组要穿过 IPC）。
+pub fn stage_base64(
+    root: &Path,
+    session: &str,
+    data_base64: &str,
+    media_type: &str,
+    width: u32,
+    height: u32,
+) -> Result<StagedImage, String> {
+    let bytes = crate::base64::decode(data_base64)?;
+    stage(root, session, &bytes, media_type, width, height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +408,41 @@ mod tests {
             vec![0, 2],
             "没图的那条不产出，但序号不能塌陷"
         );
+    }
+
+    /// 落盘：路径在世界目录下，文件名是内容哈希。
+    #[test]
+    fn staging_writes_the_image_under_the_session() {
+        let dir = tempdir().expect("dir");
+        let staged = stage(dir.path(), "story_00000001", &[1, 2, 3], "image/png", 640, 480)
+            .expect("stage");
+        assert_eq!(staged.width, 640);
+        assert!(
+            staged.path.starts_with("attachments/story_00000001/"),
+            "{}",
+            staged.path
+        );
+        assert!(staged.path.ends_with(".png"));
+        assert!(dir.path().join(&staged.path).exists(), "文件真的写下去了");
+
+        // 同一张图再贴一次：同一个路径，不写第二份。
+        let again = stage(dir.path(), "story_00000001", &[1, 2, 3], "image/png", 640, 480)
+            .expect("stage");
+        assert_eq!(again.path, staged.path);
+    }
+
+    #[test]
+    fn staging_refuses_a_session_that_could_climb_out_of_the_directory() {
+        let dir = tempdir().expect("dir");
+        assert!(stage(dir.path(), "../elsewhere", &[1], "image/png", 1, 1).is_err());
+        assert!(stage(dir.path(), "a/b", &[1], "image/png", 1, 1).is_err());
+    }
+
+    #[test]
+    fn staging_refuses_a_type_outside_the_whitelist() {
+        let dir = tempdir().expect("dir");
+        assert!(stage(dir.path(), "story_00000001", &[1], "image/svg+xml", 1, 1).is_err());
+        assert!(stage(dir.path(), "story_00000001", &[], "image/png", 1, 1).is_err());
     }
 
     /// 读文件失败时返回失败清单，而不是发一张空图。

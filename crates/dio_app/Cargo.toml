@@ -27,6 +27,10 @@ rich-input = ["dep:rustyline", "dep:signal-hook"]
 
 [dependencies]
 dio_core = { workspace = true }
+# 贴图落盘时要按内容算 sha256：文件名就是哈希，同一张图贴两次不占两份空间，
+# 也让「这份文件还是原来的那份吗」能核对。与 `dio_llm` 用同一个版本。
+sha2 = "0.10"
+
 # The world's rules and their version chain. The lorebook is one world's
 # shared canon, so nothing here is keyed by a character.
 dio_lorebook = { workspace = true }

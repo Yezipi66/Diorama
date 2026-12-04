@@ -7747,6 +7747,55 @@ fn replace_reply_text(
     })
 }
 
+/// 贴图第一步：把图写进世界目录，返回它的元数据。
+///
+/// 前端只拿到路径与哈希，**不拿 base64 回来**：发送时用这条路径写一行
+/// `\u{1}attach` 声明，图片本身不进对话进程的文本通道。
+///
+/// 尺寸由前端给（它有 `Image` 对象，读宽高是一行），后端不解码图片 —— 那要有
+/// 一个图像库，而这里只有「存下来」这一件事。
+#[tauri::command]
+fn stage_image(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    data_base64: String,
+    media_type: String,
+    width: u32,
+    height: u32,
+) -> Result<StagedImageDto, String> {
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let root = repo
+        .database_path()
+        .parent()
+        .ok_or_else(|| "无法确定世界目录".to_string())?
+        .to_path_buf();
+    let staged = dio_app::image_input::stage_base64(
+        &root,
+        &session_id,
+        &data_base64,
+        &media_type,
+        width,
+        height,
+    )?;
+    Ok(StagedImageDto {
+        path: staged.path,
+        sha256: staged.sha256,
+        media_type: staged.media_type,
+        width: staged.width,
+        height: staged.height,
+    })
+}
+
+/// 落盘之后的一张图；前端拿它拼 attach 声明。
+#[derive(Debug, Clone, Serialize)]
+struct StagedImageDto {
+    path: String,
+    sha256: String,
+    media_type: String,
+    width: u32,
+    height: u32,
+}
+
 /// Regenerate a turn: mark it as superseded so the next round regenerates.
 #[tauri::command]
 fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
@@ -9399,6 +9448,7 @@ pub fn run() {
             draft_user_reply,
             reply_candidates,
             replace_reply_text,
+            stage_image,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,
@@ -11454,6 +11504,18 @@ mod settings_secret_tests {
                 generate_handler_block()
             );
         }
+    }
+
+    /// lint：贴图命令注册了吗。
+    ///
+    /// 没注册的话，前端一贴图就报「命令不存在」—— 而那是用户第一次用图片输入。
+    #[test]
+    fn lint_the_image_staging_command_is_listed_in_the_handler() {
+        assert!(
+            is_registered("stage_image"),
+            "stage_image 必须注册：\n{}",
+            generate_handler_block()
+        );
     }
 
     /// lint：「重写这回复」的两个命令在 `generate_handler!` 里。
