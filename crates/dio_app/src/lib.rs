@@ -62,6 +62,7 @@ pub mod card_gen;
 pub mod card_gen_handler;
 pub mod card_gen_tool;
 pub mod card_gen_tools;
+pub mod card_gate;
 pub mod card_pending;
 pub mod cards;
 /// `.char`: one character as one file. An export/import format, deliberately

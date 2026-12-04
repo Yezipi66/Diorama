@@ -1,0 +1,232 @@
+//! 一张车卡提案占住的那个用户回合。
+//!
+//! 提案出现时，这一回合停在半空：用户行已经在库里，角色行还没有。状态住在
+//! `<cards>/.pending/{id}/meta.json` 里 —— 那是提案唯一的正本，重启后仍在，
+//! 不必再建一张表。这里只回答两个问题：**这一回合有没有被提案占住**，以及
+//! **宿主发来的恢复行说了什么**。
+//!
+//! 软件用户从角色管理页按出来的提案 `caller == User`，不占对话回合；只有
+//! 角色与导演通过工具提的会占住。
+
+use dio_core::session::SessionId;
+
+use crate::card_gen::ProposalCaller;
+use crate::card_pending::{PendingError, PendingStore};
+
+/// 占住这一回合的提案。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnProposal {
+    /// `.pending/{id}` 的 id，也是界面与恢复行共同指认的那一张。
+    pub id: String,
+    /// 谁提的。决定恢复时走哪条路（导演被拒要二次选人）。
+    pub caller: ProposalCaller,
+    created_at: i64,
+}
+
+/// 这一世界当前占住回合的提案，最新的那一张。
+///
+/// `None` 表示没有提案占着：对话照常走。软件用户手按的提案不算，因为它从
+/// 角色管理页来，没有正在等回答的回合。
+pub fn active(
+    pending: &PendingStore,
+    session: &SessionId,
+) -> Result<Option<TurnProposal>, PendingError> {
+    let mut found: Vec<TurnProposal> = pending
+        .list()?
+        .into_iter()
+        .filter(|p| p.caller != ProposalCaller::User)
+        .filter(|p| p.session_id.as_deref() == Some(session.as_str()))
+        .map(|p| TurnProposal {
+            id: p.proposal_id,
+            caller: p.caller,
+            created_at: p.created_at,
+        })
+        .collect();
+    found.sort_by_key(|p| p.created_at);
+    Ok(found.pop())
+}
+
+/// 引擎通知宿主「这一回合被这张提案占住了」的协议行。
+pub const PROPOSAL_PREFIX: &str = "@card-proposal ";
+
+/// 宿主恢复这一回合的命令前缀。它不是用户发言，不写用户行。
+pub const RESOLVE_PREFIX: &str = "@card-resolve ";
+
+/// 写成协议行。
+#[must_use]
+pub fn proposal_line(proposal: &TurnProposal) -> String {
+    format!(
+        "{PROPOSAL_PREFIX}{} {}",
+        proposal.id,
+        proposal.caller.as_str()
+    )
+}
+
+/// 宿主发给引擎的恢复命令：保存（同意）或拒绝。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolve {
+    /// 被回答的提案 id。
+    pub id: String,
+    /// 谁提的。导演提案保存后要由新角色回答这一回合。
+    pub caller: ProposalCaller,
+    /// `true` = 保存落盘，`false` = 拒绝。
+    pub saved: bool,
+    /// 保存后落盘的新角色 id；拒绝时为 `None`。
+    pub new_character_id: Option<String>,
+}
+
+impl Resolve {
+    /// 写成恢复行。id 里不会有空格，所以按空格切是稳的。
+    #[must_use]
+    pub fn to_line(&self) -> String {
+        let action = if self.saved { "save" } else { "reject" };
+        match &self.new_character_id {
+            Some(id) => format!(
+                "{RESOLVE_PREFIX}{} {} {action} {id}",
+                self.id,
+                self.caller.as_str()
+            ),
+            None => format!(
+                "{RESOLVE_PREFIX}{} {} {action}",
+                self.id,
+                self.caller.as_str()
+            ),
+        }
+    }
+
+    /// 从恢复行读回来。字段不全或取值不认识时返回 `None`，不猜。
+    pub fn from_line(line: &str) -> Option<Self> {
+        let rest = line.strip_prefix(RESOLVE_PREFIX)?.trim();
+        let mut parts = rest.split_whitespace();
+        let id = parts.next()?.to_owned();
+        let caller = match parts.next()? {
+            "user" => ProposalCaller::User,
+            "chat" => ProposalCaller::Chat,
+            "director" => ProposalCaller::Director,
+            _ => return None,
+        };
+        let saved = match parts.next()? {
+            "save" => true,
+            "reject" => false,
+            _ => return None,
+        };
+        let new_character_id = if saved {
+            Some(parts.next()?.to_owned())
+        } else {
+            None
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            id,
+            caller,
+            saved,
+            new_character_id,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::card_gen::CardProposal;
+    use crate::card_gen_handler::CardGenRequest;
+    use crate::card_pending::PendingStore;
+    use dio_core::card_gen::Importance;
+    use tempfile::TempDir;
+
+    fn request(caller: ProposalCaller, session: Option<&str>, created_at: i64) -> CardGenRequest {
+        CardGenRequest {
+            intent: "一个在渡口等人的人".to_owned(),
+            importance: Importance::Minor,
+            caller,
+            session_id: session.map(SessionId::new),
+            source_turn_ids: Vec::new(),
+            created_at,
+            name_hint: None,
+            species_hint: None,
+        }
+    }
+
+    fn stage(pending: &PendingStore, caller: ProposalCaller, session: Option<&str>, at: i64) -> CardProposal {
+        crate::card_gen::stage_draft(pending, &request(caller, session, at)).expect("stage")
+    }
+
+    #[test]
+    fn only_a_chat_or_director_proposal_from_this_world_holds_the_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pending = PendingStore::new(dir.path().join("cards"));
+        let session = SessionId::new("story_1");
+        let other = SessionId::new("story_2");
+
+        // 软件用户手按的提案不占回合；别的世界也不占。
+        stage(&pending, ProposalCaller::User, Some(session.as_str()), 1);
+        stage(&pending, ProposalCaller::Chat, Some(other.as_str()), 2);
+        assert_eq!(active(&pending, &session).expect("active"), None);
+
+        stage(&pending, ProposalCaller::Director, Some(session.as_str()), 3);
+        let held = active(&pending, &session).expect("active").expect("held");
+        assert_eq!(held.caller, ProposalCaller::Director);
+        assert!(!held.id.is_empty());
+    }
+
+    #[test]
+    fn the_newest_proposal_wins_when_more_than_one_is_staged() {
+        let dir: TempDir = tempfile::tempdir().expect("tempdir");
+        let pending = PendingStore::new(dir.path().join("cards"));
+        let session = SessionId::new("story_1");
+        let older = stage(&pending, ProposalCaller::Chat, Some(session.as_str()), 1);
+        let newer = stage(&pending, ProposalCaller::Director, Some(session.as_str()), 9);
+
+        let held = active(&pending, &session).expect("active").expect("held");
+        assert_eq!(held.id, newer.proposal_id);
+        assert_ne!(held.id, older.proposal_id);
+    }
+
+    #[test]
+    fn proposal_and_resolve_lines_round_trip() {
+        let held = TurnProposal {
+            id: "prop_1".to_owned(),
+            caller: ProposalCaller::Director,
+            created_at: 7,
+        };
+        assert_eq!(
+            proposal_line(&held),
+            "@card-proposal prop_1 director".to_owned()
+        );
+
+        let save = Resolve {
+            id: "prop_1".to_owned(),
+            caller: ProposalCaller::Director,
+            saved: true,
+            new_character_id: Some("char_00000009".to_owned()),
+        };
+        let line = save.to_line();
+        assert_eq!(line, "@card-resolve prop_1 director save char_00000009");
+        assert_eq!(Resolve::from_line(&line), Some(save));
+
+        let reject = Resolve {
+            id: "prop_1".to_owned(),
+            caller: ProposalCaller::Chat,
+            saved: false,
+            new_character_id: None,
+        };
+        let line = reject.to_line();
+        assert_eq!(line, "@card-resolve prop_1 chat reject");
+        assert_eq!(Resolve::from_line(&line), Some(reject));
+    }
+
+    #[test]
+    fn an_incomplete_or_unknown_resolve_line_is_not_guessed() {
+        for line in [
+            "@card-resolve prop_1 director save",
+            "@card-resolve prop_1 stranger reject",
+            "@card-resolve prop_1 director maybe",
+            "@card-resolve prop_1 chat reject extra",
+            "@card-proposal prop_1 chat",
+        ] {
+            assert_eq!(Resolve::from_line(line), None, "{line}");
+        }
+    }
+}
