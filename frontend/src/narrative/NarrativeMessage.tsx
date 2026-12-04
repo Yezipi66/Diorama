@@ -1,6 +1,8 @@
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { parseNarrative } from "../narrative/parseNarrative";
 import { rosterName } from "../utils/roster";
+import { AttachmentStrip } from "./AttachmentStrip";
+import type { MessageAttachment } from "../types/Message";
 
 /**
  * 叙事流里的一条消息。按 #6 的裁决渲染：
@@ -38,6 +40,10 @@ export interface NarrativeMessageProps {
   speaking?: boolean;
   /** 名牌是否显示。合并同一角色的连续发言时，只有第一个容器显示。 */
   showHeader?: boolean;
+  /** 这条消息附带的图；内容按需读。 */
+  attachments?: MessageAttachment[];
+  /** 读图用的会话 id；没有会话就不显示图（也读不到）。 */
+  sessionId?: string | null;
 }
 
 /** 「听不到的」那一种小字样式：两种颜色共用它，只有颜色不同。 */
@@ -60,6 +66,8 @@ export function NarrativeMessage({
   dimmed = false,
   speaking = false,
   showHeader = true,
+  attachments,
+  sessionId = null,
 }: NarrativeMessageProps) {
   // 用户发言的判据是「没有 speaker id」，不是「没有名字」。
   // 角色卡查不到时 characterName 为 null 但 speakerId 有值 —— 那条仍是
@@ -88,6 +96,7 @@ export function NarrativeMessage({
             ),
           )}
         </div>
+        <AttachmentStrip sessionId={sessionId} attachments={attachments} />
       </div>
     );
   }
@@ -141,6 +150,7 @@ export function NarrativeMessage({
           </p>
         ),
       )}
+      <AttachmentStrip sessionId={sessionId} attachments={attachments} />
     </div>
   );
 }

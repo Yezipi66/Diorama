@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { Composer } from "./Composer";
 
@@ -77,7 +77,7 @@ describe("Composer", () => {
     const button = screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
-    expect(onSend).toHaveBeenCalledWith("排队的一句");
+    expect(onSend).toHaveBeenCalledWith("排队的一句", []);
   });
 
   it("空闲、没有输入时是箭头，不是转圈", () => {
@@ -130,7 +130,7 @@ describe("Composer", () => {
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
-    expect(onSend).toHaveBeenCalledWith("你好");
+    expect(onSend).toHaveBeenCalledWith("你好", []);
   });
 
   it("普通 Enter 依旧发送（守卫不误伤正常输入）", async () => {
@@ -141,7 +141,7 @@ describe("Composer", () => {
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
-    expect(onSend).toHaveBeenCalledWith("一句话");
+    expect(onSend).toHaveBeenCalledWith("一句话", []);
   });
 });
 
@@ -222,5 +222,133 @@ describe("Composer 的「帮我回复」", () => {
   it("未开局时也不可用", () => {
     render(<Composer onSend={async () => {}} onDraft={async () => "一句"} disabled />);
     expect((bulb() as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+// ── 贴图 ────────────────────────────────────────────────────────────────
+//
+// 贴图是「先落盘、再随那句话发出」：缩略图在输入行上方，用户能确认贴的是哪张；
+// 发送时把已落盘的元数据交给 onSend，图片本身不进文本通道。
+
+describe("Composer 的贴图", () => {
+  const addButton = () => screen.queryByRole("button", { name: "添加图片" });
+  const png = () => new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
+
+  beforeAll(() => {
+    // jsdom 没有 createObjectURL；缩略图用本地预览，这里给一个哑实现。
+    Object.defineProperty(globalThis.URL, "createObjectURL", {
+      writable: true,
+      value: () => "blob:preview",
+    });
+    Object.defineProperty(globalThis.URL, "revokeObjectURL", {
+      writable: true,
+      value: () => {},
+    });
+  });
+
+  it("不传 onStageImage 就画不出贴图入口", () => {
+    render(<Composer onSend={async () => {}} />);
+    expect(addButton()).toBeNull();
+  });
+
+  it("选一张图：落盘一次、缩略图出现、发送时带上它", async () => {
+    const onStageImage = vi.fn(async () => ({
+      path: "attachments/s1/a.png",
+      sha256: "sha-a",
+      media_type: "image/png",
+      width: 640,
+      height: 480,
+    }));
+    const onSend = vi.fn(async () => {});
+    render(<Composer onSend={onSend} onStageImage={onStageImage} />);
+
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("image-input"), { target: { files: [png()] } });
+    });
+
+    expect(onStageImage).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("pending-images")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    });
+    expect(onSend).toHaveBeenCalledWith("", [
+      expect.objectContaining({ path: "attachments/s1/a.png" }),
+    ]);
+  });
+
+  it("只有图没有字也能发 —— 贴一张递过去是一句话", async () => {
+    const onSend = vi.fn(async () => {});
+    render(
+      <Composer
+        onSend={onSend}
+        onStageImage={async () => ({
+          path: "attachments/s1/a.png",
+          sha256: "sha-a",
+          media_type: "image/png",
+          width: 640,
+          height: 480,
+        })}
+      />,
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("image-input"), { target: { files: [png()] } });
+    });
+    const send = screen.getByRole("button", { name: "发送" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(send);
+    });
+    expect(onSend).toHaveBeenCalled();
+  });
+
+  it("移除缩略图后就不再带它发送", async () => {
+    const onSend = vi.fn(async () => {});
+    render(
+      <Composer
+        onSend={onSend}
+        onStageImage={async () => ({
+          path: "attachments/s1/a.png",
+          sha256: "sha-a",
+          media_type: "image/png",
+          width: 1,
+          height: 1,
+        })}
+      />,
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("image-input"), { target: { files: [png()] } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "移除这张图" }));
+    });
+    expect(screen.queryByTestId("pending-images")).toBeNull();
+  });
+
+  it("非图片文件被拒绝并说明原因", async () => {
+    const onStageImage = vi.fn();
+    render(<Composer onSend={async () => {}} onStageImage={onStageImage} />);
+    const text = new File(["hello"], "a.txt", { type: "text/plain" });
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("image-input"), { target: { files: [text] } });
+    });
+    expect(onStageImage).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("不是图片");
+  });
+
+  it("落盘失败时说清楚，且不会凭空出现缩略图", async () => {
+    render(
+      <Composer
+        onSend={async () => {}}
+        onStageImage={async () => {
+          throw new Error("磁盘满了");
+        }}
+      />,
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("image-input"), { target: { files: [png()] } });
+    });
+    expect(screen.getByRole("alert").textContent).toContain("贴图失败");
+    expect(screen.queryByTestId("pending-images")).toBeNull();
   });
 });

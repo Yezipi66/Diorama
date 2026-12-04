@@ -154,6 +154,7 @@ export function NarrativeStream({
               activeSpeakerId={stream.typingCharacterId}
               avatars={avatars}
               positions={positions}
+              sessionId={sessionId}
             />
           ))}
 
@@ -234,6 +235,7 @@ export function NarrativeStream({
         disabledReason={disabled ? "还没有进入世界。新建或进入一个世界后再发送。" : null}
         generating={stream.generating}
         onDraft={disabled ? undefined : stream.requestDraft}
+        onStageImage={disabled ? undefined : stream.stagePicture}
       />
     </div>
   );
