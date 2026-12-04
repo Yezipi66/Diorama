@@ -2353,10 +2353,16 @@ where
     //    the bind loop above has just written. That table is the world's
     //    own record of who is in it.
     //  * the **player** — `args.user`, the persona the human side speaks
-    //    as. The player is not in `character_states`, and must not be put
-    //    there: that table records health, position, interior and mood, and
-    //    the player has none of those. The player is the narrator's voice,
-    //    heard by everybody.
+    //    as. The player is the narrator's voice, heard by everybody.
+    //
+    //    The player **does** hold a row in `character_states` (#72 ruling):
+    //    health plus a seeded position, written a few lines above, and
+    //    `/move` moves it. What keeps the player out of rotation is
+    //    structural, not a filter — settlement's candidate list is the
+    //    characters bound by the argv table, and the player was never in
+    //    it. So this comment must not be read as "the player has no
+    //    state": the state panel shows health and position for the player
+    //    precisely because those two rows exist.
     //
     //  The card directory is **not** the cast. It holds every character
     //  anybody ever wrote down, and a system prompt carrying a map of the
