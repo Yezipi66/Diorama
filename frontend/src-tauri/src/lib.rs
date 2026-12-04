@@ -115,6 +115,24 @@ pub struct ChatOutput {
     /// `@scene` 协议行 —— 后端在 `@turn` 之后写它，解析器把它交给下一条
     /// `[name]` 台词，随后清空，避免上一句的地点漏到这一句上。
     pub scene: String,
+    /// 这句话附带的图片（路径 + 类型 + 尺寸）。
+    ///
+    /// **只有路径，没有内容**：图片走懒加载（`read_attachment_data_url`），
+    /// 一屏十几张图不该在后面跟着十几份 base64。实时流是空数组 —— 那只代表
+    /// 「这一帧不知道」，历史重读之后它就有了。
+    pub attachments: Vec<AttachmentRef>,
+}
+
+/// 一条发言附带的一张图；前端拿它渲染缩略图。
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachmentRef {
+    /// 相对 store 根的路径（`attachments/<session>/<sha>.<ext>`）。
+    pub path: String,
+    pub media_type: String,
+    /// 像素宽；未知为 0（前端据此决定占位比例）。
+    pub width: u32,
+    /// 像素高。
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3289,6 +3307,8 @@ fn parse_chat_output_line(
         turn_id: last_turn_id.clone(),
         speaker_id,
         scene: scene.unwrap_or_default(),
+        // 实时流不带附件：这一帧里后端还没查过库，历史重读之后才有。
+        attachments: Vec::new(),
     })
 }
 
@@ -7618,10 +7638,28 @@ fn get_session_history(
         .recent_turns(&session, limit.unwrap_or(50))
         .map_err(|e| format!("Failed to read session history: {}", e))?;
 
+    // 一次查完所有附件：逐条查会把「读历史」变成 N 次往返。
+    let turn_ids: Vec<dio_core::transcript::TurnId> =
+        turns.iter().map(|t| t.id.clone()).collect();
+    let mut attachments = repo
+        .attachments_for_turns(&turn_ids)
+        .unwrap_or_default();
+
     Ok(turns
         .into_iter()
         .map(|turn| {
             let is_user = turn.speaker.is_user();
+            let images = attachments
+                .remove(turn.id.as_str())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| AttachmentRef {
+                    path: a.path,
+                    media_type: a.media_type,
+                    width: a.width,
+                    height: a.height,
+                })
+                .collect();
             let character_name = if is_user {
                 None
             } else {
@@ -7637,6 +7675,7 @@ fn get_session_history(
                     Some(turn.speaker.as_str().to_string())
                 },
                 scene: turn.scene_id,
+                attachments: images,
             }
         })
         .collect())
@@ -7794,6 +7833,29 @@ struct StagedImageDto {
     media_type: String,
     width: u32,
     height: u32,
+}
+
+/// 把一张已落盘的图读成 data URL（界面懒加载用）。
+///
+/// 只认这个世界的目录：`path` 必须落在 `attachments/<session>/` 下，否则一个拼错的
+/// 路径就能把别的世界的图读出来。
+#[tauri::command]
+fn read_attachment_data_url(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    path: String,
+) -> Result<String, String> {
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let root = repo
+        .database_path()
+        .parent()
+        .ok_or_else(|| "无法确定世界目录".to_string())?
+        .to_path_buf();
+    let prefix = format!("attachments/{session_id}/");
+    if !path.starts_with(&prefix) || path.contains("..") {
+        return Err("这张图不在当前世界里".to_string());
+    }
+    dio_app::image_input::data_url(&root, &path)
 }
 
 /// Regenerate a turn: mark it as superseded so the next round regenerates.
@@ -9449,6 +9511,7 @@ pub fn run() {
             reply_candidates,
             replace_reply_text,
             stage_image,
+            read_attachment_data_url,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,

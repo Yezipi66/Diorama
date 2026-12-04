@@ -253,6 +253,26 @@ pub fn stage_base64(
     stage(root, session, &bytes, media_type, width, height)
 }
 
+/// 把一张已经落盘的图读成 data URL，供界面显示。
+///
+/// 前端懒加载：一屏十几张图不该在历史 JSON 里跟着十几份 base64。类型从扩展名
+/// 推断 —— 路径是后端自己写的，扩展名与 `media_type` 一一对应。
+pub fn data_url(root: &Path, relative: &str) -> Result<String, String> {
+    let media = match relative.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => return Err(format!("不是已知的图片类型：{relative}")),
+    };
+    let bytes = std::fs::read(root.join(relative))
+        .map_err(|e| format!("读取图片失败：{e}"))?;
+    Ok(format!(
+        "data:{media};base64,{}",
+        crate::base64::encode(&bytes)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +463,20 @@ mod tests {
         let dir = tempdir().expect("dir");
         assert!(stage(dir.path(), "story_00000001", &[1], "image/svg+xml", 1, 1).is_err());
         assert!(stage(dir.path(), "story_00000001", &[], "image/png", 1, 1).is_err());
+    }
+
+    /// 落盘后的图能读回 data URL，类型按扩展名给。
+    #[test]
+    fn a_staged_image_reads_back_as_a_data_url() {
+        let dir = tempdir().expect("dir");
+        let staged = stage(dir.path(), "story_00000001", &[0u8, 1, 2, 3], "image/png", 1, 1)
+            .expect("stage");
+        let url = data_url(dir.path(), &staged.path).expect("read");
+        assert!(url.starts_with("data:image/png;base64,"), "{url}");
+        assert_eq!(
+            url,
+            format!("data:image/png;base64,{}", crate::base64::encode(&[0u8, 1, 2, 3]))
+        );
     }
 
     /// 读文件失败时返回失败清单，而不是发一张空图。
