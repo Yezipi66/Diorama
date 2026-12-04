@@ -318,6 +318,64 @@ export async function draftUserReply(sessionId: string): Promise<string> {
   return invoke<string>("draft_user_reply", { sessionId });
 }
 
+// ─── 图片 ───
+
+/** 落盘之后的一张图。 */
+export interface StagedImageDto {
+  path: string;
+  sha256: string;
+  media_type: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * 把一张图写进世界目录，返回它的路径与尺寸。
+ *
+ * `dataBase64` 是 data URL 里逗号之后那一段。**不传字节数组**：几 MB 的数组要
+ * 走一遍 JSON，而 base64 本来就是同一份数据的另一种写法。
+ */
+export async function stageImage(
+  sessionId: string,
+  dataBase64: string,
+  mediaType: string,
+  width: number,
+  height: number,
+): Promise<StagedImageDto> {
+  return invoke<StagedImageDto>("stage_image", {
+    sessionId,
+    dataBase64,
+    mediaType,
+    width,
+    height,
+  });
+}
+
+/**
+ * 读一张已落盘的图，返回 data URL（界面懒加载用）。
+ *
+ * 失败原样抛出：图被手工删掉时，界面上应该看到「这张图打不开」，而不是一片空白。
+ */
+export async function readImageDataUrl(sessionId: string, path: string): Promise<string> {
+  return invoke<string>("read_attachment_data_url", { sessionId, path });
+}
+
+/**
+ * 附件声明行：`\u{1}attach {json}`。
+ *
+ * 与后端 `chat::ATTACH_PREFIX` 同一字面值。控制字符用户打不出来，所以它不会与
+ * 正常发言或斜杠命令撞车。声明本身不是发言：不写库、不推进轮次。
+ */
+export function attachmentLine(image: StagedImageDto): string {
+  return `\u0001attach ${JSON.stringify({
+    path: image.path,
+    sha256: image.sha256,
+    media_type: image.media_type,
+    width: image.width,
+    height: image.height,
+  })}`;
+}
+
 // ─── 修改这句台词 ───
 
 /**
@@ -363,6 +421,13 @@ export async function replaceReplyText(
  */
 export interface ChatOutputDto {
   text: string;
+  /** 这句话附的图；只有路径与尺寸，内容按需读。 */
+  attachments?: {
+    path: string;
+    media_type: string;
+    width: number;
+    height: number;
+  }[];
   character_name: string | null;
   turn_id: string | null;
   speaker_id: string | null;
@@ -413,6 +478,8 @@ export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message 
     characterName: dto.character_name ?? undefined,
     // 空串当没有：没有地点就不参与换场判断，不能拿「空」去比另一处。
     scene: dto.scene === "" ? undefined : dto.scene,
+    // 空数组合成 undefined：没有图与「查过、确实没有」在渲染上是一回事。
+    attachments: dto.attachments?.length ? dto.attachments : undefined,
     timestamp: 0,
   };
 }

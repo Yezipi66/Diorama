@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  attachmentLine,
   draftUserReply,
   getSessionHistory,
   groupTurns,
   sendMessage,
+  stageImage,
   NO_ACTIVE_SESSION,
+  type StagedImageDto,
 } from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
@@ -219,8 +222,13 @@ export function useNarrativeStream(
 
   // ── 发送 ──
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, images: StagedImageDto[] = []) => {
       try {
+        // 声明先行：对话进程按行读，附件行必须在它要挂的那句话**之前**到达。
+        // 两行之间不插入任何别的写入 —— 中间插一条命令，图就会挂到别处。
+        for (const image of images) {
+          await sendMessage(attachmentLine(image));
+        }
         await sendMessage(text);
         nextIdRef.current += 1;
         setMessages((prev) => [
@@ -231,6 +239,15 @@ export function useNarrativeStream(
             text,
             character_id: null,
             characterName: undefined,
+            // 本地先带上附件，缩略图立刻出现；重读历史后由后端给同一份路径。
+            attachments: images.length
+              ? images.map((image) => ({
+                  path: image.path,
+                  media_type: image.media_type,
+                  width: image.width,
+                  height: image.height,
+                }))
+              : undefined,
             timestamp: Date.now(),
           },
         ]);
@@ -287,6 +304,39 @@ export function useNarrativeStream(
     }
   }, [sessionId]);
 
+  /**
+   * 贴图：读文件 → 交给后端落盘 → 拿到路径与尺寸。
+   *
+   * 失败抛出，由 Composer 显示：图没存下来时**不能**假装它在那儿 —— 用户会以为
+   * 模型看到了。尺寸在这里读（`createImageBitmap`），后端不解码图片。
+   */
+  const stagePicture = useCallback(
+    async (file: File): Promise<StagedImageDto> => {
+      if (!sessionId) throw new Error("还没有进入世界");
+      const mediaType = file.type || "image/png";
+      const buffer = await file.arrayBuffer();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.onload = () => {
+          const result = String(reader.result ?? "");
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.readAsDataURL(new Blob([buffer], { type: mediaType }));
+      });
+      // 尺寸读不出来不该拦着发送：0 只是「不知道」，后端字段本来也允许。
+      const size = await new Promise<{ width: number; height: number }>((resolve) => {
+        const image = new Image();
+        image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+        image.onerror = () => resolve({ width: 0, height: 0 });
+        image.src = `data:${mediaType};base64,${base64}`;
+      });
+      return stageImage(sessionId, base64, mediaType, size.width, size.height);
+    },
+    [sessionId],
+  );
+
   // ── 分组 join ──（尾组按到达顺序，见 joinTurnGroups / #46）
   const grouped = useMemo<TurnGroupData[]>(
     () => joinTurnGroups(messages, groups),
@@ -333,6 +383,7 @@ export function useNarrativeStream(
     setSpeaker,
     setBusy,
     send,
+    stagePicture,
     runCommand,
     requestDraft,
     setError,
