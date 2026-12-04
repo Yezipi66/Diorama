@@ -5281,7 +5281,56 @@ where
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
-            let request = ChatRequest::new(&render.rendered).with_names(&reference_names);
+            //  ── 图片 ──────────────────────────────────────────────────────────
+            //
+            //  两道闸，顺序不能反：
+            //  ① 窗口先裁 —— 更早的发言根本不在 `visible` 里，图自然也不在；
+            //  ② 再按设置筛 —— `rounds` 只是「最近多少轮以内才值得再花一次钱」，
+            //     它是**收紧**用的；上限就是窗口本身，不另写一个取小值的判断。
+            //
+            //  `visible` 与组装结果同序（同一个切点、同一道可见性闸），去掉本轮
+            //  正在回答的那条之后，它的 user 发言序号就是 `to_messages` 里 user
+            //  消息的序号 —— 图因此能挂回它当时那句话。
+            let replay_config = crate::image_input::ReplayConfig::from_env();
+            let image_root = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+            let index_turns: Vec<dio_core::transcript::TurnRecord> = visible
+                .iter()
+                .filter(|t| answering.as_ref() != Some(&t.id))
+                .cloned()
+                .collect();
+            let index_ids: Vec<dio_core::transcript::TurnId> =
+                index_turns.iter().map(|t| t.id.clone()).collect();
+            let attachments = repo
+                .attachments_for_turns(&index_ids)
+                .unwrap_or_default();
+            let mut images_by_user: Vec<(usize, Vec<dio_llm::ImagePart>)> = Vec::new();
+            for (index, items) in crate::image_input::pick_replay(
+                &index_turns,
+                &target_character,
+                replay_config,
+                &attachments,
+            ) {
+                let (images, failures) = crate::image_input::read_images(&image_root, &items);
+                if !failures.is_empty() {
+                    //  读到失败不阻断：图少了，这句话照发。但必须留痕 —— 否则模型
+                    //  会对着「看看这张」凭空猜，而用户以为它看过。
+                    eprintln!("⚠ 图片未随请求发出：{}", failures.join("；"));
+                }
+                if !images.is_empty() {
+                    images_by_user.push((index, images));
+                }
+            }
+            //  本轮贴的图挂在最后一条 user 消息上（当前输入就是最后一条）。
+            let current_images = answering
+                .as_ref()
+                .and_then(|id| repo.attachments_for_turn(id).ok())
+                .map(|items| crate::image_input::read_images(&image_root, &items).0)
+                .unwrap_or_default();
+
+            let request = ChatRequest::new(&render.rendered)
+                .with_names(&reference_names)
+                .with_images_by_user(images_by_user)
+                .with_images(current_images);
 
             //  feat/llm-tools Phase 8 fix: the dump must capture what the
             // model is actually asked each tool-loop iteration — the base

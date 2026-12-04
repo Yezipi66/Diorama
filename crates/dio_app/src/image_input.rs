@@ -55,7 +55,9 @@ impl Default for ReplayConfig {
 impl ReplayConfig {
     /// 从环境变量读。设置页接上之前，这是唯一的入口。
     ///
-    /// `0` 表示不重发历史图（只发当前轮）；越界值收进 `0..=6`。
+    /// `0` 表示不重发历史图（只发当前轮）。**不设上限**：更早的发言已经被窗口
+    /// 裁掉，图跟着发言走 —— 角色窗口 20 轮时，设 50 也只是 20 轮。在这里另加
+    /// 一个上限，等于把「窗口有多大」抄一份到图片设置里，两份迟早对不上。
     #[must_use]
     pub fn from_lookup(var: &dyn Fn(&str) -> Option<String>) -> Self {
         let mode = match var("DIORAMA_IMAGE_REPLAY_MODE").as_deref() {
@@ -64,7 +66,7 @@ impl ReplayConfig {
         };
         let rounds = var("DIORAMA_IMAGE_REPLAY_ROUNDS")
             .and_then(|v| v.trim().parse::<usize>().ok())
-            .map_or(5, |n| n.min(6));
+            .map_or(5, |n| n);
         Self { mode, rounds }
     }
 
