@@ -148,11 +148,13 @@ describe("CardProposalPanel", () => {
     await waitFor(() => {
       expect(screen.getByText("林晚")).toBeTruthy();
     });
-    fireEvent.click(screen.getByText("丢弃"));
+    fireEvent.click(screen.getByText("拒绝"));
 
     await waitFor(() => {
       expect(rejectCardProposal).toHaveBeenCalledWith(CARDS_DIR, "prop_1");
     });
+    // 生成过的卡不销毁：界面要说清它去了草稿箱，而不是暗示已经删除。
+    expect(screen.getByText("已拒绝提案，这张卡收进了草稿箱")).toBeTruthy();
   });
 });
 

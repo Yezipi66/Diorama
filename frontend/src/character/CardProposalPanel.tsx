@@ -13,7 +13,8 @@
  *   预填好）—— 本面板只给两个出口：「审阅」与「拒绝」。点「审阅」把提案交给宿主
  *   打开对话框，批准确认就在那里（那是唯一花钱的动作）。
  * - **已生成**：卡体在 `.pending/` 里。展开就是新建角色那一套字段行，出口是「保存」
- *   （带发号落盘）与「丢弃」。
+ *   （带发号落盘）与「拒绝」。没有「丢弃」：拒绝一张已经生成过的提案，卡不会销毁，
+ *   它进草稿箱 —— 生成过的卡是花过钱的资产，「不落盘」不等于「不存在」。
  *
  * 为什么不在这里再画一遍草稿的四行输入：同一个请求字段有两份实现，就一定会分叉
  * （占位文案、等级选项、必填校验）。草稿归对话框，成品归字段行，各一份。
@@ -185,7 +186,12 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
       try {
         if (action === "reject") {
           await rejectCardProposal(cardsDir, proposalId);
-          setNotice("已丢弃提案");
+          //  拒绝的回答是「这个人这次不进故事」，不是「把卡扔掉」。
+          setNotice(
+            p.status === "draft"
+              ? "已拒绝提案"
+              : "已拒绝提案，这张卡收进了草稿箱",
+          );
         } else {
           // 有原图才派生：按当前裁剪框烤立绘与方形头像。没有原图就是纯文本批准，
           // 派生图与裁剪框都交 null/undefined，后端不会凭空造图。
@@ -357,7 +363,7 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
                         disabled={busy}
                         onClick={() => void act(p, "reject")}
                       >
-                        丢弃
+                        拒绝
                       </button>
                     </>
                   )}

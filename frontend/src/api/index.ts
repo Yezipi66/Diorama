@@ -1656,8 +1656,8 @@ export interface CardProposalDto {
   /**
    * 草稿还是成品。
    *
-   * 草稿：只有意图与参数，`card` 为空 —— 还没花钱。成品：`card` 有内容，等着
-   * 保存或丢弃。旧数据没有这个字段，后端按 `generated` 读。
+   * 草稿：只有意图与参数，`card` 为空 —— 还没生成。成品：`card` 有内容，等着
+   * 保存或拒绝。旧数据没有这个字段，后端按 `generated` 读。
    */
   status?: "draft" | "generated";
   caller: "user" | "chat" | "director";
@@ -1806,7 +1806,12 @@ export async function approveCardProposal(
   });
 }
 
-/** 拒绝提案：丢弃暂存。 */
+/**
+ * 拒绝提案：回答「这个人这次不进故事」。
+ *
+ * 已经生成过的那张卡**不销毁** —— 它被移进 `<cards>/.drafts/`（草稿箱），以后还能用。
+ * 「不落盘」不等于「不存在」。
+ */
 export async function rejectCardProposal(cardsDir: string, proposalId: string): Promise<void> {
   return invoke<void>("reject_card_proposal", { cardsDir, proposalId });
 }

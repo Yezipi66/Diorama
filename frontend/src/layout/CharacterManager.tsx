@@ -1155,7 +1155,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => setProposalPanelOpen(true)}
-                title="查看待审批的角色卡提案（批准后写入角色卡，拒绝即丢弃）"
+                title="查看待审批的角色卡提案（保存后写入角色卡，拒绝后退出审批）"
               >
                 角色卡提案
               </button>
