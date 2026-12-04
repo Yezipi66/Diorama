@@ -8490,6 +8490,61 @@ fn request_card_generation(
     serde_json::to_value(&proposal).map_err(|e| e.to_string())
 }
 
+/// 用 AI 生成一张**玩家人格卡**：一步落盘，不进提案队列。
+///
+/// 人格卡与角色卡是同一套字段、同一条生成链，区别只有两处：
+///
+/// * **发号用 `User` 命名空间**（`user_…`），不是 `char_…`；
+/// * **不经过提案**：提案的语义是「有人想往这个世界里加一个角色，等你批准」。
+///   人格是作者自己的，没有第二个人会提，也没有谁需要批准。
+#[tauri::command]
+fn generate_user_card(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    intent: String,
+    importance: String,
+    name_hint: Option<String>,
+    species_hint: Option<String>,
+) -> Result<String, String> {
+    let importance = serde_json::from_value::<dio_core::card_gen::Importance>(
+        serde_json::Value::String(importance),
+    )
+    .map_err(|e| format!("invalid importance: {e}"))?;
+    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+    let request = dio_app::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        caller: dio_app::card_gen::ProposalCaller::User,
+        session_id: None,
+        source_turn_ids: Vec::new(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint,
+        species_hint,
+    };
+    // 生成用一个 repo（工具箱要它），落盘用另一个：`SqliteCardGenTool::new` 拿走了。
+    let (gen_repo, _) = read_store_for(&state)?;
+    let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(gen_repo, &cards_dir);
+    let proposal = dio_app::card_gen_handler::generate_card_with_settings(
+        &chat_settings(),
+        &tool,
+        &pending,
+        request,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (revision_repo, _) = read_store_for(&state)?;
+    let id = dio_app::card_pending::approve_proposal(
+        &pending,
+        &proposal.proposal_id,
+        &revision_repo,
+        chrono::Utc::now().timestamp_millis(),
+        dio_app::card_pending::ApprovalAssets::default(),
+        dio_app::cards::IdNamespace::User,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(id.as_str().to_string())
+}
+
 /// 把一张草稿变成成品 —— 两阶段里**唯一花钱且不可逆**的动作。
 ///
 /// 角色提的请求先落成草稿；用户点「生成」时才走到这里。作者自己点生成走的是
@@ -8603,7 +8658,15 @@ fn approve_staged_proposal(
         portrait_crop,
         avatar_crop,
     };
-    let id = dio_app::card_pending::approve_proposal(&pending, proposal_id, &repo, now, assets)
+    let id = dio_app::card_pending::approve_proposal(
+        &pending,
+        proposal_id,
+        &repo,
+        now,
+        assets,
+        // 作者在管理页保存的是角色；人格卡走 `generate_user_card`，那条自己铸 User 号。
+        dio_app::cards::IdNamespace::Cast,
+    )
         .map_err(|e| e.to_string())?;
     Ok(id.as_str().to_string())
 }
@@ -9615,6 +9678,7 @@ pub fn run() {
             read_attachment_data_url,
             stage_card_draft,
             fill_card_draft,
+            generate_user_card,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,

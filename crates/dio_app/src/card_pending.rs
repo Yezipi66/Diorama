@@ -234,9 +234,12 @@ pub fn approve_proposal(
     revision_store: &SqliteCharacterMemoryRepository,
     recorded_at: i64,
     assets: ApprovalAssets,
+    // 铸哪种号：角色走 `Cast`，玩家人格走 `User`。**由调用方给**而不是在这里
+    // 猜 —— 同一个提案目录既能出角色也能出人格，区别只在批准时选了哪一种。
+    namespace: IdNamespace,
 ) -> Result<CharacterId, PendingError> {
     let proposal = pending.read(proposal_id)?;
-    let id = mint_id(pending.cards_dir(), IdNamespace::Cast)
+    let id = mint_id(pending.cards_dir(), namespace)
         .map_err(|e| PendingError::Mint(e.to_string()))?;
     let mut card = proposal
         .to_card(&id)
@@ -521,7 +524,14 @@ mod tests {
         let store = PendingStore::new(&f.cards);
         store.stage(&proposal("prop-1", 0)).expect("stage");
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, ApprovalAssets::default())
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+        )
             .expect("approve");
         assert!(f.cards.join(format!("{id}.json")).is_file());
         let library = CardLibrary::load_dir(&f.cards).expect("library");
@@ -569,7 +579,8 @@ mod tests {
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
         };
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets).expect("approve");
+        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets, IdNamespace::Cast)
+            .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");
         assert_eq!(
@@ -610,7 +621,14 @@ mod tests {
         p.raw = None;
         store.stage(&p).expect("stage");
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, ApprovalAssets::default())
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+        )
             .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");
