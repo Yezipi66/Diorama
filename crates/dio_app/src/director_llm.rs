@@ -958,10 +958,14 @@ mod tests {
         );
     }
 
-    /// The card tool arm enqueues a real `card_gen` job through the shared lane.
+    /// The card tool arm stages a **draft** and enqueues nothing.
+    ///
+    /// 这条是「批准前不许花钱」的门：导演点名要一个人，落下来的只是一张草稿
+    /// （`.pending/{id}/meta.json`），队列里一条 job 都不该有。旧版本断言的是
+    /// 「队列里躺着一个 card_gen job」——那正是用户在提案出现之前就被扣费的路径。
     #[cfg(feature = "llm-http")]
     #[test]
-    fn the_director_submits_a_card_request_through_the_shared_lane() {
+    fn the_director_stages_a_draft_and_enqueues_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cards = dir.path().join("cards");
         std::fs::create_dir_all(&cards).expect("cards dir");
@@ -973,9 +977,6 @@ mod tests {
         })
         .expect("queue opens");
 
-        let mut settings = crate::config::Settings::default();
-        settings.card_endpoint = Some("http://127.0.0.1:1/v1".into());
-        settings.card_model = Some("card-model".into());
         let session = SessionId::new("s1");
 
         let model = ScriptedModel::new(vec![
@@ -988,22 +989,32 @@ mod tests {
             &[],
             "你好",
             Some(CardGenSubmitter {
-                settings: &settings,
                 cards_dir: &cards_dir,
                 session: &session,
-                queue: &mut queue,
             }),
         );
         assert!(result.is_ok(), "{result:?}");
 
-        let job = queue
-            .fetch_next_of(dio_bg_queue::JobKind::CardGen, false)
-            .expect("fetch")
-            .expect("the job is queued");
-        assert_eq!(job.kind, dio_bg_queue::JobKind::CardGen);
-        assert_eq!(job.payload["intent"], "一个信使");
-        assert_eq!(job.payload["importance"], "minor");
-        assert_eq!(job.payload["session_id"], "s1");
-        assert_eq!(job.payload["cards_dir"], cards_dir);
+        // 队列里什么都没有。
+        assert!(
+            queue
+                .fetch_next_of(dio_bg_queue::JobKind::CardGen, false)
+                .expect("fetch")
+                .is_none(),
+            "导演不该把生成塞进队列"
+        );
+
+        // `.pending/` 里多了一张草稿，来源记的是 director，没有卡体。
+        let pending = crate::card_pending::PendingStore::new(&cards_dir);
+        let drafts = pending.list().expect("list drafts");
+        assert_eq!(drafts.len(), 1, "应当正好落一张草稿");
+        let draft = &drafts[0];
+        assert_eq!(draft.intent, "一个信使");
+        assert_eq!(draft.caller, crate::card_gen::ProposalCaller::Director);
+        assert_eq!(
+            draft.status,
+            crate::card_gen::ProposalStatus::Draft,
+            "导演只登记，不生成"
+        );
     }
 }
