@@ -1672,7 +1672,13 @@ export interface CardProposalDto {
   raw: number[] | null;
 }
 
-/** 按意图生成一条车卡提案（只暂存，不落盘；批准在 approve_card_proposal）。 */
+/**
+ * 按意图**直接生成**一张角色卡提案 —— 这一下就花钱。
+ *
+ * 软件用户那条路不走草稿：花钱的决定是他自己做的，没有谁需要批准。生成结果仍在
+ * `.pending/`，进角色库靠 `approve_card_proposal`。角色与导演提的请求走
+ * `stageCardDraft`（草稿，不花钱），差别就在这里。
+ */
 export async function requestCardGeneration(
   cardsDir: string,
   intent: string,
