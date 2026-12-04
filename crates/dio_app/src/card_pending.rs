@@ -234,8 +234,8 @@ pub fn approve_proposal(
     revision_store: &SqliteCharacterMemoryRepository,
     recorded_at: i64,
     assets: ApprovalAssets,
-    // 铸哪种号：角色走 `Cast`，玩家人格走 `User`。**由调用方给**而不是在这里
-    // 猜 —— 同一个提案目录既能出角色也能出人格，区别只在批准时选了哪一种。
+    // 铸哪种号：角色走 `Cast`，用户卡走 `User`。**由调用方给**而不是在这里
+    // 猜 —— 同一个提案目录既能出角色也能出用户卡，区别只在批准时选了哪一种。
     namespace: IdNamespace,
 ) -> Result<CharacterId, PendingError> {
     let proposal = pending.read(proposal_id)?;

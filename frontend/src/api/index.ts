@@ -1710,10 +1710,10 @@ export async function fillCardDraft(cardsDir: string, proposalId: string): Promi
 }
 
 /**
- * 用 AI 生成一张**玩家人格卡**：一步落盘，不进提案队列。
+ * 用 AI 生成一张**用户卡**：一步落盘，不进提案队列。
  *
  * 与角色卡同一套字段、同一条生成链，区别只有发号（`user_…`）与去向（直接入库）。
- * 人格是作者自己的：没有第二个人会提，也没有谁需要批准。
+ * 用户卡是软件用户自己的：没有第二个人会提，也没有谁需要批准。
  */
 export async function generateUserCard(
   cardsDir: string,

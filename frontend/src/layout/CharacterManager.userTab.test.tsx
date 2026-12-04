@@ -3,7 +3,7 @@ import { render, waitFor } from "@testing-library/react";
 import { CharacterManager } from "./CharacterManager";
 
 /**
- * 人格卡没有「角色状态」栏。
+ * 用户卡没有「角色状态」栏。
  *
  * owner 定过：情绪、关系、内在、冷启动都是角色参与回合结算的产物，玩家不参与
  * 结算。留着那一栏，界面上就是一套永远不动的状态。
@@ -85,15 +85,15 @@ function hasTab(label: string): boolean {
   return Array.from(document.querySelectorAll("div")).some((el) => el.textContent === label);
 }
 
-describe("人格卡的栏位", () => {
-  it("选中人格卡时不显示「角色状态」，只留「角色卡」", async () => {
+describe("用户卡的栏位", () => {
+  it("选中用户卡时不显示「角色状态」，只留「角色卡」", async () => {
     mountManager("user_00000002");
 
     await waitFor(() => expect(hasTab("角色卡")).toBe(true));
     expect(hasTab("角色状态")).toBe(false);
   });
 
-  it("选中角色时两栏都在 —— 这只是人格卡的特例，不是把那一栏删了", async () => {
+  it("选中角色时两栏都在 —— 这只是用户卡的特例，不是把那一栏删了", async () => {
     mountManager("char_001");
 
     await waitFor(() => expect(hasTab("角色卡")).toBe(true));

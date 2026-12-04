@@ -236,14 +236,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
   );
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
   /**
-   * 当前选中的是玩家人格卡。
+   * 当前选中的是用户卡。
    *
-   * 判据是 id 前缀：角色与人格共用一个计数器、两套命名空间（`char_` / `user_`），
+   * 判据是 id 前缀：角色与用户卡共用一个计数器、两套命名空间（`char_` / `user_`），
    * 前缀就是身份，不需要再查一次库。
    */
   const selectedIsUser = selectedId?.startsWith("user_") ?? false;
-  // 换到人格卡时那个 tab 就不存在了，停在它上面会让内容区渲染一栏没有对应标签的
-  // 状态。切回「角色卡」——那是人格卡唯一有内容的一栏。
+  // 换到用户卡时那个 tab 就不存在了，停在它上面会让内容区渲染一栏没有对应标签的
+  // 状态。切回「角色卡」——那是用户卡唯一有内容的一栏。
   useEffect(() => {
     if (selectedIsUser && activeTab === "state") setActiveTab("card");
   }, [selectedIsUser, activeTab]);
@@ -262,16 +262,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     nameHint: string;
     speciesHint: string;
     /**
-     * 生成的是角色还是玩家人格。
+     * 生成的是角色还是用户卡。
      *
      * 同一套表单、同一条生成链：字段完全一样，差别只有发号（`char_` / `user_`）
-     * 与去向（角色进提案、人格直接落盘）。所以它是一个选择，不是第二张表单。
+     * 与去向（角色进提案、用户卡直接落盘）。所以它是一个选择，不是第二张表单。
      */
     kind: "character" | "user";
   }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
   const [proposalPanelOpen, setProposalPanelOpen] = useState(false);
-
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [diff, setDiff] = useState<Array<{ field: string; label: string; before: string; after: string }>>([]);
   const [editing, setEditing] = useState(false);
@@ -381,7 +380,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     setError(null);
     try {
       if (genForm.kind === "user") {
-        // 人格直接落盘：它不进世界名册、没有谁需要批准。生成即入库，不合意再改。
+        // 用户卡直接落盘：它不进世界名册、没有谁需要批准。生成即入库，不合意再改。
         const id = await generateUserCard(
           cardsDir,
           intent,
@@ -617,9 +616,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     // 草稿：先落盘再初始化版本链
     if (isDraft) {
       if (!cardsDir) return false;
-      setSaving(true);
-      setError(null);
-      setNotice(null);
       let created = false;
       try {
         const result = await createCharacter({
@@ -1179,7 +1175,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 
                 {/* Tab */}
                 <div className="flex border-b" style={{ padding: "0 20px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)", background: "transparent" }}>
-                  {/* 人格卡没有「角色状态」：情绪、关系、内在、冷启动都是角色参与回合
+                  {/* 用户卡没有「角色状态」：情绪、关系、内在、冷启动都是角色参与回合
                       结算的产物，玩家不参与结算。留着那一栏只会显示一套永远不动的状态。 */}
                   {(["state", "card"] as const)
                     .filter((tab) => !selectedIsUser || tab !== "state")
@@ -1403,7 +1399,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               {genForm.kind === "user" ? "生成用户" : "生成角色"}
             </div>
             {/* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与
-                去向（角色进提案、人格直接落盘）。 */}
+                去向（角色进提案、用户卡直接落盘）。 */}
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>生成对象</label>
               <select
