@@ -100,6 +100,94 @@ pub enum ProposalStatus {
     Generated,
 }
 
+/// 一张提案能接的四个动作。
+///
+/// # 为什么要有这一层
+///
+/// 提案是**一个状态机**，不是「一个目录里有没有 `card.json`」。两个状态、四个迁移：
+///
+/// ```text
+///            批准                       保存
+///   草稿 ────────────> 成品 ──────────────────> 离开（<cards>/{id}.json）
+///     │                  │
+///     │ 拒绝             │ 丢弃
+///     └──────────────────┴────────────────────> 离开（删 .pending/）
+/// ```
+///
+/// 除了这四条边，别的组合都是**不存在的动作**，不是"危险的动作"：在草稿上「保存」
+/// 没有卡体可存，在成品上「批准」是把同一笔钱花第二次。以前这两条靠各自的实现里
+/// 顺手挡一下（`ensure_draft`）或者干脆没挡（保存读 `{}` 会 serde 报缺字段），
+/// 报错说的是"少了一个字段"，而不是"这个状态不接受这个动作"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalAction {
+    /// 草稿 → 成品。唯一花钱的一步。
+    Approve,
+    /// 草稿 → 离开。没花过钱。
+    Reject,
+    /// 成品 → 离开，写出角色卡。
+    Save,
+    /// 成品 → 离开，什么都没写。
+    Discard,
+}
+
+impl ProposalAction {
+    /// 存进日志与错误信息里的名字。
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::Save => "save",
+            Self::Discard => "discard",
+        }
+    }
+}
+
+/// 一个在某个状态上不存在的动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IllegalTransition {
+    pub status: ProposalStatus,
+    pub action: ProposalAction,
+}
+
+impl std::fmt::Display for IllegalTransition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a proposal in state `{}` has no `{}` transition",
+            self.status.name(),
+            self.action.name()
+        )
+    }
+}
+
+impl ProposalStatus {
+    /// 状态名（与 `meta.json` 里存的那个字符串一致）。
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Generated => "generated",
+        }
+    }
+
+    /// 走一步。
+    ///
+    /// `Ok(Some(next))` = 留在提案区并换了状态；`Ok(None)` = 离开提案区（落盘或删除）；
+    /// `Err` = 这个动作在这个状态上**不存在**。
+    pub fn then(self, action: ProposalAction) -> Result<Option<Self>, IllegalTransition> {
+        use ProposalAction::{Approve, Discard, Reject, Save};
+        match (self, action) {
+            (Self::Draft, Approve) => Ok(Some(Self::Generated)),
+            (Self::Draft, Reject) | (Self::Generated, Discard) | (Self::Generated, Save) => Ok(None),
+            _ => Err(IllegalTransition {
+                status: self,
+                action,
+            }),
+        }
+    }
+}
+
 impl Default for ProposalStatus {
     /// 旧提案没有这个字段，它们都是**已生成**的 —— 缺省成 `Draft` 会让旧卡片
     /// 变成一张空表单，那等于把用户已有的提案内容抹掉。
@@ -210,10 +298,11 @@ pub struct DraftEdits {
 ///
 /// 单独一个函数是为了能被直接测：`fill_draft` 的其余部分都要真实模型。
 pub fn ensure_draft(proposal: &CardProposal) -> Result<(), String> {
-    match proposal.status {
-        ProposalStatus::Draft => Ok(()),
-        ProposalStatus::Generated => Err("这张提案已经生成过；直接预览或编辑即可".to_string()),
-    }
+    proposal
+        .status
+        .then(ProposalAction::Approve)
+        .map(|_| ())
+        .map_err(|_| "这张提案已经生成过；直接预览或编辑即可".to_string())
 }
 
 /// 把一张草稿变成成品：**这是唯一花钱的动作**。
@@ -302,6 +391,42 @@ mod tests {
     use dio_core::character_card::{CharacterCore, Gender, CARD_SCHEMA_VERSION};
 
     use super::*;
+
+    /// 状态机：四条边都在。
+    #[test]
+    fn the_four_legal_transitions_are_allowed() {
+        use ProposalAction::{Approve, Discard, Reject, Save};
+        assert_eq!(
+            ProposalStatus::Draft.then(Approve),
+            Ok(Some(ProposalStatus::Generated))
+        );
+        assert_eq!(ProposalStatus::Draft.then(Reject), Ok(None));
+        assert_eq!(ProposalStatus::Generated.then(Save), Ok(None));
+        assert_eq!(ProposalStatus::Generated.then(Discard), Ok(None));
+    }
+
+    /// 状态机：另外四条边**不存在**。
+    ///
+    /// 成品上再「批准」是同一笔钱花第二次；草稿上「保存」是没有卡体可存。这两条以前
+    /// 一个靠 `ensure_draft`、一个靠 serde 报「缺字段」，都不是"状态不接受这个动作"。
+    #[test]
+    fn the_four_impossible_transitions_are_refused() {
+        use ProposalAction::{Approve, Discard, Reject, Save};
+        for (status, action) in [
+            (ProposalStatus::Generated, Approve),
+            (ProposalStatus::Draft, Save),
+            (ProposalStatus::Generated, Reject),
+            (ProposalStatus::Draft, Discard),
+        ] {
+            let err = status.then(action).expect_err("这条边不该存在");
+            assert_eq!(err.status, status);
+            assert_eq!(err.action, action);
+            // 错误信息说的是状态与动作，不是「少了一个字段」。
+            let text = err.to_string();
+            assert!(text.contains(status.name()), "{text}");
+            assert!(text.contains(action.name()), "{text}");
+        }
+    }
 
     /// A card body the way the model would write it: complete, but with no
     /// `character_id` key. Built by serializing a typed card and dropping the

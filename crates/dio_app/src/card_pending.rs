@@ -30,6 +30,8 @@ pub enum PendingError {
     Card(String),
     /// The v0 baseline could not be recorded. Carries the store's message.
     Baseline(String),
+    /// 这个动作在这张提案当前的状态上不存在（例如在草稿上「保存」）。
+    WrongState(crate::card_gen::IllegalTransition),
 }
 
 impl fmt::Display for PendingError {
@@ -42,6 +44,7 @@ impl fmt::Display for PendingError {
             Self::Mint(msg) => write!(f, "cannot mint a character id: {msg}"),
             Self::Card(msg) => write!(f, "card approval failed: {msg}"),
             Self::Baseline(msg) => write!(f, "cannot record the v0 baseline: {msg}"),
+            Self::WrongState(t) => write!(f, "proposal state machine refused: {t}"),
         }
     }
 }
@@ -216,6 +219,27 @@ impl PendingStore {
     }
 }
 
+/// 让一张提案离开提案区：草稿算「拒绝」，成品算「丢弃」。
+///
+/// 两个名字分开，因为对用户是两件不同的事（一个从没生成过，一个生成过），但**迁移是
+/// 同一条边**：状态 → 离开。所以判据在这里按状态选动作，再由状态机确认这条边存在。
+pub fn withdraw_proposal(
+    pending: &PendingStore,
+    proposal_id: &str,
+) -> Result<crate::card_gen::ProposalAction, PendingError> {
+    let proposal = pending.read(proposal_id)?;
+    let action = match proposal.status {
+        crate::card_gen::ProposalStatus::Draft => crate::card_gen::ProposalAction::Reject,
+        crate::card_gen::ProposalStatus::Generated => crate::card_gen::ProposalAction::Discard,
+    };
+    proposal
+        .status
+        .then(action)
+        .map_err(PendingError::WrongState)?;
+    pending.remove(proposal_id)?;
+    Ok(action)
+}
+
 /// One image landed with an approval: bytes plus the extension (no dot).
 #[derive(Debug, Clone)]
 pub struct ApprovalImage {
@@ -269,6 +293,12 @@ pub fn approve_proposal(
     edits: &[(String, String)],
 ) -> Result<CharacterId, PendingError> {
     let proposal = pending.read(proposal_id)?;
+    //  先问状态机，再动手：草稿上「保存」没有卡体可存，以前是 `to_card({})` 报
+    //  「缺 schema_version」——说的是字段，而不是「这个状态不接受这个动作」。
+    proposal
+        .status
+        .then(crate::card_gen::ProposalAction::Save)
+        .map_err(PendingError::WrongState)?;
     let id = mint_id(pending.cards_dir(), namespace)
         .map_err(|e| PendingError::Mint(e.to_string()))?;
     let mut card = proposal
@@ -384,6 +414,55 @@ mod tests {
             name_hint: Some("苏晚".to_owned()),
             species_hint: None,
         }
+    }
+
+    /// 草稿上「保存」是**不存在的动作**：状态机先拒绝，不再走到 `to_card({})`。
+    ///
+    /// 旧行为：`to_card` 把 `{}` 塞进 `CharacterCard`，serde 报「缺 schema_version」——
+    /// 用户看到的是字段缺失，而不是「这张提案还没生成」。
+    #[test]
+    fn saving_a_draft_is_refused_by_the_state_machine() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
+
+        let err = approve_proposal(
+            &store,
+            &draft.proposal_id,
+            &f.repo,
+            7,
+            ApprovalAssets::default(),
+            crate::cards::IdNamespace::Cast,
+            &[],
+        )
+        .expect_err("草稿上没有「保存」这条边");
+
+        match err {
+            PendingError::WrongState(t) => {
+                assert_eq!(t.status, crate::card_gen::ProposalStatus::Draft);
+                assert_eq!(t.action, crate::card_gen::ProposalAction::Save);
+            }
+            other => panic!("要的是状态错误，拿到 {other}"),
+        }
+    }
+
+    /// 离开提案区：草稿算「拒绝」，成品算「丢弃」。同一个命令，判据在状态里。
+    #[test]
+    fn withdraw_resolves_reject_or_discard_by_state() {
+        use crate::card_gen::ProposalAction;
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
+
+        assert_eq!(
+            withdraw_proposal(&store, &draft.proposal_id).expect("withdraw draft"),
+            ProposalAction::Reject
+        );
+        assert!(store.list().expect("list").is_empty());
+        assert!(matches!(
+            withdraw_proposal(&store, &draft.proposal_id),
+            Err(PendingError::NotFound(_))
+        ));
     }
 
     /// 草稿：能列出来、能读回来、`card` 为空 —— 而且**没有** `card.json`。
