@@ -208,6 +208,32 @@ impl PendingStore {
     }
 
     /// Delete a staged proposal (reject). A missing proposal is `NotFound`.
+    /// 草稿箱的根：`<cards>/.drafts/`。
+    ///
+    /// 一张已经生成过的卡**不销毁**。提案被拒绝时，卡从 `.pending/` 挪到这里：
+    /// 它已经花过钱，是资产；「不落盘」只是说它没进 `<cards>/`，不是说不存在了。
+    pub fn drafts_root(&self) -> PathBuf {
+        self.cards_dir.join(".drafts")
+    }
+
+    /// 把一张已生成的提案移进草稿箱（`.pending/{id}` → `.drafts/{id}`）。
+    ///
+    /// 同盘 `rename`：`.pending/` 与 `.drafts/` 都在 `<cards>/` 下面，所以不搬数据。
+    pub fn park(&self, proposal_id: &str) -> Result<PathBuf, PendingError> {
+        let from = self.proposal_dir(proposal_id);
+        if !from.is_dir() {
+            return Err(PendingError::NotFound(proposal_id.to_owned()));
+        }
+        let root = self.drafts_root();
+        std::fs::create_dir_all(&root).map_err(io_err)?;
+        let to = root.join(proposal_id);
+        if to.exists() {
+            return Err(PendingError::AlreadyExists(to.display().to_string()));
+        }
+        std::fs::rename(&from, &to).map_err(io_err)?;
+        Ok(to)
+    }
+
     pub fn remove(&self, proposal_id: &str) -> Result<(), PendingError> {
         match std::fs::remove_dir_all(self.proposal_dir(proposal_id)) {
             Ok(()) => Ok(()),
@@ -219,25 +245,36 @@ impl PendingStore {
     }
 }
 
-/// 让一张提案离开提案区：草稿算「拒绝」，成品算「丢弃」。
+/// 让一张提案离开提案区：这就是「拒绝」，草稿与成品走的是同一条边。
 ///
-/// 两个名字分开，因为对用户是两件不同的事（一个从没生成过，一个生成过），但**迁移是
-/// 同一条边**：状态 → 离开。所以判据在这里按状态选动作，再由状态机确认这条边存在。
+/// 两态留下的东西不同（草稿删意图，成品把卡收进草稿箱），但提案得到的回答相同：拒绝。
+/// 所以判据在这里按状态选**善后方式**，再由状态机确认这条边存在。
 pub fn withdraw_proposal(
     pending: &PendingStore,
     proposal_id: &str,
-) -> Result<crate::card_gen::ProposalAction, PendingError> {
+) -> Result<Withdrawal, PendingError> {
     let proposal = pending.read(proposal_id)?;
-    let action = match proposal.status {
-        crate::card_gen::ProposalStatus::Draft => crate::card_gen::ProposalAction::Reject,
-        crate::card_gen::ProposalStatus::Generated => crate::card_gen::ProposalAction::Discard,
-    };
     proposal
         .status
-        .then(action)
+        .then(crate::card_gen::ProposalAction::Reject)
         .map_err(PendingError::WrongState)?;
-    pending.remove(proposal_id)?;
-    Ok(action)
+    //  有卡就进草稿箱，没卡才删意图。卡是花过钱的资产 —— 「不落盘」不等于「不存在」。
+    match proposal.status {
+        crate::card_gen::ProposalStatus::Generated => Ok(Withdrawal::Parked(pending.park(proposal_id)?)),
+        crate::card_gen::ProposalStatus::Draft => {
+            pending.remove(proposal_id)?;
+            Ok(Withdrawal::Removed)
+        }
+    }
+}
+
+/// 拒绝之后，这张提案留下的东西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Withdrawal {
+    /// 没生成过：意图随目录一起删掉。
+    Removed,
+    /// 已经生成过：卡没有销毁，移进了草稿箱。
+    Parked(PathBuf),
 }
 
 /// One image landed with an approval: bytes plus the extension (no dot).
@@ -446,23 +483,73 @@ mod tests {
         }
     }
 
-    /// 离开提案区：草稿算「拒绝」，成品算「丢弃」。同一个命令，判据在状态里。
+    /// 拒绝一张**没生成过**的提案：意图随目录一起走。
     #[test]
-    fn withdraw_resolves_reject_or_discard_by_state() {
-        use crate::card_gen::ProposalAction;
+    fn rejecting_a_draft_removes_the_intent() {
         let f = fixture();
         let store = PendingStore::new(&f.cards);
         let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
 
         assert_eq!(
-            withdraw_proposal(&store, &draft.proposal_id).expect("withdraw draft"),
-            ProposalAction::Reject
+            withdraw_proposal(&store, &draft.proposal_id).expect("reject draft"),
+            Withdrawal::Removed
         );
         assert!(store.list().expect("list").is_empty());
         assert!(matches!(
             withdraw_proposal(&store, &draft.proposal_id),
             Err(PendingError::NotFound(_))
         ));
+    }
+
+    /// 拒绝一张**已生成**的提案：卡不销毁，进草稿箱。
+    ///
+    /// owner 的模型里「不落盘」不等于「不存在」：卡是花过钱的资产，拒绝只是回答
+    /// 「这个人这次不进故事」，不是把资产扔掉。
+    #[test]
+    fn rejecting_a_generated_proposal_parks_the_card() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        // 直接铺一个已生成态提案（带卡体）：这条用例不碰模型。
+        let proposal = crate::card_gen::CardProposal {
+            status: crate::card_gen::ProposalStatus::Generated,
+            proposal_id: "prop_parked".to_owned(),
+            session_id: None,
+            caller: ProposalCaller::Chat,
+            importance: Importance::Minor,
+            intent: "一个在渡口等人的人".to_owned(),
+            name_hint: None,
+            species_hint: None,
+            created_at: 7,
+            source_turn_ids: Vec::new(),
+            card: serde_json::json!({
+                "schema_version": CARD_SCHEMA_VERSION,
+                "core": {
+                    "name": "苏晚",
+                    "species": "人类",
+                    "core_identity": "渡口等人的人",
+                    "core_personality": [],
+                    "core_principles": [],
+                    "role_anchors": [],
+                    "long_term_goals": [],
+                    "gender": "unspecified"
+                },
+                "cold_start": null,
+                "adaptive_interface": {},
+                "extensions": {}
+            }),
+            portrait_prompt: None,
+            portrait_crop: None,
+            avatar_crop: None,
+            raw: None,
+        };
+        store.stage(&proposal).expect("stage generated");
+
+        let outcome = withdraw_proposal(&store, "prop_parked").expect("reject");
+        assert!(matches!(outcome, Withdrawal::Parked(_)), "{outcome:?}");
+        // 提案区空了，草稿箱里有它，卡体还在。
+        assert!(store.list().expect("list").is_empty());
+        let parked = store.drafts_root().join("prop_parked");
+        assert!(parked.join("card.json").is_file(), "卡体不该被删掉");
     }
 
     /// 草稿：能列出来、能读回来、`card` 为空 —— 而且**没有** `card.json`。

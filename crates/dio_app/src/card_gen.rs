@@ -96,38 +96,39 @@ impl std::fmt::Display for ProposalCaller {
 pub enum ProposalStatus {
     /// 一张填好的表单，还没提交。没有 `card.json`。
     Draft,
-    /// 已经生成过：`card.json` 在，等着保存或丢弃。
+    /// 已经生成过：`card.json` 在，等着保存或拒绝。
     Generated,
 }
 
-/// 一张提案能接的四个动作。
+/// 一张提案能接的动作。
 ///
-/// # 为什么要有这一层
+/// # 状态机（2026-12-05 owner 定稿）
 ///
-/// 提案是**一个状态机**，不是「一个目录里有没有 `card.json`」。两个状态、四个迁移：
+/// 提案只有两个结局：**落盘 = 同意且完成**，**拒绝 = 拒绝**。中间发生的一切
+/// ——生成、看、改、把这张卡收进草稿箱——**都不改变提案的状态**：提案一直是「待决」，
+/// 对话也一直停着，等这两个结局之一。
+///
+/// 所以这里只有三个动作、两条出边：
 ///
 /// ```text
-///            批准                       保存
-///   草稿 ────────────> 成品 ──────────────────> 离开（<cards>/{id}.json）
-///     │                  │
-///     │ 拒绝             │ 丢弃
-///     └──────────────────┴────────────────────> 离开（删 .pending/）
+///               生成（不迁移：只是「有没有卡」这个事实变了）
+///   待决(草稿) ────────────────────────> 待决(有卡)
+///      │                                    │
+///      │ 拒绝                               │ 拒绝 / 保存
+///      └──────────> 拒绝（离开）            └──> 落盘（离开）
 /// ```
 ///
-/// 除了这四条边，别的组合都是**不存在的动作**，不是"危险的动作"：在草稿上「保存」
-/// 没有卡体可存，在成品上「批准」是把同一笔钱花第二次。以前这两条靠各自的实现里
-/// 顺手挡一下（`ensure_draft`）或者干脆没挡（保存读 `{}` 会 serde 报缺字段），
-/// 报错说的是"少了一个字段"，而不是"这个状态不接受这个动作"。
+/// 删除卡体**不是动作**。以前有一条删文件的边，等于把已经生成的卡扔掉；owner 的模型里
+/// 这种卡只是「不落盘」，它该进草稿箱等以后再用，而提案要不要结束是另一个问题
+/// （拒绝）—— 搬走卡体不回答提案的问题，所以提案的状态不能因为它而变。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalAction {
-    /// 草稿 → 成品。唯一花钱的一步。
-    Approve,
-    /// 草稿 → 离开。没花过钱。
+    /// 待决 → 待决，但从此有卡体。**不是状态迁移**，只是「有没有卡」变了。
+    Generate,
+    /// 待决 → 离开。没卡就删掉意图，有卡就把卡收进草稿箱（不销毁资产）。
     Reject,
-    /// 成品 → 离开，写出角色卡。
+    /// 待决（有卡）→ 离开，写出角色卡。这是「同意」唯一的形式。
     Save,
-    /// 成品 → 离开，什么都没写。
-    Discard,
 }
 
 impl ProposalAction {
@@ -135,10 +136,9 @@ impl ProposalAction {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Approve => "approve",
+            Self::Generate => "generate",
             Self::Reject => "reject",
             Self::Save => "save",
-            Self::Discard => "discard",
         }
     }
 }
@@ -164,7 +164,10 @@ impl std::fmt::Display for IllegalTransition {
 }
 
 impl ProposalStatus {
-    /// 状态名（与 `meta.json` 里存的那个字符串一致）。
+    /// 状态名。
+    ///
+    /// `Draft` = 待决且还没有卡；`Generated` = 待决但已经有卡。两个都是**待决**：
+    /// 名字里的 difference 是「有没有卡」，不是「提案走到哪一步了」。
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -175,14 +178,17 @@ impl ProposalStatus {
 
     /// 走一步。
     ///
-    /// `Ok(Some(next))` = 留在提案区并换了状态；`Ok(None)` = 离开提案区（落盘或删除）；
-    /// `Err` = 这个动作在这个状态上**不存在**。
+    /// `Ok(Some(next))` = 留在提案区并换了「有没有卡」；`Ok(None)` = 离开提案区；
+    /// `Err` = 这个动作在这个状态上不存在。
     pub fn then(self, action: ProposalAction) -> Result<Option<Self>, IllegalTransition> {
-        use ProposalAction::{Approve, Discard, Reject, Save};
+        use ProposalAction::{Generate, Reject, Save};
         match (self, action) {
-            (Self::Draft, Approve) => Ok(Some(Self::Generated)),
-            (Self::Draft, Reject) | (Self::Generated, Discard) | (Self::Generated, Save) => Ok(None),
-            _ => Err(IllegalTransition {
+            (Self::Draft, Generate) => Ok(Some(Self::Generated)),
+            // 拒绝两条都合法：没卡就删意图，有卡就把卡收进草稿箱。
+            (Self::Draft, Reject) | (Self::Generated, Reject) => Ok(None),
+            (Self::Generated, Save) => Ok(None),
+            // 成品上再「生成」是同一笔钱花第二次；草稿上「保存」是没有卡体可存。
+            (Self::Generated, Generate) | (Self::Draft, Save) => Err(IllegalTransition {
                 status: self,
                 action,
             }),
@@ -302,7 +308,7 @@ pub struct DraftEdits {
 pub fn ensure_draft(proposal: &CardProposal) -> Result<(), String> {
     proposal
         .status
-        .then(ProposalAction::Approve)
+        .then(ProposalAction::Generate)
         .map(|_| ())
         .map_err(|_| "这张提案已经生成过；直接预览或编辑即可".to_string())
 }
@@ -394,31 +400,29 @@ mod tests {
 
     use super::*;
 
-    /// 状态机：四条边都在。
+    /// 状态机：三条合法边。
     #[test]
-    fn the_four_legal_transitions_are_allowed() {
-        use ProposalAction::{Approve, Discard, Reject, Save};
+    fn the_legal_transitions_are_allowed() {
+        use ProposalAction::{Generate, Reject, Save};
         assert_eq!(
-            ProposalStatus::Draft.then(Approve),
+            ProposalStatus::Draft.then(Generate),
             Ok(Some(ProposalStatus::Generated))
         );
+        // 拒绝两条都合法：没卡就删意图，有卡就把卡收进草稿箱。
         assert_eq!(ProposalStatus::Draft.then(Reject), Ok(None));
+        assert_eq!(ProposalStatus::Generated.then(Reject), Ok(None));
         assert_eq!(ProposalStatus::Generated.then(Save), Ok(None));
-        assert_eq!(ProposalStatus::Generated.then(Discard), Ok(None));
     }
 
-    /// 状态机：另外四条边**不存在**。
+    /// 状态机：另外两条边**不存在**。
     ///
-    /// 成品上再「批准」是同一笔钱花第二次；草稿上「保存」是没有卡体可存。这两条以前
-    /// 一个靠 `ensure_draft`、一个靠 serde 报「缺字段」，都不是"状态不接受这个动作"。
+    /// 成品上再「生成」是同一笔钱花第二次；草稿上「保存」是没有卡体可存。
     #[test]
-    fn the_four_impossible_transitions_are_refused() {
-        use ProposalAction::{Approve, Discard, Reject, Save};
+    fn the_impossible_transitions_are_refused() {
+        use ProposalAction::{Generate, Save};
         for (status, action) in [
-            (ProposalStatus::Generated, Approve),
+            (ProposalStatus::Generated, Generate),
             (ProposalStatus::Draft, Save),
-            (ProposalStatus::Generated, Reject),
-            (ProposalStatus::Draft, Discard),
         ] {
             let err = status.then(action).expect_err("这条边不该存在");
             assert_eq!(err.status, status);
@@ -428,6 +432,25 @@ mod tests {
             assert!(text.contains(status.name()), "{text}");
             assert!(text.contains(action.name()), "{text}");
         }
+    }
+
+    /// 「生成」不是状态迁移：提案仍然是**待决**，只是从此有卡。
+    ///
+    /// owner 的模型：生成、看、改、把卡收进草稿箱都不改变提案的状态；提案只有两个
+    /// 结局 —— 落盘（同意且完成）与拒绝。
+    #[test]
+    fn generating_does_not_resolve_the_proposal() {
+        let after = ProposalStatus::Draft
+            .then(ProposalAction::Generate)
+            .expect("草稿能生成")
+            .expect("生成后仍在提案区");
+        assert_eq!(after, ProposalStatus::Generated);
+        // 它还没结束：还能拒绝，也还能保存。
+        assert_eq!(after.then(ProposalAction::Reject), Ok(None));
+        assert_eq!(
+            ProposalStatus::Generated.then(ProposalAction::Save),
+            Ok(None)
+        );
     }
 
     /// A card body the way the model would write it: complete, but with no
