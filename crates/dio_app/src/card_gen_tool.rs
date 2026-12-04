@@ -39,61 +39,56 @@ pub fn spec() -> ToolSpec {
     )
 }
 
-/// Enqueue a card-generation job. Shared by the chat tool and the director.
+/// Stage a **draft** on the director's behalf. Shared by the chat tool and the
+/// director, and deliberately the same door for both.
 ///
-/// Callers validate the ask first; this refuses only what the lane cannot
-/// honour (no configured card role) and hands the job to the queue. The caller
-/// supplies the source turn ids — the chat tool names the turn it answers; the
-/// director has none.
-pub fn submit(
-    settings: &crate::config::Settings,
+/// # Why this is not a submit
+///
+/// The director used to hand the ask straight to the queue, which meant the
+/// card was generated — and paid for — before the user had seen a proposal.
+/// That is the one thing the two-phase rule forbids, and it was the third
+/// entry point that could spend money without approval (the other two are the
+/// character tool and the manager's generate button, both of which already
+/// stop at a draft).
+///
+/// So the director registers an intention exactly as a character does. It does
+/// **not** check whether a card model is configured: staging a draft needs no
+/// model, and a refusal here would tell the user about a setting at the moment
+/// it matters least. The bill is rung when the user opens the draft and asks
+/// for it.
+///
+/// Returns the proposal id, because the caller has to be able to say which
+/// draft it just registered.
+pub fn stage(
     cards_dir: &str,
     session: &dio_core::session::SessionId,
-    queue: &mut dio_bg_queue::Queue,
     intent: String,
     importance: Importance,
-    source_turn_ids: Vec<String>,
-) -> Result<(), String> {
-    #[cfg(feature = "llm-http")]
-    {
-        // Refuse before the queue is touched: a job submitted with no card role
-        // configured can only ever fail on the lane, and a character told it is
-        // queued would wait for a proposal that will never be staged.
-        if settings.card_endpoint.is_none() || settings.card_model.is_none() {
-            return Err("车卡生成未配置：请先在设置里填好车卡模型的 endpoint 与 model".into());
-        }
-        let payload = serde_json::json!({
-            "intent": intent,
-            "importance": importance,
-            "session_id": session.as_str(),
-            "source_turn_ids": source_turn_ids,
-            "cards_dir": cards_dir,
-        });
-        queue
-            .submit(dio_bg_queue::JobKind::CardGen, payload, None)
-            .map(|_| ())
-            .map_err(|why| format!("车卡请求没能提交：{why}"))
-    }
-    #[cfg(not(feature = "llm-http"))]
-    {
-        let _ = (
-            settings,
-            cards_dir,
-            session,
-            queue,
-            intent,
-            importance,
-            source_turn_ids,
-        );
-        Err("车卡生成需要 llm-http 构建".into())
-    }
+    caller: crate::card_gen::ProposalCaller,
+) -> Result<String, String> {
+    let pending = crate::card_pending::PendingStore::new(cards_dir);
+    let request = crate::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        caller,
+        session_id: Some(session.clone()),
+        source_turn_ids: Vec::new(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint: None,
+        species_hint: None,
+    };
+    crate::card_gen::stage_draft(&pending, &request)
+        .map(|p| p.proposal_id)
+        .map_err(|why| format!("登记草稿失败：{why}"))
 }
 
-/// Handle one call: validate, then submit to the card lane (llm-http only).
+/// Handle one call: validate, then stage a draft.
 ///
-/// No model work happens here. The job carries the ask, the tier, the session
-/// and the cards dir; the turn continues — a character that has to wait for a
-/// model loop to finish its sentence is a reply held hostage by a background task.
+/// No model work happens here, and no build gate either: staging a draft needs
+/// neither a model nor a queue, so a build without `llm-http` can register the
+/// same intention. The turn continues — a character that has to wait for a
+/// model loop to finish its sentence is a reply held hostage by a background
+/// task.
 pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
     let Some(intent) = call
         .arg_str("intent")
@@ -122,32 +117,19 @@ pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String)
     //  这里**不检查车卡 role 是否配置**：登记一张草稿不需要模型。没配模型时角色
     //  仍可以提请求，用户在编辑界面点了「生成」才会失败 —— 那时报错离原因最近，
     //  而且用户可能只是先攒着草稿。
-    #[cfg(feature = "llm-http")]
-    {
-        let pending = crate::card_pending::PendingStore::new(ctx.cards_dir);
-        let request = crate::card_gen_handler::CardGenRequest {
-            intent,
-            importance,
-            caller: crate::card_gen::ProposalCaller::Chat,
-            session_id: Some(ctx.session.clone()),
-            source_turn_ids: Vec::new(),
-            created_at: chrono::Utc::now().timestamp_millis(),
-            name_hint: None,
-            species_hint: None,
-        };
-        match crate::card_gen::stage_draft(&pending, &request) {
-            Ok(_) => (
-                true,
-                "已登记一张新角色草稿，等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"
-                    .into(),
-            ),
-            Err(why) => (false, format!("登记草稿失败：{why}")),
-        }
-    }
-    #[cfg(not(feature = "llm-http"))]
-    {
-        let _ = (ctx, intent, importance);
-        (false, "车卡生成需要 llm-http 构建".into())
+    match stage(
+        ctx.cards_dir,
+        ctx.session,
+        intent,
+        importance,
+        crate::card_gen::ProposalCaller::Chat,
+    ) {
+        Ok(_) => (
+            true,
+            "已登记一张新角色草稿，等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"
+                .into(),
+        ),
+        Err(why) => (false, why),
     }
 }
 
@@ -266,25 +248,13 @@ mod tests {
         assert!(text.contains("intent"), "{text}");
     }
 
-    /// Without `llm-http` the tool says so instead of pretending to have queued.
-    #[cfg(not(feature = "llm-http"))]
-    #[test]
-    fn offline_the_tool_refuses_gracefully() {
-        let (repo, kernel, session, self_id, settings) = fixture();
-        let mut c = ctx(&repo, &kernel, &session, &self_id, &settings);
-        let (ok, text) = execute(
-            &mut c,
-            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
-        );
-        assert!(!ok);
-        assert!(text.contains("llm-http"), "{text}");
-    }
-
     /// 没有后台队列也能登记：草稿只是几行 JSON，不需要队列。
     ///
     /// 旧行为是「没有队列就拒绝」——那是「入队生成」时代的规则，现在角色只登记，
     /// 队列在批准那一步才用得上。
-    #[cfg(feature = "llm-http")]
+    ///
+    /// 这条**不设构建门**：登记不需要模型，所以没有 `llm-http` 的构建也一样能登记。
+    /// 旧版本在这里断言「说一句 llm-http」，那条门已经跟着「入队」一起删了。
     #[test]
     fn a_draft_needs_no_queue() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -314,7 +284,6 @@ mod tests {
     ///
     /// 这一条是两阶段的地基：`card.json` 的缺席就是「还没花钱」这个事实。旧的
     /// 断言看的是「队列里有没有 job」——那个动作已经不在这里了。
-    #[cfg(feature = "llm-http")]
     #[test]
     fn a_request_lands_as_a_draft_without_a_card_body() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -365,7 +334,6 @@ mod tests {
     ///
     /// 旧行为是「未配置就拒绝」。现在角色的请求可以先攒着，用户点开草稿点了
     /// 「生成」时才需要模型 —— 那时报错离原因最近。
-    #[cfg(feature = "llm-http")]
     #[test]
     fn an_unconfigured_card_role_still_accepts_a_draft() {
         let dir = tempfile::tempdir().expect("tempdir");

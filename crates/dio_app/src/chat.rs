@@ -4476,17 +4476,14 @@ where
                     //  之后的重试也会亮回来 —— 那一格该一直亮着，直到这一次有结果。
                     writeln!(out, "{LANE_DIRECTOR} working").map_err(io_failed)?;
                     //  Stage 1d: the director gets the same card tool as the
-                    // chat LLM, but only when the switch is on and a queue is
-                    // open — otherwise the prompt must not advertise it.
+                    // chat LLM, but only when the switch is on — otherwise the
+                    // prompt must not advertise it. It needs no queue: the tool
+                    // stages a draft, and a draft costs nothing.
                     let card_gen = if settings.card_tool_enabled {
-                        bg_queue
-                            .as_mut()
-                            .map(|q| crate::director_llm::CardGenSubmitter {
-                                settings,
-                                cards_dir: args.cards.as_str(),
-                                session: &resolved.session,
-                                queue: q,
-                            })
+                        Some(crate::director_llm::CardGenSubmitter {
+                            cards_dir: args.cards.as_str(),
+                            session: &resolved.session,
+                        })
                     } else {
                         None
                     };

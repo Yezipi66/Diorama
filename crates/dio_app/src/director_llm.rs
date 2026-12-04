@@ -10,20 +10,20 @@ use dio_core::session::position::HealthStatus;
 use dio_core::session::{CharacterId, SessionId};
 use dio_llm::{ChatModel, ChatRequest};
 
-/// What the director needs in order to submit a card-generation request.
+/// What the director needs in order to register a card-generation draft.
 ///
 /// The director is a scheduler, not a speaker: it has no turn of its own, so
-/// it borrows the session, the cards directory, the settings and the queue
-/// from the caller for the one tool that enqueues rather than answers.
+/// it borrows the session and the cards directory from the caller for the one
+/// tool that records an intention rather than answering.
+///
+/// It borrows **nothing else on purpose**. There is no queue and no model route
+/// here, because the director does not generate anything: it stages a draft, and
+/// the draft becomes a card only when a user opens it and asks for one.
 pub struct CardGenSubmitter<'a> {
-    /// Generation settings; the submitter reads the model route from here.
-    pub settings: &'a crate::config::Settings,
-    /// Directory the generated card is written into.
+    /// Directory the draft is written into.
     pub cards_dir: &'a str,
-    /// Session the generated character is meant to join.
+    /// Session the proposed character is meant to join.
     pub session: &'a SessionId,
-    /// Queue the generation job is pushed into.
-    pub queue: &'a mut dio_bg_queue::Queue,
 }
 
 /// A director LLM decides which character responds next.
@@ -299,8 +299,8 @@ fn execute_director_tool(
     }
 }
 
-/// Handle the director's card-generation call, submitting through the shared
-/// lane. The result is fed back to the model like any other tool answer.
+/// Handle the director's card-generation call: register a draft, spend nothing.
+/// The result is fed back to the model like any other tool answer.
 fn submit_card_request(
     call: &crate::tool_call::ToolCall,
     card_gen: Option<&mut CardGenSubmitter<'_>>,
@@ -329,18 +329,16 @@ fn submit_card_request(
                 )
             }
         };
-    match crate::card_gen_tool::submit(
-        submitter.settings,
+    match crate::card_gen_tool::stage(
         submitter.cards_dir,
         submitter.session,
-        submitter.queue,
         intent.to_owned(),
         importance,
-        Vec::new(),
+        crate::card_gen::ProposalCaller::Director,
     ) {
-        Ok(()) => (
+        Ok(id) => (
             true,
-            "已提交车卡请求，生成完成后会在「车卡提案」里等你审批。你可以继续对话。".into(),
+            format!("已登记一张新角色草稿（{id}），等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"),
         ),
         Err(why) => (false, why),
     }
