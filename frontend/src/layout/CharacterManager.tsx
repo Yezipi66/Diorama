@@ -27,6 +27,7 @@ import {
   deleteCharacterRelationship,
   updateCharacterInterior,
   createCharacter,
+  generateUserCard,
   requestCardGeneration,
   saveCharacterPortrait,
   getRoleWorld,
@@ -248,7 +249,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     importance: (typeof GEN_IMPORTANCE_OPTIONS)[number]["value"];
     nameHint: string;
     speciesHint: string;
-  }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "" });
+    /**
+     * 生成的是角色还是玩家人格。
+     *
+     * 同一套表单、同一条生成链：字段完全一样，差别只有发号（`char_` / `user_`）
+     * 与去向（角色进提案、人格直接落盘）。所以它是一个选择，不是第二张表单。
+     */
+    kind: "character" | "user";
+  }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
   const [proposalPanelOpen, setProposalPanelOpen] = useState(false);
 
@@ -360,18 +368,32 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     setGenBusy(true);
     setError(null);
     try {
-      const proposal = await requestCardGeneration(
-        cardsDir,
-        intent,
-        genForm.importance,
-        genForm.nameHint.trim() || undefined,
-        genForm.speciesHint.trim() || undefined,
-      );
-      setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「角色卡提案」中审批`);
-      setGenFormOpen(false);
-      setProposalPanelOpen(true);
+      if (genForm.kind === "user") {
+        // 人格直接落盘：它不进世界名册、没有谁需要批准。生成即入库，不合意再改。
+        const id = await generateUserCard(
+          cardsDir,
+          intent,
+          genForm.importance,
+          genForm.nameHint.trim() || undefined,
+          genForm.speciesHint.trim() || undefined,
+        );
+        setNotice(`已创建用户卡：${id}`);
+        setGenFormOpen(false);
+        refreshCast();
+      } else {
+        const proposal = await requestCardGeneration(
+          cardsDir,
+          intent,
+          genForm.importance,
+          genForm.nameHint.trim() || undefined,
+          genForm.speciesHint.trim() || undefined,
+        );
+        setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「角色卡提案」中审批`);
+        setGenFormOpen(false);
+        setProposalPanelOpen(true);
+      }
     } catch (e) {
-      setError(`生成角色失败：${e}`);
+      setError(`生成失败：${e}`);
     } finally {
       setGenBusy(false);
     }
@@ -1361,7 +1383,29 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 14, fontWeight: 600 }}>生成角色</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
+              {genForm.kind === "user" ? "生成用户" : "生成角色"}
+            </div>
+            {/* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与
+                去向（角色进提案、人格直接落盘）。 */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>生成对象</label>
+              <select
+                data-testid="gen-kind"
+                value={genForm.kind}
+                onChange={(e) =>
+                  setGenForm((prev) => ({ ...prev, kind: e.target.value as "character" | "user" }))
+                }
+                className="cm-input cm-select"
+                style={{ padding: "6px 10px", fontSize: 12 }}
+              >
+                <option value="character">角色</option>
+                <option value="user">用户</option>
+              </select>
+              <p style={{ fontSize: 10, color: "var(--muted-foreground)" }}>
+                用户卡不进世界名册，生成后直接入角色库；角色卡先生成提案，看过之后再决定保存。
+              </p>
+            </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>意图（必填）</label>
               <textarea

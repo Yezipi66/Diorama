@@ -1709,6 +1709,28 @@ export async function fillCardDraft(cardsDir: string, proposalId: string): Promi
   return invoke("fill_card_draft", { cardsDir, proposalId });
 }
 
+/**
+ * 用 AI 生成一张**玩家人格卡**：一步落盘，不进提案队列。
+ *
+ * 与角色卡同一套字段、同一条生成链，区别只有发号（`user_…`）与去向（直接入库）。
+ * 人格是作者自己的：没有第二个人会提，也没有谁需要批准。
+ */
+export async function generateUserCard(
+  cardsDir: string,
+  intent: string,
+  importance: CardProposalDto["importance"],
+  nameHint?: string,
+  speciesHint?: string,
+): Promise<string> {
+  return invoke<string>("generate_user_card", {
+    cardsDir,
+    intent,
+    importance,
+    nameHint,
+    speciesHint,
+  });
+}
+
 /** 列当前所有待处理的车卡提案（草稿与成品都在）。 */
 export async function listCardProposals(cardsDir: string): Promise<CardProposalDto[]> {
   return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir });
