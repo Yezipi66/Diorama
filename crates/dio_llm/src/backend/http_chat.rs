@@ -276,8 +276,10 @@ impl HttpChatModel {
     /// part that carries every decision this file makes, and it would otherwise
     /// only be observable by opening a socket.
     fn payload(&self, request: &ChatRequest<'_>, with_tools: bool) -> Value {
+        //  `messages_with_history_images` 而不是 `messages`：历史里的图要挂回
+        //  它当时那句话上，`messages` 只管「本轮最后一句」。
         let messages: Vec<Value> = request
-            .messages()
+            .messages_with_history_images()
             .into_iter()
             .map(|m| {
                 let content = speaker_prefix(&m, request.names)
