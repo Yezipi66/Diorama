@@ -464,6 +464,10 @@ impl SqliteCharacterMemoryRepository {
         let (id, _) = ids::next_turn(tx, prefix).map_err(bk)?;
         Self::insert_turn(tx, turn, &id, old_seq)?;
 
+        // 2b. 图跟着这句话走：新行是同一句话的另一个版本，附件属于那句话，
+        //     不属于那一行的 id。不搬的话，`/retry` 一次用户贴的图就没了。
+        super::attachments::copy_rows(tx, replaces, &id).map_err(bk)?;
+
         // 3. The old row points at the new one.
         tx.execute(
             "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
@@ -623,7 +627,10 @@ impl SqliteCharacterMemoryRepository {
             &cluster_id,
         )?;
 
-        // 3. 旧行指向新行 —— 版本链在，位置也在。
+        // 3. 换的是文案，不是那句话：图跟着走到新行上。
+        super::attachments::copy_rows(&tx, replaces, &id).map_err(bk)?;
+
+        // 4. 旧行指向新行 —— 版本链在，位置也在。
         tx.execute(
             "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
             params![replaces.as_str(), id.as_str()],

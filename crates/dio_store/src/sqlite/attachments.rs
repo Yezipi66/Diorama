@@ -67,6 +67,26 @@ pub(super) fn insert_rows(
     Ok(())
 }
 
+/// 把一条发言的附件**复制**到另一条上（同一事务）。
+///
+/// 用在「换行不换话」的地方：`/retry`、`/edit` 会为改写的文案铸一行新 id，而
+/// 那句话并没有变 —— 图属于那句话，不属于那一行的 id。不复制的话，用户重答一次，
+/// 他贴的图就没了：新行没有附件，旧的挂在一条已经作废的行上。
+pub(super) fn copy_rows(
+    tx: &rusqlite::Transaction<'_>,
+    from: &TurnId,
+    to: &TurnId,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO turn_attachments (turn, ordinal, path, sha256, media_type, width, height) \
+         SELECT ?2, ordinal, path, sha256, media_type, width, height \
+         FROM turn_attachments WHERE turn = ?1 ORDER BY ordinal",
+        params![from.as_str(), to.as_str()],
+    )
+    .map_err(|e| StoreError::Sqlite(format!("copy attachments: {e}")))?;
+    Ok(())
+}
+
 impl SqliteCharacterMemoryRepository {
     /// 给一条发言追加若干张图，返回写入后的完整列表（含本次追加的）。
     ///

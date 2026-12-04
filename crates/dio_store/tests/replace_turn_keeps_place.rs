@@ -152,3 +152,41 @@ fn an_empty_replacement_is_refused() {
         "空白不是一句台词"
     );
 }
+
+/// 换行不换话：改文案之后，图要跟着那句话走到新行上。
+///
+/// `/retry`、`/edit` 都会为改写的文案铸一行新 id。不搬附件的话，用户重答一次，
+/// 他贴的图就没了 —— 而界面上那句话还在，只是图悄悄消失。
+#[test]
+fn the_images_follow_the_line_when_its_text_is_replaced() {
+    let (mut r, _dir) = repo();
+    let (user, _reply) = a_round(&mut r);
+    r.attach_to_turn(
+        &TurnId::new(user.clone()),
+        &[dio_core::transcript::NewAttachment {
+            path: "attachments/story/a.png".to_string(),
+            sha256: "sha-a".to_string(),
+            media_type: "image/png".to_string(),
+            width: 640,
+            height: 480,
+        }],
+    )
+    .expect("attach");
+
+    let new_id = r
+        .replace_turn_text_in_place("你还好吗？", &TurnId::new(user.clone()))
+        .expect("replace");
+
+    let moved = r.attachments_for_turn(&new_id).expect("read");
+    assert_eq!(moved.len(), 1, "图跟着这句话到了新行");
+    assert_eq!(moved[0].path, "attachments/story/a.png");
+    // 旧行**保留**它那一份：版本链里每一版都该是完整的，回滚到旧版时图还在。
+    // 不会因此重复计费 —— 组装只查当前版本的行，作废的行进不了窗口。
+    assert_eq!(
+        r.attachments_for_turn(&TurnId::new(user))
+            .expect("read old")
+            .len(),
+        1,
+        "旧版本仍持有自己的图"
+    );
+}
