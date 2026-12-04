@@ -96,6 +96,9 @@ pub mod extract;
 /// Noticing a Ctrl-C that arrives while a reply is in flight, where the line
 /// editor cannot see it. Always present; it does nothing in a build with no
 /// terminal, which is the behaviour that existed before it.
+pub mod base64;
+/// 图片输入：这次请求带哪些图、怎么读成可发送的样子。
+pub mod image_input;
 pub mod instance_edit;
 pub mod interrupt;
 pub mod judge;

@@ -108,6 +108,9 @@ impl Default for ProposalStatus {
     }
 }
 
+/// 一张待处理的角色卡：草稿阶段是**填好的表单**，生成之后是**卡体**。
+///
+/// 两态由 [`ProposalStatus`] 表达，`card` 只在成品阶段有内容。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardProposal {
     /// 草稿还是成品。缺省（旧数据）为成品。

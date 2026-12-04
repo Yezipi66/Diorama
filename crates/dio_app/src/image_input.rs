@@ -1,0 +1,366 @@
+//! 图片输入：决定「这次请求带哪些图」，并把它们读成可以发出去的样子。
+//!
+//! # 两条判据，一个设置
+//!
+//! 用户轮（默认）与角色轮，取所选那一种。两者都只在**已经通过可见性过滤**的
+//! 发言集合上工作 —— 判「谁能看」是上游 `judge_turns` 的事，这里只判「愿意为
+//! 它再付几次钱」。
+//!
+//! 为什么需要第二道闸：一条中文台词约 35 token，20 轮窗口的纯文本合计约 1700；
+//! 而一张 4K 图在 OpenAI `high` 档约 1445 token、在 Claude 约 1500 —— 一张图
+//! 等于四十条台词。窗口放五张图，输入就从 1700 涨到 9000。
+//!
+//! # 上限不用单独取小值
+//!
+//! 更早的发言已经被窗口裁掉，图片跟着发言走，所以「角色窗口 20 轮、图片设置
+//! 50 轮」的实际效果就是 20 轮。写一段 `min()` 反而要重复实现窗口的动态计算
+//! （`keep` 随静默惩罚每轮变），迟早与窗口分叉。
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use dio_core::memory::SourceType;
+use dio_core::session::CharacterId;
+use dio_core::transcript::{TurnAttachment, TurnRecord};
+use dio_llm::ImagePart;
+
+/// 重发按哪种轮次算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayMode {
+    /// 用户回合：与「这个角色说不说话」无关，群聊里沉默的角色不会放大范围。
+    UserRounds,
+    /// 角色回合：这个角色自己最近 N 次开口之间发生的事。沉默久了范围会变宽，
+    /// 这是该模式的定义，不是漏洞。
+    CharacterRounds,
+}
+
+/// 一次请求的图片重发配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayConfig {
+    /// 按哪种轮次算。
+    pub mode: ReplayMode,
+    /// 保留多少轮以内的图；`0` 表示不重发历史图。
+    pub rounds: usize,
+}
+
+impl Default for ReplayConfig {
+    fn default() -> Self {
+        Self {
+            mode: ReplayMode::UserRounds,
+            rounds: 5,
+        }
+    }
+}
+
+impl ReplayConfig {
+    /// 从环境变量读。设置页接上之前，这是唯一的入口。
+    ///
+    /// `0` 表示不重发历史图（只发当前轮）；越界值收进 `0..=6`。
+    #[must_use]
+    pub fn from_lookup(var: &dyn Fn(&str) -> Option<String>) -> Self {
+        let mode = match var("DIORAMA_IMAGE_REPLAY_MODE").as_deref() {
+            Some("character") => ReplayMode::CharacterRounds,
+            _ => ReplayMode::UserRounds,
+        };
+        let rounds = var("DIORAMA_IMAGE_REPLAY_ROUNDS")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(5, |n| n.min(6));
+        Self { mode, rounds }
+    }
+
+    /// 从进程环境读。
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_lookup(&|name| std::env::var(name).ok())
+    }
+}
+
+/// 挑出这次请求要带的图：`(第几条 user 消息, 该条带的图)`，序号从 0 数。
+///
+/// `turns` 必须与组装结果是**同一个过滤后的序列、同一个顺序**（`chat.rs` 里
+/// `without_answering_turn` 之后的那一串）。序号对不上，图就会挂到别人的话上。
+#[must_use]
+pub fn pick_replay(
+    turns: &[TurnRecord],
+    character: &CharacterId,
+    config: ReplayConfig,
+    attachments: &HashMap<String, Vec<TurnAttachment>>,
+) -> Vec<(usize, Vec<TurnAttachment>)> {
+    if config.rounds == 0 {
+        return Vec::new();
+    }
+    let floor = character_floor(turns, character, config.rounds);
+    let latest_user_round = turns
+        .iter()
+        .filter(|t| t.speaker.is_user())
+        .map(|t| t.user_round)
+        .max();
+
+    let mut out: Vec<(usize, Vec<TurnAttachment>)> = Vec::new();
+    let mut user_index = 0usize;
+    for turn in turns {
+        let is_user = turn.speaker.is_user();
+        if is_user {
+            let in_range = match config.mode {
+                ReplayMode::UserRounds => latest_user_round.is_some_and(|latest| {
+                    // 含最后一条：差 0 表示「就是最近这一轮」。
+                    latest.saturating_sub(turn.user_round) < config.rounds as u64
+                }),
+                ReplayMode::CharacterRounds => turn.seq >= floor,
+            };
+            if in_range {
+                if let Some(images) = attachments.get(turn.id.as_str()) {
+                    if !images.is_empty() {
+                        out.push((user_index, images.clone()));
+                    }
+                }
+            }
+        }
+        if is_user {
+            user_index += 1;
+        }
+    }
+    out
+}
+
+/// 角色轮模式的水位线：该角色倒数第 `rounds` 条发言的 `seq`。
+///
+/// **不能用 `actor_round` 相减** —— 它记的是那一行说话人的计数，玩家发言那一行
+/// 存的是玩家的条数，两者相减没有意义。
+fn character_floor(turns: &[TurnRecord], character: &CharacterId, rounds: usize) -> u64 {
+    let mut own: Vec<u64> = turns
+        .iter()
+        .filter(|t| &t.speaker == character && t.kind == SourceType::CharacterMessage)
+        .map(|t| t.seq)
+        .collect();
+    own.sort_unstable();
+    let keep_from = own.len().saturating_sub(rounds);
+    own.get(keep_from).copied().unwrap_or(0)
+}
+
+/// 把附件读成可发送的图片；读不到的整张丢掉并记下原因。
+///
+/// 丢掉而不是发一张「附件不可用」的假图：模型看不见图就会按文本猜，而文本里
+/// 写着「看看这张」—— 那比没有图更糟。调用方负责把这个事实告诉用户（本函数
+/// 只返回成功的那部分与失败清单）。
+pub fn read_images(
+    root: &Path,
+    items: &[TurnAttachment],
+) -> (Vec<ImagePart>, Vec<String>) {
+    let mut images = Vec::new();
+    let mut failures = Vec::new();
+    for attachment in items {
+        let path = root.join(&attachment.path);
+        match std::fs::read(&path) {
+            Ok(bytes) => images.push(ImagePart::new(
+                attachment.media_type.clone(),
+                crate::base64::encode(&bytes),
+            )),
+            Err(e) => failures.push(format!("{}：{e}", attachment.path)),
+        }
+    }
+    (images, failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dio_core::session::SessionId;
+    use dio_core::transcript::{NewAttachment, NewTurn, TranscriptStore};
+    use dio_store::SqliteCharacterMemoryRepository;
+    use tempfile::tempdir;
+
+    const SESSION: &str = "story_00000001";
+    const CHAR: &str = "char_00000001";
+    const USER: &str = "user_00000001";
+
+    fn repo() -> (SqliteCharacterMemoryRepository, tempfile::TempDir) {
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("memory.db");
+        (
+            SqliteCharacterMemoryRepository::open(&path).expect("store"),
+            dir,
+        )
+    }
+
+    fn say(repo: &mut SqliteCharacterMemoryRepository, who: &str, kind: SourceType, body: &str) -> String {
+        repo.append_turn(
+            NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body).expect("turn"),
+        )
+        .expect("append")
+        .as_str()
+        .to_owned()
+    }
+
+    fn attach(repo: &mut SqliteCharacterMemoryRepository, turn: &str, name: &str) {
+        repo.attach_to_turn(
+            &dio_core::transcript::TurnId::new(turn),
+            &[NewAttachment {
+                path: format!("attachments/{SESSION}/{name}"),
+                sha256: name.to_string(),
+                media_type: "image/png".to_string(),
+                width: 1,
+                height: 1,
+            }],
+        )
+        .expect("attach");
+    }
+
+    fn turns(repo: &SqliteCharacterMemoryRepository) -> Vec<TurnRecord> {
+        repo.recent_turns(&SessionId::new(SESSION), 50).expect("turns")
+    }
+
+    fn map(repo: &SqliteCharacterMemoryRepository, turns: &[TurnRecord]) -> HashMap<String, Vec<TurnAttachment>> {
+        let ids: Vec<_> = turns.iter().map(|t| t.id.clone()).collect();
+        repo.attachments_for_turns(&ids).expect("attachments")
+    }
+
+    /// 用户轮模式：只带最近 N 轮里用户发言的图。
+    #[test]
+    fn user_rounds_keep_only_the_recent_window() {
+        let (mut r, _dir) = repo();
+        // 七轮，每轮用户一句话带一张图。
+        let mut ids = Vec::new();
+        for i in 0..7 {
+            let id = say(&mut r, USER, SourceType::UserMessage, &format!("第 {i} 句"));
+            attach(&mut r, &id, &format!("{i}.png"));
+            ids.push(id);
+            say(&mut r, CHAR, SourceType::CharacterMessage, "嗯。");
+        }
+        let all = turns(&r);
+        let attachments = map(&r, &all);
+        let picked = pick_replay(
+            &all,
+            &CharacterId::new(CHAR),
+            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 5 },
+            &attachments,
+        );
+        // 7 条用户发言里最近 5 条带图：序号 2..6。
+        assert_eq!(
+            picked.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![2, 3, 4, 5, 6]
+        );
+    }
+
+    /// `rounds = 0`：一条历史图都不带（只发当前轮）。
+    #[test]
+    fn zero_rounds_means_no_history_images() {
+        let (mut r, _dir) = repo();
+        let id = say(&mut r, USER, SourceType::UserMessage, "一句");
+        attach(&mut r, &id, "a.png");
+        let all = turns(&r);
+        let picked = pick_replay(
+            &all,
+            &CharacterId::new(CHAR),
+            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 0 },
+            &map(&r, &all),
+        );
+        assert!(picked.is_empty());
+    }
+
+    /// 角色轮模式：沉默很久的角色，范围按他自己最近 N 次开口算，不受用户轮限制。
+    #[test]
+    fn character_rounds_measure_the_characters_own_lines() {
+        let (mut r, _dir) = repo();
+        // 角色先说一句，然后用户连说 6 句（角色一句没说），最后角色再说一句。
+        say(&mut r, CHAR, SourceType::CharacterMessage, "开头。");
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let id = say(&mut r, USER, SourceType::UserMessage, &format!("第 {i} 句"));
+            attach(&mut r, &id, &format!("{i}.png"));
+            ids.push(id);
+        }
+        say(&mut r, CHAR, SourceType::CharacterMessage, "我还在。");
+
+        let all = turns(&r);
+        let attachments = map(&r, &all);
+        // 用户轮 5 只留最后 5 条；角色轮 5 覆盖他全部两句之间，所以也是 6 条里的全部。
+        let by_user = pick_replay(
+            &all,
+            &CharacterId::new(CHAR),
+            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 5 },
+            &attachments,
+        );
+        let by_character = pick_replay(
+            &all,
+            &CharacterId::new(CHAR),
+            ReplayConfig { mode: ReplayMode::CharacterRounds, rounds: 5 },
+            &attachments,
+        );
+        assert_eq!(by_user.len(), 5, "用户轮 5：只剩最后五句");
+        assert_eq!(
+            by_character.len(),
+            6,
+            "角色轮 5：他自己只说过两句，中间六句全在他的范围内"
+        );
+    }
+
+    /// 没有附件的发言不产生条目 —— 序号仍然按 user 消息数推进。
+    #[test]
+    fn a_plain_line_advances_the_index_without_emitting() {
+        let (mut r, _dir) = repo();
+        let first = say(&mut r, USER, SourceType::UserMessage, "第一句");
+        attach(&mut r, &first, "a.png");
+        say(&mut r, USER, SourceType::UserMessage, "第二句（没图）");
+        let third = say(&mut r, USER, SourceType::UserMessage, "第三句");
+        attach(&mut r, &third, "c.png");
+
+        let all = turns(&r);
+        let picked = pick_replay(
+            &all,
+            &CharacterId::new(CHAR),
+            ReplayConfig { mode: ReplayMode::UserRounds, rounds: 5 },
+            &map(&r, &all),
+        );
+        assert_eq!(
+            picked.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 2],
+            "没图的那条不产出，但序号不能塌陷"
+        );
+    }
+
+    /// 读文件失败时返回失败清单，而不是发一张空图。
+    #[test]
+    fn a_missing_file_is_reported_not_sent() {
+        let dir = tempdir().expect("dir");
+        let items = vec![TurnAttachment {
+            turn: dio_core::transcript::TurnId::new("t1"),
+            ordinal: 0,
+            path: "attachments/missing.png".to_string(),
+            sha256: "x".to_string(),
+            media_type: "image/png".to_string(),
+            width: 1,
+            height: 1,
+        }];
+        let (images, failures) = read_images(dir.path(), &items);
+        assert!(images.is_empty());
+        assert_eq!(failures.len(), 1);
+    }
+
+    /// 读得到时编码成 base64，media_type 原样带出。
+    #[test]
+    fn an_existing_file_becomes_an_image_part() {
+        let dir = tempdir().expect("dir");
+        let rel = "attachments/a.png";
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(&path, [0u8, 1, 2, 3]).expect("write");
+
+        let (images, failures) = read_images(
+            dir.path(),
+            &[TurnAttachment {
+                turn: dio_core::transcript::TurnId::new("t1"),
+                ordinal: 0,
+                path: rel.to_string(),
+                sha256: "x".to_string(),
+                media_type: "image/png".to_string(),
+                width: 1,
+                height: 1,
+            }],
+        );
+        assert!(failures.is_empty());
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].media_type, "image/png");
+        assert_eq!(images[0].data_base64, crate::base64::encode(&[0u8, 1, 2, 3]));
+    }
+}
