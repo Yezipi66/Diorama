@@ -8736,9 +8736,14 @@ fn approve_card_proposal(
 /// Reject a staged proposal by deleting it.
 #[tauri::command]
 fn reject_card_proposal(cards_dir: String, proposal_id: String) -> Result<(), String> {
-    dio_app::card_pending::PendingStore::new(&cards_dir)
-        .remove(&proposal_id)
-        .map_err(|e| e.to_string())
+    //  一张提案离开提案区有两种名字：草稿态是「拒绝」，成品态是「丢弃」。判据在
+    //  状态里，不在命令里 —— 所以一个命令干活，状态机确认那条边存在。
+    dio_app::card_pending::withdraw_proposal(
+        &dio_app::card_pending::PendingStore::new(&cards_dir),
+        &proposal_id,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Approve a proposal, then add the new character to the running session.
