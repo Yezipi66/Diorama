@@ -90,8 +90,27 @@ describe("CardProposalPanel", () => {
     expect(screen.getByText("一个沉默的女人")).toBeTruthy();
   });
 
-  // 不按世界过滤会让别的世界的提案串进这张面板：用户会以为自己在批一个
-  // 跟当前对话无关的角色。
+  // 保存前要先看见它会落在哪；空位置不画。
+  it("提案带位置时显示它，空位置不显示", async () => {
+    vi.mocked(listCardProposals).mockResolvedValueOnce([
+      { ...proposal, position: { realm: "冥界", zone: "渡口", scene: "石阶" } },
+    ]);
+    const { queryByText, unmount } = render(
+      <CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />,
+    );
+    await waitFor(() => expect(queryByText("位置：冥界/渡口/石阶")).not.toBeNull());
+    unmount();
+
+    vi.mocked(listCardProposals).mockResolvedValueOnce([
+      { ...proposal, position: { realm: "", zone: "", scene: "" } },
+    ]);
+    const second = render(
+      <CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />,
+    );
+    await waitFor(() => expect(second.getByText("林晚")).toBeTruthy());
+    expect(second.queryByText(/^位置：/)).toBeNull();
+  });
+
   it("把面板所在的世界交给后端，只列这一世界的提案", async () => {
     render(
       <CardProposalPanel

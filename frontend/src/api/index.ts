@@ -1673,6 +1673,17 @@ export interface CardProposalDto {
   created_at: number;
   source_turn_ids: string[];
   card: Omit<CharacterCardData, "character_id">;
+  /**
+   * 提案者提交时所在的位置：导入时新角色就出现在这里。
+   *
+   * `null` / 缺省 = 不知道。旧提案没有这一项；空串三段同样不是一个地点。
+   */
+  position?: {
+    realm: string;
+    zone: string;
+    scene: string;
+    detail?: string | null;
+  } | null;
   portrait_prompt: string | null;
   portrait_crop: unknown;
   avatar_crop: unknown;

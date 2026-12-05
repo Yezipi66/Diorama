@@ -389,6 +389,12 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                   <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", marginTop: 2 }}>
                     重要等级：{IMPORTANCE_LABELS[p.importance] ?? p.importance} · 来源：{CALLER_LABELS[p.caller] ?? p.caller}
                   </div>
+                  {/* 保存前要先看见它会落在哪；空位置不画，不把「不知道」写成地点。 */}
+                  {p.position && p.position.realm && p.position.zone && p.position.scene ? (
+                    <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", marginTop: 2 }}>
+                      位置：{p.position.realm}/{p.position.zone}/{p.position.scene}
+                    </div>
+                  ) : null}
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                   {isDraft ? (
