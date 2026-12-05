@@ -177,6 +177,18 @@ pub struct ChatBusyEvent {
     pub busy: bool,
 }
 
+/// `card-proposal` 事件：这一回合被一张角色卡提案占住了。
+///
+/// 它是**状态**而不是一条给人看的消息：叙事流据此暂停输入并提供查看入口。
+/// 提案本身仍以 `.pending/{id}` 为正本，事件只带定位所需的 id 与来源。
+#[derive(Debug, Clone, Serialize)]
+pub struct CardProposalEvent {
+    /// `.pending/{id}` 的 id。
+    pub id: String,
+    /// 谁提的：`chat` / `director`。
+    pub caller: String,
+}
+
 /// 右下角心跳区的一条 lane：一个不直接出话的模型此刻在干什么（#71）。
 ///
 /// 三个 lane 的数据源不一样，形状必须只有一个：
@@ -2544,6 +2556,8 @@ enum ChatLineEffect {
     /// 和 `RuntimeNote` 分开，因为它是**状态**而不是一条给人看的消息：
     /// 前端拿它画发送按钮（#47），不该把它渲染成小字。
     Busy(bool),
+    /// 回合被角色卡提案占住（`@card-proposal <id> <caller>`）。
+    CardProposal(CardProposalEvent),
 }
 
 /// stdout 协议行的纯解析器。
@@ -2595,6 +2609,23 @@ impl ChatProtocol {
 
         if let Some(rest) = line.strip_prefix("@turn ") {
             self.last_turn_id = Some(rest.trim().to_string());
+            return effects;
+        }
+
+        //  `@card-proposal <id> <caller>` —— 这一回合停在半空，等提案的结论。
+        //  只认后端会写的三种来源；认不出的行不猜，免得前端把普通提案当成
+        //  导演提案去暂停对话。
+        if let Some(rest) = line.strip_prefix("@card-proposal ") {
+            let mut parts = rest.trim().split_whitespace();
+            let id = parts.next().unwrap_or("");
+            let caller = parts.next().unwrap_or("");
+            let known = matches!(caller, "chat" | "director" | "user");
+            if !id.is_empty() && known && parts.next().is_none() {
+                effects.push(ChatLineEffect::CardProposal(CardProposalEvent {
+                    id: id.to_string(),
+                    caller: caller.to_string(),
+                }));
+            }
             return effects;
         }
 
@@ -2881,6 +2912,9 @@ fn emit_effect(
         }
         ChatLineEffect::Busy(busy) => {
             let _ = app_handle.emit("chat-busy", &ChatBusyEvent { busy });
+        }
+        ChatLineEffect::CardProposal(event) => {
+            let _ = app_handle.emit("card-proposal", &event);
         }
         ChatLineEffect::RuntimeNote(text) => {
             let _ = app_handle.emit("chat-note", &ChatNoteEvent { text });
@@ -7096,8 +7130,20 @@ fn add_character_to_session(
     cards_dir: String,
     character_id: String,
 ) -> Result<String, String> {
+    add_character_to_session_inner(&app, &state, &cards_dir, &character_id)
+}
+
+/// 可复用的接入逻辑：`approve_and_join` 要接着用同一个 `state` 发恢复行，
+/// 所以不能把 `tauri::State` 按值吃掉。
+fn add_character_to_session_inner(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    cards_dir: &str,
+    character_id: &str,
+) -> Result<String, String> {
+    let character_id = character_id.to_owned();
     // Validate the card exists
-    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    let path = PathBuf::from(cards_dir).join(format!("{}.json", character_id));
     if !path.exists() {
         return Err(format!("Card file not found: {}", path.display()));
     }
@@ -7140,8 +7186,8 @@ fn add_character_to_session(
         let (chat, stream) = ChatSession::start(request)
             .map_err(|e| format!("Failed to restart the conversation: {e}"))?;
         let token = chat.token();
-        install_chat(&state, chat);
-        ChatPump::of(&app, &state).attach(token, stream);
+        install_chat(state, chat);
+        ChatPump::of(app, state).attach(token, stream);
 
         Ok("added".to_string())
     } else {
@@ -8709,9 +8755,40 @@ fn approve_staged_proposal(
     Ok(id.as_str().to_string())
 }
 
+/// 提案来源要在改文件之前读：落盘与拒绝都会让 `.pending/{id}` 消失。
+fn staged_proposal_caller(
+    cards_dir: &str,
+    proposal_id: &str,
+) -> Result<dio_app::card_gen::ProposalCaller, String> {
+    dio_app::card_pending::PendingStore::new(cards_dir)
+        .read(proposal_id)
+        .map(|p| p.caller)
+        .map_err(|e| e.to_string())
+}
+
+/// 提案有结论后，把这一回合的恢复行交给引擎。
+///
+/// 不能静默失败：卡已经落盘/拒绝，引擎没收到恢复行就会一直停在半空。发不进去
+/// 时发一条运行时提示，用户至少知道去哪里看。
+fn resume_after_proposal(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    resolve: &dio_app::card_gate::Resolve,
+) {
+    if let Err(why) = send_line_to_current(state, &resolve.to_line()) {
+        let _ = app.emit(
+            "chat-note",
+            &ChatNoteEvent {
+                text: format!("恢复对话失败：{why}"),
+            },
+        );
+    }
+}
+
 /// Approve a staged proposal; returns the new character id.
 #[tauri::command]
 fn approve_card_proposal(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     cards_dir: String,
     proposal_id: String,
@@ -8721,7 +8798,8 @@ fn approve_card_proposal(
     avatar_crop: Option<serde_json::Value>,
     edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
-    approve_staged_proposal(
+    let caller = staged_proposal_caller(&cards_dir, &proposal_id)?;
+    let id = approve_staged_proposal(
         &state,
         &cards_dir,
         &proposal_id,
@@ -8730,20 +8808,46 @@ fn approve_card_proposal(
         portrait_crop,
         avatar_crop,
         edits,
-    )
+    )?;
+    resume_after_proposal(
+        &app,
+        &state,
+        &dio_app::card_gate::Resolve {
+            id: proposal_id,
+            caller,
+            saved: true,
+            new_character_id: Some(id.clone()),
+        },
+    );
+    Ok(id)
 }
 
-/// Reject a staged proposal by deleting it.
+/// Reject a staged proposal: the answer is no, and the turn resumes.
 #[tauri::command]
-fn reject_card_proposal(cards_dir: String, proposal_id: String) -> Result<(), String> {
-    //  一张提案离开提案区有两种名字：草稿态是「拒绝」，成品态是「丢弃」。判据在
-    //  状态里，不在命令里 —— 所以一个命令干活，状态机确认那条边存在。
+fn reject_card_proposal(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    proposal_id: String,
+) -> Result<(), String> {
+    let caller = staged_proposal_caller(&cards_dir, &proposal_id)?;
+    //  草稿删掉设想，已生成卡搬进草稿箱；两条都是同一个回答：拒绝。
     dio_app::card_pending::withdraw_proposal(
         &dio_app::card_pending::PendingStore::new(&cards_dir),
         &proposal_id,
     )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    resume_after_proposal(
+        &app,
+        &state,
+        &dio_app::card_gate::Resolve {
+            id: proposal_id,
+            caller,
+            saved: false,
+            new_character_id: None,
+        },
+    );
+    Ok(())
 }
 
 /// Approve a proposal, then add the new character to the running session.
@@ -8761,6 +8865,7 @@ fn approve_and_join(
     avatar_crop: Option<serde_json::Value>,
     edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
+    let caller = staged_proposal_caller(&cards_dir, &proposal_id)?;
     let id = approve_staged_proposal(
         &state,
         &cards_dir,
@@ -8771,7 +8876,19 @@ fn approve_and_join(
         avatar_crop,
         edits,
     )?;
-    add_character_to_session(app, state, cards_dir, id)
+    // 导入会重启引擎：恢复行必须发给重启后的那一局，所以放在这之后。
+    add_character_to_session_inner(&app, &state, &cards_dir, &id)?;
+    resume_after_proposal(
+        &app,
+        &state,
+        &dio_app::card_gate::Resolve {
+            id: proposal_id,
+            caller,
+            saved: true,
+            new_character_id: Some(id.clone()),
+        },
+    );
+    Ok(id)
 }
 
 /// A staged proposal's raw image as a data URL; empty string when there is none.
@@ -10254,6 +10371,25 @@ mod chat_protocol_tests {
             matches!(&effects[1], ChatLineEffect::RuntimeNote(text) if text == "…世界正在变化..."),
             "第二条必须是那条运行时行本身，实际是 {:?}",
             effects[1]
+        );
+    }
+
+    /// 提案协议行是状态事件：命中来源才发，字段不全或来源不认识就丢掉。
+    #[test]
+    fn a_card_proposal_line_is_a_state_effect() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(
+            &mut protocol,
+            &[
+                "@card-proposal prop_1 director",
+                "@card-proposal prop_2 stranger",
+                "@card-proposal prop_3",
+            ],
+        );
+        assert_eq!(effects.len(), 1, "{effects:?}");
+        assert!(
+            matches!(&effects[0], ChatLineEffect::CardProposal(e) if e.id == "prop_1" && e.caller == "director"),
+            "{effects:?}"
         );
     }
 
