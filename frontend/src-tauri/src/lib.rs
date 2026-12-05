@@ -8827,6 +8827,10 @@ fn resume_after_proposal(
     state: &AppState,
     resolve: &dio_app::card_gate::Resolve,
 ) {
+    // 用户手按的提案没有占住回合：发恢复行会把一条早已回答过的用户行再答一遍。
+    if !resolve.resumes_turn() {
+        return;
+    }
     if let Err(why) = send_line_to_current(state, &resolve.to_line()) {
         let _ = app.emit(
             "chat-note",

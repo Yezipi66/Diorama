@@ -114,6 +114,15 @@ pub struct Resolve {
 }
 
 impl Resolve {
+    /// 这条提案有没有占住对话回合。
+    ///
+    /// 软件用户在角色管理页按出来的提案没有：它不占回合，发恢复行只会把一条
+    /// 早已回答过的用户行再答一遍。宿主据此决定要不要发。
+    #[must_use]
+    pub fn resumes_turn(&self) -> bool {
+        self.caller != ProposalCaller::User
+    }
+
     /// 写成恢复行。id 里不会有空格，所以按空格切是稳的。
     #[must_use]
     pub fn to_line(&self) -> String {
@@ -286,6 +295,20 @@ mod tests {
             .map(|p| p.proposal_id)
             .collect();
         assert_eq!(listed, vec!["prop_mine".to_owned()]);
+    }
+
+    /// 只有角色与导演的提案占回合；用户手按的提案不恢复任何东西。
+    #[test]
+    fn only_a_chat_or_director_resolve_resumes_a_turn() {
+        let resolve = |caller| Resolve {
+            id: "prop_1".to_owned(),
+            caller,
+            saved: true,
+            new_character_id: None,
+        };
+        assert!(!resolve(ProposalCaller::User).resumes_turn());
+        assert!(resolve(ProposalCaller::Chat).resumes_turn());
+        assert!(resolve(ProposalCaller::Director).resumes_turn());
     }
 
     #[test]
