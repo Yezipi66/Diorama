@@ -11346,7 +11346,7 @@ mod roster_tests {
         let store = dir.path().join("memory.db");
         let store_str = store.to_str().expect("路径");
 
-        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
+        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001", None);
 
         let repo = open(dir.path());
         let session = dio_core::session::SessionId::new("story_00000042");
@@ -11387,7 +11387,7 @@ mod roster_tests {
         let store = dir.path().join("memory.db");
         let store_str = store.to_str().expect("路径");
 
-        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
+        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001", None);
 
         // 运行时后来把他挪到了某处（模拟新的一局开局时的定位）。
         let repo = open(dir.path());
@@ -11405,7 +11405,7 @@ mod roster_tests {
         drop(repo);
 
         // 再加一次（例如用户重复点了"加入会话"）。
-        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001");
+        ensure_character_is_on_the_roster(store_str, "story_00000042", "char_00000001", None);
 
         let repo = open(dir.path());
         let rows = repo.all_character_states(&session).expect("读名册");
@@ -11464,6 +11464,7 @@ mod roster_tests {
             "/nonexistent-dir-9f3a/memory.db",
             "story_00000042",
             "char_00000001",
+            None,
         );
     }
 }
