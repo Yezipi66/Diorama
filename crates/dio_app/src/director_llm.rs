@@ -60,6 +60,20 @@ pub trait DirectorLlm: Send + Sync {
         user_input: &str,
         card_gen: Option<CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError>;
+
+    /// 提案被拒之后，同一回合重新选人。
+    ///
+    /// 默认沿用普通决策，让测试替身与无状态实现不必各写一遍； HTTP 导演覆盖它，
+    /// 换一套明确说出「刚才想加的人被否了」的提示词。调用方仍然不给它创建工具。
+    fn decide_after_rejection(
+        &self,
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        recent_turns: &[String],
+        user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
+    ) -> Result<CharacterId, DirectorError> {
+        self.decide(candidates, recent_turns, user_input, card_gen)
+    }
 }
 
 /// Errors that can occur during the director's decision process.
@@ -120,6 +134,7 @@ fn build_director_prompt(
     recent_turns: &[String],
     user_input: &str,
     card_tool: bool,
+    rejected_proposal: bool,
 ) -> (String, String) {
     let mut system = String::new();
 
@@ -200,6 +215,11 @@ fn build_director_prompt(
         }
     }
     user.push_str(&format!("## 用户输入\n\"{}\"\n", user_input));
+    if rejected_proposal {
+        user.push_str(
+            "\n刚才申请加入的那张角色卡已被拒绝。这一回合必须只从上面列出的在场角色里选一个，不能再次申请新角色。\n",
+        );
+    }
     user.push_str("\n请直接输出下一个发言的角色ID。实在无法判断时才可调用工具。\n");
 
     (system, user)
@@ -347,7 +367,7 @@ fn submit_card_request(
             *submitter.available = false;
             (
                 true,
-                format!("已登记一张新角色草稿（{id}），等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"),
+                format!("已登记一张新角色草稿（{id}），对话已暂停，等用户保存或拒绝提案。"),
             )
         }
         Err(why) => (false, why),
@@ -366,22 +386,22 @@ impl<M: ChatModel> HttpDirectorLlm<M> {
     }
 }
 
-impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
-    fn decide(
-        &self,
-        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
-        recent_turns: &[String],
-        user_input: &str,
-        mut card_gen: Option<CardGenSubmitter<'_>>,
-    ) -> Result<CharacterId, DirectorError> {
-        if candidates.is_empty() {
-            return Err(DirectorError::NoCandidates);
-        }
+fn decide_with<M: ChatModel>(
+    model: &M,
+    candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+    recent_turns: &[String],
+    user_input: &str,
+    mut card_gen: Option<CardGenSubmitter<'_>>,
+    rejected_proposal: bool,
+) -> Result<CharacterId, DirectorError> {
+    if candidates.is_empty() {
+        return Err(DirectorError::NoCandidates);
+    }
 
-        // The tool is advertised only when it can actually be performed.
-        let card_tool = card_gen.is_some();
-        let (base_system, base_user) =
-            build_director_prompt(candidates, recent_turns, user_input, card_tool);
+    // The tool is advertised only when it can actually be performed.
+    let card_tool = card_gen.is_some();
+    let (base_system, base_user) =
+        build_director_prompt(candidates, recent_turns, user_input, card_tool, rejected_proposal);
 
         // feat/llm-tools Phase 5: the tool loop. The director may query
         // (participants / summary / stats) before deciding. `submit_interaction`
@@ -417,8 +437,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             };
             let request = ChatRequest::new(&rendered);
 
-            let reply = self
-                .model
+            let reply = model
                 .reply(&request)
                 .map_err(|e| DirectorError::LlmFailed(e.to_string()))?;
             let text = reply.text.trim();
@@ -481,7 +500,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
                         },
                     ],
                 };
-                let final_reply = self.model.reply(&ChatRequest::new(&final_rendered));
+                let final_reply = model.reply(&ChatRequest::new(&final_rendered));
                 if let Ok(reply) = final_reply {
                     let text = reply.text.trim();
                     // Try parsing as a bare ID
@@ -549,9 +568,44 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             }
         }
 
-        Err(DirectorError::InvalidResponse(
-            "tool budget exhausted without a decision".into(),
-        ))
+    Err(DirectorError::InvalidResponse(
+        "tool budget exhausted without a decision".into(),
+    ))
+}
+
+impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
+    fn decide(
+        &self,
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        recent_turns: &[String],
+        user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
+    ) -> Result<CharacterId, DirectorError> {
+        decide_with(
+            &self.model,
+            candidates,
+            recent_turns,
+            user_input,
+            card_gen,
+            false,
+        )
+    }
+
+    fn decide_after_rejection(
+        &self,
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        recent_turns: &[String],
+        user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
+    ) -> Result<CharacterId, DirectorError> {
+        decide_with(
+            &self.model,
+            candidates,
+            recent_turns,
+            user_input,
+            card_gen,
+            true,
+        )
     }
 }
 
@@ -609,7 +663,7 @@ mod tests {
             2,
         )];
 
-        let (system, user) = build_director_prompt(&candidates, &[], "hello", false);
+        let (system, user) = build_director_prompt(&candidates, &[], "hello", false, false);
         assert!(system.contains("画师"));
         assert!(system.contains("char_00000001"));
         assert!(user.contains("hello"));
@@ -869,7 +923,7 @@ mod tests {
 
     #[test]
     fn director_prompt_carries_the_tools_section() {
-        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello", false);
+        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello", false, false);
         assert!(system.contains("get_participants"));
         assert!(system.contains("get_dialog_summary"));
         assert!(system.contains("get_interaction_stats"));
@@ -917,10 +971,22 @@ mod tests {
 
     #[test]
     fn the_card_tool_is_advertised_only_when_a_submitter_exists() {
-        let (with, _) = build_director_prompt(&one_candidate(), &[], "你好", true);
+        let (with, _) = build_director_prompt(&one_candidate(), &[], "你好", true, false);
         assert!(with.contains(crate::card_gen_tool::TOOL_NAME));
-        let (without, _) = build_director_prompt(&one_candidate(), &[], "你好", false);
+        let (without, _) = build_director_prompt(&one_candidate(), &[], "你好", false, false);
         assert!(!without.contains(crate::card_gen_tool::TOOL_NAME));
+    }
+
+    /// 被拒之后的第二次决策要说清两件事：提案被否、必须从在场的人里选。
+    /// 工具是否广告仍只看子提交器，提示词不能替它把创建权还回来。
+    #[test]
+    fn a_rejected_proposal_changes_the_prompt_but_not_the_tool_gate() {
+        let (_, normal) = build_director_prompt(&one_candidate(), &[], "你好", false, false);
+        let (system, retry) = build_director_prompt(&one_candidate(), &[], "你好", false, true);
+        assert!(!normal.contains("已被拒绝"));
+        assert!(retry.contains("已被拒绝"), "{retry}");
+        assert!(retry.contains("在场角色"), "{retry}");
+        assert!(!system.contains(crate::card_gen_tool::TOOL_NAME));
     }
 
     /// A model that records every prompt and answers with a fixed reply.

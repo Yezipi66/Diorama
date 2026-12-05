@@ -86,9 +86,8 @@ pub fn stage(
 ///
 /// No model work happens here, and no build gate either: staging a draft needs
 /// neither a model nor a queue, so a build without `llm-http` can register the
-/// same intention. The turn continues — a character that has to wait for a
-/// model loop to finish its sentence is a reply held hostage by a background
-/// task.
+/// same intention. The turn does **not** continue: the chat loop sees the new
+/// proposal and stops the round half-open until the user saves or rejects it.
 pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
     let Some(intent) = call
         .arg_str("intent")
@@ -126,8 +125,7 @@ pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String)
     ) {
         Ok(_) => (
             true,
-            "已登记一张新角色草稿，等用户在「车卡提案」里查看并决定是否生成。你可以继续对话。"
-                .into(),
+            "已登记一张新角色草稿，对话已暂停，等用户保存或拒绝提案。".into(),
         ),
         Err(why) => (false, why),
     }

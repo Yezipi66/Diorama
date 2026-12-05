@@ -2699,7 +2699,7 @@ where
     //  的人，图还应该挂在他接下来那句话上。
     let mut pending_attachments: Vec<dio_core::transcript::NewAttachment> = Vec::new();
 
-    let leaving = loop {
+    let leaving = 'outer: loop {
         crate::interrupt::arm();
 
         //  Back to waiting for the next line: whatever the last round did,
@@ -2719,6 +2719,21 @@ where
             },
         };
         let said = line.trim();
+
+        //  车卡提案占住这一回合时，引擎不接受新输入。唯一的例外是宿主发来的
+        //  恢复行（保存或拒绝）—— 它不是用户发言，不写用户行。提案的正本在
+        //  `.pending/`，所以重启后也能判出「这一回合还停着」。
+        let pending_store = crate::card_pending::PendingStore::new(args.cards.as_str());
+        let held_before = crate::card_gate::active(&pending_store, &resolved.session)
+            .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?;
+        if held_before.is_some() && !said.starts_with(crate::card_gate::RESOLVE_PREFIX) {
+            writeln!(out, "@note 角色卡提案待处理，保存或拒绝提案后恢复对话。").map_err(io_failed)?;
+            continue;
+        }
+        let known_proposals: std::collections::HashSet<String> = held_before
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
 
         //  附件声明：`\u{1}attach {json}`。不是发言 —— 不写库、不推进轮次，
         //  只是把图暂存到下一条用户发言上。解析失败只说一句并丢掉这一行：
@@ -3606,6 +3621,64 @@ where
         //  line is written and answered as usual.
         let mut redone: Option<(String, TurnId)> = None;
 
+        //  提案恢复后的两个调度指令。都只活这一回合：
+        //  `forced_speaker` 用于保存导演提案后由新角色答这一回合；
+        //  `director_retry` 用于拒绝导演提案后把导演再叫起来，换一套提示词、
+        //  从在场的人里选，并且不再给它创建角色的工具。
+        let mut forced_speaker: Option<CharacterId> = None;
+        let mut director_retry = false;
+        //  导演本回合还能不能提「加人」。owner 定：一个用户回合只有一次；提过就收走，
+        //  被拒之后重新选人时也不给回来 —— 否则「这一场缺人」会变成绕过选人的后门。
+        let mut card_request_available = settings.card_tool_enabled;
+
+        //  宿主在提案保存 / 拒绝之后发来的恢复行。它不是用户发言：复用那条还没
+        //  被回答的用户行（`redone`），不写新行、不新增用户回合。
+        if let Some(resolve) = crate::card_gate::Resolve::from_line(said) {
+            // 命令先改提案文件、再发恢复行，所以到这里提案已经不在 `.pending/` 了。
+            // 只剩另一张提案占着时才拒绝恢复 —— 那说明这一回合还没等到它的结论。
+            match crate::card_gate::active(&pending_store, &resolved.session)
+                .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+            {
+                None => {
+                    let round = match latest_round(&repo, &resolved.session)
+                        .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
+                    {
+                        RoundLookup::Found(round) => round,
+                        RoundLookup::Empty | RoundLookup::Refused(_) => {
+                            writeln!(out, "@note 没有等待回答的回合，提案恢复未生效。")
+                                .map_err(io_failed)?;
+                            continue;
+                        }
+                    };
+                    let Some(user_turn_id) = round.user_turn_id.as_ref() else {
+                        writeln!(out, "@note 没有等待回答的用户发言，提案恢复未生效。")
+                            .map_err(io_failed)?;
+                        continue;
+                    };
+                    let body = repo
+                        .turn(&TurnId::new(user_turn_id))
+                        .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
+                        .body;
+                    writeln!(out).map_err(io_failed)?;
+                    writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+                    redone = Some((body, TurnId::new(user_turn_id)));
+                    if resolve.caller == crate::card_gen::ProposalCaller::Director {
+                        // 导演这一回合的创建权已经被提案用掉，恢复时不返还。
+                        card_request_available = false;
+                        if resolve.saved {
+                            forced_speaker = resolve.new_character_id.map(CharacterId::new);
+                        } else {
+                            director_retry = true;
+                        }
+                    }
+                }
+                _ => {
+                    writeln!(out, "@note 提案已不在等待，恢复行未生效。").map_err(io_failed)?;
+                    continue;
+                }
+            }
+        }
+
         //  /edit <text> — rewrite the last round.
         //
         //  A **round** is the user's line plus every character reply the
@@ -4283,10 +4356,6 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
-        //  导演本回合还能不能提「加人」。owner 定：一个用户回合只有一次；提过就收走，
-        //  被拒之后重新选人时也不给回来 —— 否则「这一场缺人」会变成绕过选人的后门。
-        let mut card_request_available = settings.card_tool_enabled;
-
         //  The line this round is answering, and where each candidate stood
         //  **when it was said**. Both are read once per user turn, not once per
         //  selection: the trail is a history query, and repeating it inside the
@@ -4408,7 +4477,10 @@ where
             // actually asked (i.e. every path except mention-bypass and decay).
             // Only then does a `None` result mean "the LLM failed".
             let mut director_should_have_decided = false;
-            let target_character: Option<CharacterId> = if characters.len() == 1 {
+            let target_character: Option<CharacterId> = if let Some(id) = forced_speaker.take() {
+                // 保存导演提案后，新角色已经在名册里：这一回合由它答。
+                Some(id)
+            } else if characters.len() == 1 {
                 //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
             } else if !current_mentions.is_empty() {
@@ -4492,9 +4564,12 @@ where
                     } else {
                         None
                     };
-                    let decision = llm
-                        .decide(&candidates, &recent_turns, said, card_gen)
-                        .and_then(|id| {
+                    let decision = (if director_retry {
+                        llm.decide_after_rejection(&candidates, &recent_turns, said, card_gen)
+                    } else {
+                        llm.decide(&candidates, &recent_turns, said, card_gen)
+                    })
+                    .and_then(|id| {
                             if able_ids.contains(&id) {
                                 Ok(id)
                             } else {
@@ -4503,6 +4578,17 @@ where
                                 ))
                             }
                         });
+                    // 导演刚登记了一张提案：这一回合停在半空，通知宿主后回到等
+                    // 输入处。用户行已经在库里，角色行还没有 —— 这就是暂停的形状。
+                    if let Some(held) = crate::card_gate::active(&pending_store, &resolved.session)
+                        .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+                    {
+                        if !known_proposals.contains(&held.id) {
+                            writeln!(out, "{}", crate::card_gate::proposal_line(&held))
+                                .map_err(io_failed)?;
+                            continue 'outer;
+                        }
+                    }
                     match decision {
                         Ok(id) => {
                             //  心跳区：上一次请求成功了（#71）。detail 带上选中的
@@ -5902,6 +5988,18 @@ where
                             result: result.clone(),
                             success: *ok,
                         });
+                    }
+
+                    // 角色刚登记了一张提案：这一句不再往下生成，回合停在半空。
+                    // 宿主收到协议行后打开提案面板；保存或拒绝之前引擎不接受新输入。
+                    if let Some(held) = crate::card_gate::active(&pending_store, &resolved.session)
+                        .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+                    {
+                        if !known_proposals.contains(&held.id) {
+                            writeln!(out, "{}", crate::card_gate::proposal_line(&held))
+                                .map_err(io_failed)?;
+                            continue 'outer;
+                        }
                     }
 
                     //  Answer every call on the wire, in the order the provider
