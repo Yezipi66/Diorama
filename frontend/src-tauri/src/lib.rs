@@ -11440,7 +11440,7 @@ mod roster_tests {
 
         let call = body
             .find(
-                "ensure_character_is_on_the_roster(&config.store, &config.session, &character_id)",
+                "ensure_character_is_on_the_roster(&config.store, &config.session, &character_id, position)",
             )
             .expect("加角色时必须补名册行");
         // 子进程时代的"重启"是 `child.kill()`；同进程化之后，新的一场是在
