@@ -2728,6 +2728,11 @@ where
     //  的人，图还应该挂在他接下来那句话上。
     let mut pending_attachments: Vec<dio_core::transcript::NewAttachment> = Vec::new();
 
+    //  重启后提案可能仍占着这一回合。第一次回到等待输入时把它报出来，宿主才
+    //  知道要暂停、要指路到提案面板；否则界面看起来能输入，而引擎每次都拒绝。
+    //  放在 `@busy 0` 之后：宿主读线程此时已经接上，启动横幅那几行可能已经错过。
+    let mut startup_announced = false;
+
     let leaving = 'outer: loop {
         crate::interrupt::arm();
 
@@ -2736,6 +2741,15 @@ where
         //  command, a failed round and a finished round all clear it the same
         //  way — there is no path out of the body that skips this line.
         writeln!(out, "{BUSY_OFF}").map_err(io_failed)?;
+        if !startup_announced {
+            startup_announced = true;
+            let store = crate::card_pending::PendingStore::new(args.cards.as_str());
+            if let Some(held) = crate::card_gate::active(&store, &resolved.session)
+                .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+            {
+                writeln!(out, "{}", crate::card_gate::proposal_line(&held)).map_err(io_failed)?;
+            }
+        }
         let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
             Spoken::Line(line) => line,
             Spoken::EndOfInput => {

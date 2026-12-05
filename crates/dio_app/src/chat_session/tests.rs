@@ -1225,6 +1225,41 @@ fn io_err(error: std::io::Error) -> crate::AppError {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_card_proposal_that_outlived_a_restart_is_announced_at_startup() {
+    use dio_core::card_gen::Importance;
+    use dio_core::session::SessionId;
+
+    let f = fixture();
+    reset_store(&f);
+    let held = crate::card_gen_tool::stage(
+        f.cards.to_str().expect("utf8"),
+        &SessionId::new("s1"),
+        "一个信使".to_owned(),
+        Importance::Minor,
+        crate::card_gen::ProposalCaller::Chat,
+        None,
+    )
+    .expect("stage a proposal");
+
+    // 提案在上一局就存在；新一局一开口就要说出来，宿主才知道要暂停。
+    let (session, mut stream) = scripted_session(&f, &[]);
+    let announced = loop {
+        match stream
+            .next_event_within(WAIT)
+            .unwrap_or_else(|| panic!("never saw the startup proposal line"))
+        {
+            ChatEvent::Line(line) if line.starts_with("@card-proposal ") => break line,
+            ChatEvent::Line(_) => continue,
+            ChatEvent::Ended(outcome) => panic!("对话提前结束：{outcome}"),
+        }
+    };
+    assert_eq!(announced, format!("@card-proposal {held} chat"));
+
+    // 提案占着回合，`/quit` 也会被挡回；用取消结束这一局。
+    let _ = session.cancel();
+}
+
+#[test]
 fn a_card_proposal_holds_the_turn_until_the_host_resolves_it() {
     use dio_core::memory::SourceType;
     use dio_core::session::SessionId;
