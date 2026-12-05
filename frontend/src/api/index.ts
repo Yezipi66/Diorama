@@ -1772,6 +1772,23 @@ export async function listCardProposals(
 }
 
 /**
+ * 草稿箱里的卡：拒绝过、但没有销毁的那些。
+ *
+ * 同一个世界规则：只返回这一世界的卡与没有世界的卡；不传 = 不按世界过滤。
+ */
+export async function listCardDrafts(
+  cardsDir: string,
+  sessionId?: string | null,
+): Promise<CardProposalDto[]> {
+  return invoke<CardProposalDto[]>("list_card_drafts", { cardsDir, sessionId });
+}
+
+/** 把一张草稿箱里的卡放回审批。 */
+export async function restoreCardDraft(cardsDir: string, draftId: string): Promise<void> {
+  return invoke<void>("restore_card_draft", { cardsDir, draftId });
+}
+
+/**
  * 读提案的原图 data URL（`get_card_proposal_raw`）。
  *
  * 返回**空字符串**表示这条提案没有原图（纯文本提案）——不是 null。

@@ -25,8 +25,10 @@ import {
   approveCardProposal,
   fillCardDraft,
   getCardProposalRaw,
+  listCardDrafts,
   listCardProposals,
   rejectCardProposal,
+  restoreCardDraft,
   type CardProposalDto,
 } from "../api";
 import { CARD_FIELDS, type CharacterCardData } from "../character/types";
@@ -101,6 +103,11 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const [editor, setEditor] = useState<{ proposalId: string; square: boolean } | null>(null);
   // 展开时才初始化成品字段值。只留改过的那一份。
   const [cardValues, setCardValues] = useState<Record<string, Record<string, string>>>({});
+  // 草稿箱：拒绝过但没有销毁的卡。打开时才读，避免每次进面板都多一次 IO。
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [drafts, setDrafts] = useState<CardProposalDto[]>([]);
+  const [draftsLoading, setDraftsLoading] = useState(false);
+  const [draftsBusy, setDraftsBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -117,6 +124,42 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const loadDrafts = useCallback(async () => {
+    setDraftsLoading(true);
+    setError(null);
+    try {
+      setDrafts(await listCardDrafts(cardsDir, sessionId));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setDraftsLoading(false);
+    }
+  }, [cardsDir, sessionId]);
+
+  const toggleDrafts = useCallback(() => {
+    if (!draftsOpen) void loadDrafts();
+    setDraftsOpen((open) => !open);
+  }, [draftsOpen, loadDrafts]);
+
+  /** 放回审批：从 `.drafts/` 搬回 `.pending/`，之后它就是一条普通待决提案。 */
+  const restoreDraft = useCallback(
+    async (draftId: string) => {
+      setDraftsBusy(true);
+      setError(null);
+      setNotice(null);
+      try {
+        await restoreCardDraft(cardsDir, draftId);
+        setNotice("提案已放回审批");
+        await Promise.all([loadDrafts(), refresh()]);
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setDraftsBusy(false);
+      }
+    },
+    [cardsDir, loadDrafts, refresh],
+  );
 
   /**
    * 把草稿变成成品：**唯一花钱且不可逆**的动作。
@@ -285,6 +328,45 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
 
       {notice && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--primary)" }}>{notice}</div>}
       {error && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--destructive)" }}>{error}</div>}
+
+      {/* 草稿箱：拒绝过的卡没有销毁，用户得能看见它们、把其中一张放回审批。 */}
+      <div className="cm-row" style={{ borderTop: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
+        <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>草稿箱</span>
+        <button
+          className="cm-btn"
+          style={{ marginLeft: "auto", padding: "3px 10px", fontSize: 11 }}
+          disabled={draftsLoading || draftsBusy}
+          onClick={toggleDrafts}
+        >
+          {draftsOpen ? "收起草稿箱" : "打开草稿箱"}
+        </button>
+      </div>
+      {draftsOpen && (
+        <div style={{ padding: "4px 14px 10px" }}>
+          {draftsLoading ? (
+            <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>加载中…</div>
+          ) : drafts.length === 0 ? (
+            <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>草稿箱是空的</div>
+          ) : (
+            drafts.map((d) => (
+              <div key={d.proposal_id} className="cm-row" style={{ padding: "6px 0" }}>
+                <div style={{ flex: 1, minWidth: 140 }}>
+                  <div style={{ fontSize: 12 }}>{d.card?.core?.name || "（无卡体）"}</div>
+                  <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>{d.intent}</div>
+                </div>
+                <button
+                  className="cm-btn"
+                  style={{ padding: "3px 10px", fontSize: 11 }}
+                  disabled={draftsBusy}
+                  onClick={() => void restoreDraft(d.proposal_id)}
+                >
+                  放回提案
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div style={{ padding: "12px 14px", fontSize: 12, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>加载中…</div>

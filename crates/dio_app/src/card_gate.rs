@@ -57,18 +57,31 @@ pub fn list_for_session(
     pending: &PendingStore,
     session: Option<&SessionId>,
 ) -> Result<Vec<crate::card_gen::CardProposal>, PendingError> {
-    let all = pending.list()?;
+    Ok(filter_for_session(pending.list()?, session))
+}
+
+/// 草稿箱里的卡，按同一个世界规则过滤。
+pub fn list_drafts_for_session(
+    pending: &PendingStore,
+    session: Option<&SessionId>,
+) -> Result<Vec<crate::card_gen::CardProposal>, PendingError> {
+    Ok(filter_for_session(pending.list_drafts()?, session))
+}
+
+fn filter_for_session(
+    all: Vec<crate::card_gen::CardProposal>,
+    session: Option<&SessionId>,
+) -> Vec<crate::card_gen::CardProposal> {
     let Some(session) = session else {
-        return Ok(all);
+        return all;
     };
     let mine = session.as_str();
-    Ok(all
-        .into_iter()
+    all.into_iter()
         .filter(|p| match p.session_id.as_deref() {
             Some(id) => id == mine,
             None => true,
         })
-        .collect())
+        .collect()
 }
 
 /// 引擎通知宿主「这一回合被这张提案占住了」的协议行。
@@ -232,6 +245,45 @@ mod tests {
 
         // 没有世界上下文时不过滤。
         assert_eq!(list_for_session(&pending, None).expect("list").len(), 3);
+    }
+
+    /// 草稿箱用同一套世界规则：别的世界拒绝过的卡也不能串进来。
+    #[test]
+    fn the_draft_box_lists_the_same_worlds_cards() {
+        let dir: TempDir = tempfile::tempdir().expect("tempdir");
+        let pending = PendingStore::new(dir.path().join("cards"));
+        let mine = SessionId::new("story_1");
+        let other = SessionId::new("story_2");
+
+        for (id, session) in [("prop_mine", mine.as_str()), ("prop_other", other.as_str())] {
+            pending
+                .stage(&CardProposal {
+                    status: crate::card_gen::ProposalStatus::Generated,
+                    proposal_id: id.to_owned(),
+                    session_id: Some(session.to_owned()),
+                    caller: ProposalCaller::Chat,
+                    importance: Importance::Minor,
+                    intent: "一个在渡口等人的人".to_owned(),
+                    name_hint: None,
+                    species_hint: None,
+                    created_at: 1,
+                    source_turn_ids: Vec::new(),
+                    card: serde_json::json!({}),
+                    portrait_prompt: None,
+                    portrait_crop: None,
+                    avatar_crop: None,
+                    raw: None,
+                })
+                .expect("stage generated");
+            crate::card_pending::withdraw_proposal(&pending, id).expect("park");
+        }
+
+        let listed: Vec<String> = list_drafts_for_session(&pending, Some(&mine))
+            .expect("drafts")
+            .into_iter()
+            .map(|p| p.proposal_id)
+            .collect();
+        assert_eq!(listed, vec!["prop_mine".to_owned()]);
     }
 
     #[test]

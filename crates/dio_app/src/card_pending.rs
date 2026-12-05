@@ -153,8 +153,19 @@ impl PendingStore {
     /// Every staged proposal, oldest first. Unreadable entries are skipped;
     /// a missing `.pending/` is an empty list, not an error.
     pub fn list(&self) -> Result<Vec<CardProposal>, PendingError> {
-        let root = self.cards_dir.join(".pending");
-        let entries = match std::fs::read_dir(&root) {
+        self.list_at(&self.cards_dir.join(".pending"))
+    }
+
+    /// 草稿箱里的提案，最旧在前。草稿箱不存在就是空列表。
+    ///
+    /// 这些卡已经生成过、被拒绝过，但不销毁 —— 用户还得能看见它们、把其中
+    /// 一张放回审批。
+    pub fn list_drafts(&self) -> Result<Vec<CardProposal>, PendingError> {
+        self.list_at(&self.drafts_root())
+    }
+
+    fn list_at(&self, root: &Path) -> Result<Vec<CardProposal>, PendingError> {
+        let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(io_err(e)),
@@ -169,7 +180,7 @@ impl PendingStore {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if let Ok(proposal) = self.read(name) {
+            if let Ok(proposal) = self.read_at(root, name) {
                 proposals.push(proposal);
             }
         }
@@ -179,7 +190,16 @@ impl PendingStore {
 
     /// Reconstruct one staged proposal from its directory.
     pub fn read(&self, proposal_id: &str) -> Result<CardProposal, PendingError> {
-        let dir = self.proposal_dir(proposal_id);
+        self.read_at(&self.cards_dir.join(".pending"), proposal_id)
+    }
+
+    /// 读草稿箱里的一张。它仍然是同一种提案，只是不在 `.pending/`。
+    pub fn read_draft(&self, proposal_id: &str) -> Result<CardProposal, PendingError> {
+        self.read_at(&self.drafts_root(), proposal_id)
+    }
+
+    fn read_at(&self, root: &Path, proposal_id: &str) -> Result<CardProposal, PendingError> {
+        let dir = root.join(proposal_id);
         if !dir.is_dir() {
             return Err(PendingError::NotFound(proposal_id.to_owned()));
         }
@@ -242,6 +262,25 @@ impl PendingStore {
             }
             Err(e) => Err(io_err(e)),
         }
+    }
+
+    /// 把一张草稿箱里的卡放回审批（`.drafts/{id}` → `.pending/{id}`）。
+    ///
+    /// 同盘 `rename`，卡体、原图、元数据都不动；放回之后它就是一条普通的
+    /// 待决提案，用户可以保存，也可以再拒绝。
+    pub fn restore_draft(&self, proposal_id: &str) -> Result<PathBuf, PendingError> {
+        let from = self.drafts_root().join(proposal_id);
+        if !from.is_dir() {
+            return Err(PendingError::NotFound(proposal_id.to_owned()));
+        }
+        let root = self.cards_dir.join(".pending");
+        std::fs::create_dir_all(&root).map_err(io_err)?;
+        let to = root.join(proposal_id);
+        if to.exists() {
+            return Err(PendingError::AlreadyExists(to.display().to_string()));
+        }
+        std::fs::rename(&from, &to).map_err(io_err)?;
+        Ok(to)
     }
 }
 
@@ -550,6 +589,29 @@ mod tests {
         assert!(store.list().expect("list").is_empty());
         let parked = store.drafts_root().join("prop_parked");
         assert!(parked.join("card.json").is_file(), "卡体不该被删掉");
+    }
+
+    /// 草稿箱里的卡要能被列出来、读回来，也能放回审批 —— 否则「不销毁」只是
+    /// 一句看不见的承诺。
+    #[test]
+    fn a_parked_card_can_be_listed_read_and_restored() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-parked", 3)).expect("stage");
+        withdraw_proposal(&store, "prop-parked").expect("reject generated");
+
+        let drafts = store.list_drafts().expect("list drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].proposal_id, "prop-parked");
+        assert_eq!(store.read_draft("prop-parked").expect("read").card, proposal("prop-parked", 3).card);
+
+        store.restore_draft("prop-parked").expect("restore");
+        assert!(store.list_drafts().expect("drafts").is_empty());
+        assert_eq!(store.list().expect("pending").len(), 1, "放回之后回到待决");
+        assert!(matches!(
+            store.restore_draft("prop-parked"),
+            Err(PendingError::NotFound(_))
+        ));
     }
 
     /// 草稿：能列出来、能读回来、`card` 为空 —— 而且**没有** `card.json`。

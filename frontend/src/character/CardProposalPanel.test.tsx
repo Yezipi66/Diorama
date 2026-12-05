@@ -4,8 +4,10 @@ import { CardProposalPanel } from "./CardProposalPanel";
 import {
   approveCardProposal,
   getCardProposalRaw,
+  listCardDrafts,
   listCardProposals,
   rejectCardProposal,
+  restoreCardDraft,
   type CardProposalDto,
 } from "../api";
 import type { CharacterCardData } from "./types";
@@ -21,6 +23,8 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listCardProposals: vi.fn(async () => [proposal]),
+    listCardDrafts: vi.fn(async () => []),
+    restoreCardDraft: vi.fn(async () => undefined),
     approveCardProposal: vi.fn(async () => "char_new_1"),
     rejectCardProposal: vi.fn(async () => undefined),
     approveAndJoin: vi.fn(async () => "char_new_1"),
@@ -101,6 +105,25 @@ describe("CardProposalPanel", () => {
 
     await waitFor(() => {
       expect(listCardProposals).toHaveBeenCalledWith(CARDS_DIR, "story_1");
+    });
+  });
+
+  // 拒绝过的卡没有销毁；草稿箱是用户看见它、把它放回审批的唯一入口。
+  it("草稿箱里的卡可以放回审批", async () => {
+    vi.mocked(listCardDrafts).mockResolvedValue([proposal]);
+
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
+
+    fireEvent.click(screen.getByText("打开草稿箱"));
+    await waitFor(() => {
+      expect(listCardDrafts).toHaveBeenCalledWith(CARDS_DIR, null);
+      expect(screen.getByText("放回提案")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("放回提案"));
+    await waitFor(() => {
+      expect(restoreCardDraft).toHaveBeenCalledWith(CARDS_DIR, "prop_1");
+      expect(screen.getByText("提案已放回审批")).toBeTruthy();
     });
   });
 

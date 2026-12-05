@@ -8700,6 +8700,32 @@ fn list_card_proposals(
         .collect()
 }
 
+/// 草稿箱里的卡：拒绝过、但没有销毁的那些。
+#[tauri::command]
+fn list_card_drafts(
+    cards_dir: String,
+    session_id: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+    let session = session_id
+        .as_deref()
+        .map(dio_core::session::SessionId::new);
+    dio_app::card_gate::list_drafts_for_session(&pending, session.as_ref())
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|p| serde_json::to_value(p).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// 把一张草稿箱里的卡放回审批。
+#[tauri::command]
+fn restore_card_draft(cards_dir: String, draft_id: String) -> Result<(), String> {
+    dio_app::card_pending::PendingStore::new(&cards_dir)
+        .restore_draft(&draft_id)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Approve one staged proposal into the card library; returns the new id.
 /// Shared by `approve_card_proposal` and `approve_and_join`.
 fn approve_staged_proposal(
@@ -9935,6 +9961,8 @@ pub fn run() {
             snap_layout::show_snap_layout,
             request_card_generation,
             list_card_proposals,
+            list_card_drafts,
+            restore_card_draft,
             approve_card_proposal,
             reject_card_proposal,
             approve_and_join,
