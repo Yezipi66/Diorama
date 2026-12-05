@@ -4509,7 +4509,12 @@ where
             // actually asked (i.e. every path except mention-bypass and decay).
             // Only then does a `None` result mean "the LLM failed".
             let mut director_should_have_decided = false;
-            let target_character: Option<CharacterId> = if let Some(id) = forced_speaker.take() {
+            //  保存的提案可能只落盘、没有导入（手动路径）：那个 id 不在名册里，
+            //  不能让它凭空说话；落到普通选人。
+            let forced = forced_speaker
+                .take()
+                .filter(|id| characters.iter().any(|(cid, _, _, _)| cid == id));
+            let target_character: Option<CharacterId> = if let Some(id) = forced {
                 // 保存导演提案后，新角色已经在名册里：这一回合由它答。
                 Some(id)
             } else if characters.len() == 1 {
