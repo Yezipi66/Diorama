@@ -3691,9 +3691,12 @@ where
                     writeln!(out).map_err(io_failed)?;
                     writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                     redone = Some((body, TurnId::new(user_turn_id)));
-                    if resolve.caller == crate::card_gen::ProposalCaller::Director {
-                        // 导演这一回合的创建权已经被提案用掉，恢复时不返还。
+                    //  提案把这一回合的创建权用掉了：角色来源也不能在恢复之后
+                    //  再提第二张 —— owner 定一个用户回合只有一次。
+                    if resolve.caller != crate::card_gen::ProposalCaller::User {
                         card_request_available = false;
+                    }
+                    if resolve.caller == crate::card_gen::ProposalCaller::Director {
                         if resolve.saved {
                             forced_speaker = resolve.new_character_id.map(CharacterId::new);
                         } else {
@@ -5226,7 +5229,7 @@ where
                     settings.role_anchor_unlock_turn,
                     //  The card tool is withheld here and in the native list by
                     // the same predicate, so the prompt and the wire agree.
-                    settings.card_tool_enabled,
+                    settings.card_tool_enabled && card_request_available,
                 ));
 
             //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
@@ -5588,7 +5591,7 @@ where
                         ChatRequest::new(&rendered)
                             .with_names(&reference_names)
                             .with_tools(crate::chat_tools::chat_tool_definitions_gated(
-                                settings.card_tool_enabled,
+                                settings.card_tool_enabled && card_request_available,
                             ))
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
@@ -5760,6 +5763,7 @@ where
                         //  the chat loop already holds.
                         cards_dir: args.cards.as_str(),
                         settings,
+                        card_request_available: &card_request_available,
                     };
                     //  One place that records "this call was answered with
                     // this text", because there are six branches below that

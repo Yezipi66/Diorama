@@ -88,6 +88,11 @@ pub struct ChatToolContext<'a> {
     /// configuration-gated. The card tool refuses when its role is not
     /// configured rather than handing a job to a lane that can only fail.
     pub settings: &'a Settings,
+    /// 本回合还能不能提「加人」。owner 定：一个用户回合只有一次。
+    ///
+    /// 只读：提案出现后回合就停了，恢复时由循环把它置成 `false`；工具本身不能
+    /// 把它改回来。广告与执行都看这一格，否则恢复之后同一个回合能再提一张。
+    pub card_request_available: &'a bool,
 }
 
 /// The legal `status` strings, in the order the model is told about them.
@@ -2552,6 +2557,7 @@ mod tests {
             // refuses earlier, on the queue being absent.
             cards_dir: "",
             settings: test_settings(),
+            card_request_available: &true,
         }
     }
 

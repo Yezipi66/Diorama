@@ -91,6 +91,10 @@ pub fn stage(
 /// same intention. The turn does **not** continue: the chat loop sees the new
 /// proposal and stops the round half-open until the user saves or rejects it.
 pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
+    //  一个用户回合只有一次。广告也会把它收起来，但工具不依赖模型守规矩。
+    if !*ctx.card_request_available {
+        return (false, "本回合已经提过一张角色卡提案，不能再提。".into());
+    }
     let Some(intent) = call
         .arg_str("intent")
         .map(str::trim)
@@ -192,6 +196,7 @@ mod tests {
             queue: None,
             cards_dir: "",
             settings,
+            card_request_available: &true,
         }
     }
 
@@ -280,6 +285,7 @@ mod tests {
             queue: None,
             cards_dir: &cards_dir,
             settings: &settings,
+            card_request_available: &true,
         };
         let (ok, text) = execute(
             &mut c,
@@ -309,6 +315,7 @@ mod tests {
             queue: None,
             cards_dir: &cards_dir,
             settings: &settings,
+            card_request_available: &true,
         };
         let (ok, text) = execute(
             &mut c,
@@ -373,6 +380,7 @@ mod tests {
             queue: None,
             cards_dir: &cards_dir,
             settings: &settings,
+            card_request_available: &true,
         };
         let (ok, text) = execute(
             &mut c,
@@ -388,6 +396,30 @@ mod tests {
             Some("冥界/渡口/石阶".to_owned()),
             "提案要记住它在哪"
         );
+    }
+
+    /// 一个用户回合只有一次：本回合已经提过，工具即使被调用也拒绝。
+    #[test]
+    fn a_second_request_in_the_same_turn_is_refused() {
+        let (repo, kernel, session, self_id, settings) = fixture();
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &[],
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: "",
+            settings: &settings,
+            card_request_available: &false,
+        };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
+        assert!(!ok);
+        assert!(text.contains("本回合"), "{text}");
     }
 
     /// 没配车卡模型也能登记草稿：登记不花模型的钱。
@@ -413,6 +445,7 @@ mod tests {
             queue: None,
             cards_dir: &cards_dir,
             settings: &settings,
+            card_request_available: &true,
         };
         let (ok, text) = execute(
             &mut c,
