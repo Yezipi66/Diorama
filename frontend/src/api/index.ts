@@ -1758,9 +1758,17 @@ export async function generateUserCard(
   });
 }
 
-/** 列当前所有待处理的车卡提案（草稿与成品都在）。 */
-export async function listCardProposals(cardsDir: string): Promise<CardProposalDto[]> {
-  return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir });
+/**
+ * 列待处理的车卡提案（草稿与成品都在）。
+ *
+ * `sessionId` 是审批面板所在的世界：只返回这一世界的提案，外加没有世界的
+ * 那些（在角色管理页直接按「生成角色」时没有对话可占）。不传 = 不按世界过滤。
+ */
+export async function listCardProposals(
+  cardsDir: string,
+  sessionId?: string | null,
+): Promise<CardProposalDto[]> {
+  return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir, sessionId });
 }
 
 /**

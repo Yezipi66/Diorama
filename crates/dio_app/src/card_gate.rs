@@ -46,6 +46,31 @@ pub fn active(
     Ok(found.pop())
 }
 
+/// 审批面板要显示的提案：属于这一世界，或者根本没有世界。
+///
+/// 没有世界的那一些是软件用户在角色管理页按出来的 —— 那时没有对话可占，
+/// 但它们仍然是待审批的资产，藏起来等于让用户以为没提过。
+///
+/// `None` 表示调用方没有世界上下文（例如从标题入口进来的角色管理页），
+/// 那时不过滤，全部列出。
+pub fn list_for_session(
+    pending: &PendingStore,
+    session: Option<&SessionId>,
+) -> Result<Vec<crate::card_gen::CardProposal>, PendingError> {
+    let all = pending.list()?;
+    let Some(session) = session else {
+        return Ok(all);
+    };
+    let mine = session.as_str();
+    Ok(all
+        .into_iter()
+        .filter(|p| match p.session_id.as_deref() {
+            Some(id) => id == mine,
+            None => true,
+        })
+        .collect())
+}
+
 /// 引擎通知宿主「这一回合被这张提案占住了」的协议行。
 pub const PROPOSAL_PREFIX: &str = "@card-proposal ";
 
@@ -182,6 +207,31 @@ mod tests {
         let held = active(&pending, &session).expect("active").expect("held");
         assert_eq!(held.id, newer.proposal_id);
         assert_ne!(held.id, older.proposal_id);
+    }
+
+    /// 审批面板按世界过滤：别的世界的提案不能串进来，没有世界的要留着。
+    #[test]
+    fn the_panel_lists_this_worlds_proposals_and_the_ones_without_a_world() {
+        let dir: TempDir = tempfile::tempdir().expect("tempdir");
+        let pending = PendingStore::new(dir.path().join("cards"));
+        let mine = SessionId::new("story_1");
+        let other = SessionId::new("story_2");
+
+        let mine_id = stage(&pending, ProposalCaller::Chat, Some(mine.as_str()), 1).proposal_id;
+        let other_id = stage(&pending, ProposalCaller::Chat, Some(other.as_str()), 2).proposal_id;
+        let loose_id = stage(&pending, ProposalCaller::User, None, 3).proposal_id;
+
+        let listed: Vec<String> = list_for_session(&pending, Some(&mine))
+            .expect("list")
+            .into_iter()
+            .map(|p| p.proposal_id)
+            .collect();
+        assert!(listed.contains(&mine_id), "本世界的提案要在");
+        assert!(listed.contains(&loose_id), "没有世界的提案也要在");
+        assert!(!listed.contains(&other_id), "别的世界不能串进来");
+
+        // 没有世界上下文时不过滤。
+        assert_eq!(list_for_session(&pending, None).expect("list").len(), 3);
     }
 
     #[test]

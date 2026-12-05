@@ -86,6 +86,24 @@ describe("CardProposalPanel", () => {
     expect(screen.getByText("一个沉默的女人")).toBeTruthy();
   });
 
+  // 不按世界过滤会让别的世界的提案串进这张面板：用户会以为自己在批一个
+  // 跟当前对话无关的角色。
+  it("把面板所在的世界交给后端，只列这一世界的提案", async () => {
+    render(
+      <CardProposalPanel
+        cardsDir={CARDS_DIR}
+        sessionId="story_1"
+        onApproved={() => {}}
+        onClose={() => {}}
+        onReviewDraft={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(listCardProposals).toHaveBeenCalledWith(CARDS_DIR, "story_1");
+    });
+  });
+
   it("无原图：点「保存」按 cardsDir + proposal_id 纯文本批准", async () => {
     render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
 

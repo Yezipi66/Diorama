@@ -8681,10 +8681,19 @@ fn stage_card_draft(
 }
 
 /// List staged card proposals, oldest first. No session required.
+///
+/// `session_id` 是审批面板所在的世界：只列这一世界的提案，外加没有世界的
+/// 那些（软件用户在角色管理页按出来的）。不给就不按世界过滤。
 #[tauri::command]
-fn list_card_proposals(cards_dir: String) -> Result<Vec<serde_json::Value>, String> {
-    dio_app::card_pending::PendingStore::new(&cards_dir)
-        .list()
+fn list_card_proposals(
+    cards_dir: String,
+    session_id: Option<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+    let session = session_id
+        .as_deref()
+        .map(dio_core::session::SessionId::new);
+    dio_app::card_gate::list_for_session(&pending, session.as_ref())
         .map_err(|e| e.to_string())?
         .iter()
         .map(|p| serde_json::to_value(p).map_err(|e| e.to_string()))

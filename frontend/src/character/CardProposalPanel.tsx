@@ -66,6 +66,13 @@ function cardValuesOf(p: CardProposalDto): Record<string, string> {
 
 export interface CardProposalPanelProps {
   cardsDir: string;
+  /**
+   * 面板所在的世界。只列这一世界的提案，外加没有世界的那些；不给就不按世界过滤。
+   *
+   * 不按世界过滤会让别的世界的提案串进这张面板 —— 用户会以为自己在批一个
+   * 跟当前对话无关的角色。
+   */
+  sessionId?: string | null;
   onApproved?: (characterId: string) => void;
   onClose?: () => void;
   /**
@@ -77,7 +84,7 @@ export interface CardProposalPanelProps {
   onReviewDraft: (proposal: CardProposalDto) => void;
 }
 
-export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft }: CardProposalPanelProps) {
+export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onClose, onReviewDraft }: CardProposalPanelProps) {
   const [proposals, setProposals] = useState<CardProposalDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -99,13 +106,13 @@ export function CardProposalPanel({ cardsDir, onApproved, onClose, onReviewDraft
     setLoading(true);
     setError(null);
     try {
-      setProposals(await listCardProposals(cardsDir));
+      setProposals(await listCardProposals(cardsDir, sessionId));
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
     }
-  }, [cardsDir]);
+  }, [cardsDir, sessionId]);
 
   useEffect(() => {
     void refresh();

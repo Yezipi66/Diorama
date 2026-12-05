@@ -1569,6 +1569,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             <CardProposalPanel
               key={proposalKey}
               cardsDir={cardsDir}
+              sessionId={sessionId}
               onApproved={(id) => onSelect(id)}
               onClose={() => setProposalPanelOpen(false)}
               onReviewDraft={reviewDraft}
