@@ -489,6 +489,7 @@ mod tests {
             created_at: 7,
             name_hint: Some("苏晚".to_owned()),
             species_hint: None,
+            position: None,
         }
     }
 
@@ -580,6 +581,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
         store.stage(&proposal).expect("stage generated");
 
@@ -826,6 +828,7 @@ mod tests {
             portrait_crop: Some(serde_json::json!({"x": 0.1, "y": 0.0, "w": 0.8, "h": 1.0})),
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
             raw: Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+            position: None,
         }
     }
 

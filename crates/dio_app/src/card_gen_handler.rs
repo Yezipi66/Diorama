@@ -53,6 +53,11 @@ pub struct CardGenRequest {
     pub name_hint: Option<String>,
     /// A species the caller suggested, when any.
     pub species_hint: Option<String>,
+    /// 提案者当时所在的位置：新角色就出现在这里。
+    ///
+    /// `None` = 不知道（手动请求、或提案者自己没有位置）。空位置不等于一个地点，
+    /// 导入时不能拿它当「在某某处」写进名册。
+    pub position: Option<dio_core::session::position::CharacterPosition>,
 }
 
 /// Everything that can go wrong generating one card.
@@ -444,6 +449,7 @@ fn complete(
         portrait_crop: None,
         avatar_crop: None,
         raw: None,
+        position: request.position.clone(),
     };
     // Image last, right before staging: a failed call is "no image", never "no
     // card", and never a reason to skip or delay staging. An empty prompt is
@@ -665,6 +671,7 @@ mod tests {
             created_at: 1_700_000_000_000,
             name_hint: Some("林晚".to_owned()),
             species_hint: Some("人类".to_owned()),
+            position: None,
         }
     }
 

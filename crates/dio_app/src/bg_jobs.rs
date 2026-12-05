@@ -1637,6 +1637,7 @@ fn handle_card_gen(
         created_at: chrono::Utc::now().timestamp_millis(),
         name_hint: None,
         species_hint: None,
+        position: None,
     };
     match crate::card_gen_handler::generate_card_with_settings(settings, &tool, &pending, request) {
         Ok(_) => Ok(BgJobOutcome::CardGenDone {

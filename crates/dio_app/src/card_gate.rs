@@ -184,6 +184,7 @@ mod tests {
             created_at,
             name_hint: None,
             species_hint: None,
+            position: None,
         }
     }
 
@@ -273,6 +274,7 @@ mod tests {
                     portrait_crop: None,
                     avatar_crop: None,
                     raw: None,
+                    position: None,
                 })
                 .expect("stage generated");
             crate::card_pending::withdraw_proposal(&pending, id).expect("park");

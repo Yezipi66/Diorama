@@ -252,6 +252,11 @@ pub struct CardProposal {
     /// card field: it is the source the frontend crops from, never inlined into
     /// the card.
     pub raw: Option<Vec<u8>>,
+    /// 提案者提交时所在的位置：新角色应出现在这里。
+    ///
+    /// `None` = 不知道。旧提案没有这一项，按 `None` 读。
+    #[serde(default)]
+    pub position: Option<dio_core::session::position::CharacterPosition>,
 }
 
 /// 只登记一张**草稿**：记下意图与参数，不调模型、不花一分钱。
@@ -280,6 +285,7 @@ pub fn stage_draft(
         portrait_crop: None,
         avatar_crop: None,
         raw: None,
+        position: request.position.clone(),
     };
     store.stage(&proposal)?;
     Ok(proposal)
@@ -357,6 +363,8 @@ pub fn fill_draft<T: crate::card_gen_tools::CardGenTool>(
         created_at: draft.created_at,
         name_hint: draft.name_hint.clone(),
         species_hint: draft.species_hint.clone(),
+        // 位置随草稿走：生成成品时不能把它丢掉，否则提案的「谁在哪」在花钱那一步断掉。
+        position: draft.position.clone(),
     };
     let generated =
         crate::card_gen_handler::generate_card_with_settings(settings, tool, pending, request)
@@ -501,6 +509,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
         let err = ensure_draft(&proposal).expect_err("成品不能再生成");
         assert!(err.contains("已经生成过"), "{err}");
@@ -524,6 +533,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
         assert!(ensure_draft(&proposal).is_ok());
         // 草稿不能有卡体，否则「有没有生成过」就有两个答案了。
@@ -550,11 +560,40 @@ mod tests {
             portrait_crop: Some(serde_json::json!({"x": 0.1, "y": 0.0, "w": 0.8, "h": 1.0})),
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
             raw: Some(vec![0x89, b'P', b'N', b'G']),
+            position: None,
         };
 
         let json = serde_json::to_string(&proposal).expect("serializes");
         let back: CardProposal = serde_json::from_str(&json).expect("deserializes");
         assert_eq!(back, proposal);
+    }
+
+    /// 旧提案的 `meta.json` 里没有 `position`：按 `None` 读，不能整条读不出来。
+    #[test]
+    fn an_old_proposal_without_a_position_reads_as_none() {
+        let mut raw = serde_json::to_value(CardProposal {
+            status: ProposalStatus::Generated,
+            name_hint: None,
+            species_hint: None,
+            proposal_id: "prop-old".to_string(),
+            session_id: None,
+            caller: ProposalCaller::Chat,
+            importance: Importance::Minor,
+            intent: "旧提案".to_string(),
+            created_at: 1,
+            source_turn_ids: Vec::new(),
+            card: sample_body(),
+            portrait_prompt: None,
+            portrait_crop: None,
+            avatar_crop: None,
+            raw: None,
+            position: None,
+        })
+        .expect("serializes");
+        raw.as_object_mut().expect("object").remove("position");
+
+        let back: CardProposal = serde_json::from_value(raw).expect("old meta reads");
+        assert!(back.position.is_none());
     }
 
     #[test]
@@ -575,6 +614,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
 
         assert!(proposal.card.get("character_id").is_none());
@@ -609,6 +649,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
         let id = CharacterId::new("char_00000001");
         let card = proposal.to_card(&id).expect("typed card");
@@ -633,6 +674,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
         let id = CharacterId::new("char_00000001");
         assert!(proposal.to_card(&id).is_err());
@@ -670,6 +712,7 @@ mod tests {
             portrait_crop: None,
             avatar_crop: None,
             raw: None,
+            position: None,
         };
         let json = serde_json::to_string(&proposal).expect("serializes");
         let back: CardProposal = serde_json::from_str(&json).expect("deserializes");

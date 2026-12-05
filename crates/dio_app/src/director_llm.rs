@@ -6,7 +6,7 @@
 
 use dio_core::card_gen::Importance;
 use dio_core::character_card::CharacterCard;
-use dio_core::session::position::HealthStatus;
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId};
 use dio_llm::{ChatModel, ChatRequest};
 
@@ -30,6 +30,10 @@ pub struct CardGenSubmitter<'a> {
     /// 回合里导演再被叫起来（比如提案被拒之后重新选人）时，工具不再出现在它的
     /// 候选里 —— 否则它会一直提，"这一场缺人"就成了绕过选人的后门。
     pub available: &'a mut bool,
+    /// 用户当前所在的位置：导演提的新角色就出现在这里。
+    ///
+    /// `None` = 不知道。空位置不等于一个地点，导入时不能拿它当「在某某处」。
+    pub position: Option<&'a CharacterPosition>,
 }
 
 /// A director LLM decides which character responds next.
@@ -361,6 +365,7 @@ fn submit_card_request(
         intent.to_owned(),
         importance,
         crate::card_gen::ProposalCaller::Director,
+        submitter.position,
     ) {
         Ok(id) => {
             // 一次就收走：本回合剩下的决策里不再有这个工具。
@@ -1069,6 +1074,7 @@ mod tests {
                 cards_dir: &cards_dir,
                 session: &session,
                 available: &mut available,
+                position: None,
             }),
         );
         assert!(result.is_ok(), "{result:?}");

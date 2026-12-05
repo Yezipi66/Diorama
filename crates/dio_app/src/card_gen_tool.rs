@@ -65,6 +65,7 @@ pub fn stage(
     intent: String,
     importance: Importance,
     caller: crate::card_gen::ProposalCaller,
+    position: Option<&dio_core::session::position::CharacterPosition>,
 ) -> Result<String, String> {
     let pending = crate::card_pending::PendingStore::new(cards_dir);
     let request = crate::card_gen_handler::CardGenRequest {
@@ -76,6 +77,7 @@ pub fn stage(
         created_at: chrono::Utc::now().timestamp_millis(),
         name_hint: None,
         species_hint: None,
+        position: position.cloned(),
     };
     crate::card_gen::stage_draft(&pending, &request)
         .map(|p| p.proposal_id)
@@ -110,6 +112,13 @@ pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String)
             }
         };
     let intent = intent.to_owned();
+    //  新角色出现在提案者所在的地方 —— 这是结构上的事实，不让模型在参数里另说
+    //  一个地点。提案者自己没有位置时就是 `None`：空位置不等于一个地点。
+    let position = ctx
+        .roster
+        .iter()
+        .find(|(id, _, _, _)| id == ctx.self_id)
+        .map(|(_, _, position, _)| position.clone());
 
     //  只登记草稿，不调模型、不花钱。
     //
@@ -122,6 +131,7 @@ pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String)
         intent,
         importance,
         crate::card_gen::ProposalCaller::Chat,
+        position.as_ref(),
     ) {
         Ok(_) => (
             true,
@@ -325,6 +335,58 @@ mod tests {
                 .join("card.json")
                 .exists(),
             "还没有生成，就不该有卡体"
+        );
+    }
+
+    /// 提案带位置：新角色出现在提案者所在的地方，不是模型另说的一个地点。
+    #[test]
+    fn the_draft_records_where_the_proposer_stands() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, kernel, session, self_id, settings) = fixture();
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).expect("cards dir");
+        let cards_dir = cards.to_str().expect("utf8").to_owned();
+        let card: dio_core::character_card::CharacterCard = serde_json::from_value(
+            serde_json::json!({
+                "schema_version": dio_core::character_card::CARD_SCHEMA_VERSION,
+                "core": {
+                    "name": "苏晚",
+                    "species": "人类",
+                    "core_identity": "渡口等人的人"
+                }
+            }),
+        )
+        .expect("card");
+        let roster = vec![(
+            self_id.clone(),
+            card,
+            dio_core::session::position::CharacterPosition::new("冥界", "渡口", "石阶"),
+            dio_core::session::position::HealthStatus::Normal,
+        )];
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &roster,
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: &cards_dir,
+            settings: &settings,
+        };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
+        assert!(ok, "{text}");
+
+        let proposal = &crate::card_pending::PendingStore::new(&cards_dir)
+            .list()
+            .expect("list")[0];
+        assert_eq!(
+            proposal.position.as_ref().map(|p| p.scene_path()),
+            Some("冥界/渡口/石阶".to_owned()),
+            "提案要记住它在哪"
         );
     }
 

@@ -433,6 +433,35 @@ pub struct MultiCharSpec {
     pub health: HealthStatus,
 }
 
+impl MultiCharSpec {
+    /// `--characters` 的一格：`id@realm:zone:scene[:detail]`。
+    ///
+    /// 没有位置（或位置不是一个地点）时只写 id —— 空位置不等于一个地点。
+    pub fn to_arg(&self) -> String {
+        format_character_spec(self.character_id.as_str(), Some(&self.position))
+    }
+}
+
+/// 把「谁、在哪」写成 `--characters` 的一格。
+///
+/// 放在这里而不是调用方各自拼：导入新角色、重启引擎与命令行用的是**同一个**
+/// 格式，两处各拼一遍就会有一处忘了带位置。
+#[must_use]
+pub fn format_character_spec(
+    character_id: &str,
+    position: Option<&CharacterPosition>,
+) -> String {
+    let Some(position) = position.filter(|p| p.is_placed()) else {
+        return character_id.to_owned();
+    };
+    let mut place = format!("{}:{}:{}", position.realm, position.zone, position.scene);
+    if let Some(detail) = &position.detail {
+        place.push(':');
+        place.push_str(detail.as_str());
+    }
+    format!("{character_id}@{place}")
+}
+
 impl ChatArgs {
     /// Parse `chat`'s arguments (everything after the subcommand).
     ///
@@ -4560,6 +4589,7 @@ where
                             cards_dir: args.cards.as_str(),
                             session: &resolved.session,
                             available: &mut card_request_available,
+                            position: player_pos.as_ref(),
                         })
                     } else {
                         None
@@ -9475,6 +9505,30 @@ mod tests {
             "--user",
             "user_00000001",
         ])
+    }
+
+    /// 位置写进 `--characters` 的那一格；没有位置就只写 id。
+    #[test]
+    fn a_placed_character_carries_its_position_in_the_arg() {
+        let placed = CharacterPosition::new("冥界", "渡口", "石阶").with_detail("北岸");
+        assert_eq!(
+            format_character_spec("char_00000002", Some(&placed)),
+            "char_00000002@冥界:渡口:石阶:北岸"
+        );
+        assert_eq!(
+            format_character_spec("char_00000002", Some(&CharacterPosition::new("", "", ""))),
+            "char_00000002"
+        );
+        assert_eq!(format_character_spec("char_00000002", None), "char_00000002");
+        assert_eq!(
+            MultiCharSpec {
+                character_id: CharacterId::new("char_00000002"),
+                position: placed,
+                health: HealthStatus::Normal,
+            }
+            .to_arg(),
+            "char_00000002@冥界:渡口:石阶:北岸"
+        );
     }
 
     // -----------------------------------------------------------------------

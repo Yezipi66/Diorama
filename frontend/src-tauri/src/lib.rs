@@ -7104,7 +7104,12 @@ fn merge_visible_fields(
 /// 失败只打日志、不冒泡：名册行是**补**上来的（新子进程开局时运行时会再写一次），
 /// 不该因为它写不成而让"加角色"整个失败 —— 那会把一个可以自愈的小问题升级成
 /// 用户看得见的操作失败。
-fn ensure_character_is_on_the_roster(store: &str, session: &str, character_id: &str) {
+fn ensure_character_is_on_the_roster(
+    store: &str,
+    session: &str,
+    character_id: &str,
+    position: Option<&dio_core::session::position::CharacterPosition>,
+) {
     use dio_core::session::position::HealthStatus;
 
     let Ok(repo) = dio_store::sqlite::SqliteCharacterMemoryRepository::open(store) else {
@@ -7113,12 +7118,12 @@ fn ensure_character_is_on_the_roster(store: &str, session: &str, character_id: &
     };
     let session = dio_core::session::SessionId::new(session);
     let id = dio_core::session::CharacterId::new(character_id);
-    // 位置留空（`None`）、健康 `Normal`。
-    //
     // 健康**必须给**：`save_character_state` 在 position 与 health 都为 `None` 时
     // 直接返回（"没有要写的东西"），只传位置为空会变成什么都不写。而这里要写的就是
     // "这个人在册"这件事本身。
-    if let Err(e) = repo.save_character_state(&session, &id, None, Some(HealthStatus::Normal)) {
+    //
+    // 位置只写提案带来的那一个；没有就是 `None` —— 空位置不等于一个地点。
+    if let Err(e) = repo.save_character_state(&session, &id, position, Some(HealthStatus::Normal)) {
         eprintln!("⚠ 无法为 {character_id} 写入名册行: {e}");
     }
 }
@@ -7130,7 +7135,7 @@ fn add_character_to_session(
     cards_dir: String,
     character_id: String,
 ) -> Result<String, String> {
-    add_character_to_session_inner(&app, &state, &cards_dir, &character_id)
+    add_character_to_session_inner(&app, &state, &cards_dir, &character_id, None)
 }
 
 /// 可复用的接入逻辑：`approve_and_join` 要接着用同一个 `state` 发恢复行，
@@ -7140,6 +7145,7 @@ fn add_character_to_session_inner(
     state: &AppState,
     cards_dir: &str,
     character_id: &str,
+    position: Option<&dio_core::session::position::CharacterPosition>,
 ) -> Result<String, String> {
     let character_id = character_id.to_owned();
     // Validate the card exists
@@ -7155,11 +7161,18 @@ fn add_character_to_session_inner(
     // Get current config and add character
     let mut config_guard = state.config.lock().unwrap();
     if let Some(ref mut config) = *config_guard {
-        if config.characters.contains(&character_id) {
+        // 名册项可能带着位置后缀，比较的是 id 本身。
+        let already = config
+            .characters
+            .iter()
+            .any(|spec| spec.split('@').next() == Some(character_id.as_str()));
+        if already {
             // 前端按这两个码出中文；不要在这里拼句子（会原样显示给用户）。
             return Ok("already".to_string());
         }
-        config.characters.push(character_id.clone());
+        config
+            .characters
+            .push(dio_app::chat::format_character_spec(&character_id, position));
 
         // ⭐ 先入册，再重启（Hark #13 / 清单第 4 项）。
         //
@@ -7174,7 +7187,7 @@ fn add_character_to_session_inner(
         // 位置比留空更糟（新的一局开局时运行时会按角色卡重新定位）。
         //
         // 写在重启之前：先有册，再有那个可能发言的人。
-        ensure_character_is_on_the_roster(&config.store, &config.session, &character_id);
+        ensure_character_is_on_the_roster(&config.store, &config.session, &character_id, position);
 
         // Restart chat with updated character list
         //
@@ -8525,6 +8538,7 @@ fn request_card_generation(
         created_at: chrono::Utc::now().timestamp_millis(),
         name_hint,
         species_hint,
+        position: None,
     };
     let proposal = dio_app::card_gen_handler::generate_card_with_settings(
         &chat_settings(),
@@ -8566,6 +8580,7 @@ fn generate_user_card(
         created_at: chrono::Utc::now().timestamp_millis(),
         name_hint,
         species_hint,
+        position: None,
     };
     // 生成用一个 repo（工具箱要它），落盘用另一个：`SqliteCardGenTool::new` 拿走了。
     let (gen_repo, _) = read_store_for(&state)?;
@@ -8674,6 +8689,7 @@ fn stage_card_draft(
         created_at: chrono::Utc::now().timestamp_millis(),
         name_hint,
         species_hint,
+        position: None,
     };
     let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
     let proposal = dio_app::card_gen::stage_draft(&pending, &request).map_err(|e| e.to_string())?;
@@ -8790,14 +8806,15 @@ fn approve_staged_proposal(
     Ok(id.as_str().to_string())
 }
 
-/// 提案来源要在改文件之前读：落盘与拒绝都会让 `.pending/{id}` 消失。
-fn staged_proposal_caller(
+/// 提案要在改文件之前读：落盘与拒绝都会让 `.pending/{id}` 消失。
+///
+/// 读整张而不是只读来源：导入时还要用提案带的位置，把新角色放到它该在的地方。
+fn staged_proposal(
     cards_dir: &str,
     proposal_id: &str,
-) -> Result<dio_app::card_gen::ProposalCaller, String> {
+) -> Result<dio_app::card_gen::CardProposal, String> {
     dio_app::card_pending::PendingStore::new(cards_dir)
         .read(proposal_id)
-        .map(|p| p.caller)
         .map_err(|e| e.to_string())
 }
 
@@ -8833,7 +8850,7 @@ fn approve_card_proposal(
     avatar_crop: Option<serde_json::Value>,
     edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
-    let caller = staged_proposal_caller(&cards_dir, &proposal_id)?;
+    let proposal = staged_proposal(&cards_dir, &proposal_id)?;
     let id = approve_staged_proposal(
         &state,
         &cards_dir,
@@ -8849,7 +8866,7 @@ fn approve_card_proposal(
         &state,
         &dio_app::card_gate::Resolve {
             id: proposal_id,
-            caller,
+            caller: proposal.caller,
             saved: true,
             new_character_id: Some(id.clone()),
         },
@@ -8865,7 +8882,7 @@ fn reject_card_proposal(
     cards_dir: String,
     proposal_id: String,
 ) -> Result<(), String> {
-    let caller = staged_proposal_caller(&cards_dir, &proposal_id)?;
+    let proposal = staged_proposal(&cards_dir, &proposal_id)?;
     //  草稿删掉设想，已生成卡搬进草稿箱；两条都是同一个回答：拒绝。
     dio_app::card_pending::withdraw_proposal(
         &dio_app::card_pending::PendingStore::new(&cards_dir),
@@ -8877,7 +8894,7 @@ fn reject_card_proposal(
         &state,
         &dio_app::card_gate::Resolve {
             id: proposal_id,
-            caller,
+            caller: proposal.caller,
             saved: false,
             new_character_id: None,
         },
@@ -8900,7 +8917,7 @@ fn approve_and_join(
     avatar_crop: Option<serde_json::Value>,
     edits: Option<Vec<serde_json::Value>>,
 ) -> Result<String, String> {
-    let caller = staged_proposal_caller(&cards_dir, &proposal_id)?;
+    let proposal = staged_proposal(&cards_dir, &proposal_id)?;
     let id = approve_staged_proposal(
         &state,
         &cards_dir,
@@ -8912,13 +8929,20 @@ fn approve_and_join(
         edits,
     )?;
     // 导入会重启引擎：恢复行必须发给重启后的那一局，所以放在这之后。
-    add_character_to_session_inner(&app, &state, &cards_dir, &id)?;
+    // 新角色落在提案带来的位置上；老提案没有位置，就照旧留空。
+    add_character_to_session_inner(
+        &app,
+        &state,
+        &cards_dir,
+        &id,
+        proposal.position.as_ref(),
+    )?;
     resume_after_proposal(
         &app,
         &state,
         &dio_app::card_gate::Resolve {
             id: proposal_id,
-            caller,
+            caller: proposal.caller,
             saved: true,
             new_character_id: Some(id.clone()),
         },
