@@ -95,6 +95,8 @@ export default function App() {
   const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
   /** 角色管理页当前选中的角色。null = 标题入口进来的「不选人」。 */
   const [characterManagerSelected, setCharacterManagerSelected] = useState<string | null>(null);
+  /** 从叙事流的提案暂停横幅进来时，角色管理页直接打开提案面板。 */
+  const [characterManagerProposalsOpen, setCharacterManagerProposalsOpen] = useState(false);
   /** 世界设定管理页开着吗（左栏最上面的入口）。 */
   const [lorebookManagerOpen, setLorebookManagerOpen] = useState(false);
   /** 设定页要读哪一个世界；为空时读当前运行的世界。 */
@@ -423,6 +425,11 @@ export default function App() {
               roster={roster}
               avatars={avatarMap}
               onSessionLost={refresh}
+              onOpenProposals={() => {
+                setCharacterManagerSelected(null);
+                setCharacterManagerProposalsOpen(true);
+                setCharacterManagerOpen(true);
+              }}
             />
           )
         }
@@ -452,8 +459,10 @@ export default function App() {
               sessionId={editingFromWizard ? null : sessionId}
               selectedId={characterManagerSelected}
               onSelect={setCharacterManagerSelected}
+              initialProposalsOpen={characterManagerProposalsOpen}
               onClose={() => {
                 setCharacterManagerOpen(false);
+                setCharacterManagerProposalsOpen(false);
                 // 从向导进来的：回去后重读角色清单，让编辑结果可见。
                 if (editingFromWizard) setCharacterEditToken((n) => n + 1);
                 setEditingFromWizard(false);

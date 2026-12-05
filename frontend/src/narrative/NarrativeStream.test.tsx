@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 
 // jsdom 没有实现 `scrollIntoView`（组件挂载时的自动滚动 effect 会直接崩）——
 // 补一个哑实现；它不是本文件要断言的东西。
@@ -22,6 +22,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 
+import { listen } from "@tauri-apps/api/event";
 import { NarrativeStream } from "./NarrativeStream";
 import { getSessionHistory, sendMessage } from "../api";
 
@@ -183,5 +184,29 @@ describe("整轮说完后的两个图标", () => {
     fireEvent.click(await waitFor(() => getByLabelText("继续回复")));
     await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/continue"));
     expect(queryByText("/continue")).toBeNull();
+  });
+});
+
+describe("提案占住回合", () => {
+  it("收到 card-proposal 后禁用输入，并提供查看提案入口", async () => {
+    let emit: ((event: { payload: { id: string; caller: "director" } }) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "card-proposal") emit = handler as typeof emit;
+      return () => {};
+    });
+
+    const onOpenProposals = vi.fn();
+    const { container, getByRole, getByText } = render(
+      <NarrativeStream sessionId="s1" running={true} onOpenProposals={onOpenProposals} />,
+    );
+    await waitFor(() => expect(emit).toBeDefined());
+    act(() => emit?.({ payload: { id: "prop_1", caller: "director" } }));
+
+    expect(getByText("角色卡提案待处理，保存或拒绝提案后恢复对话。")).toBeTruthy();
+    expect(container.querySelector("textarea")?.disabled).toBe(true);
+    fireEvent.click(getByRole("button", { name: "查看提案" }));
+    expect(onOpenProposals).toHaveBeenCalledTimes(1);
+
+    vi.mocked(listen).mockResolvedValue(() => {});
   });
 });

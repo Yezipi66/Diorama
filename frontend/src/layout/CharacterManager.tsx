@@ -96,6 +96,8 @@ export interface CharacterManagerProps {
    */
   selectedId: string | null;
   onSelect: (id: string | null) => void;
+  /** 从叙事流的提案横幅进来时直接打开提案面板。 */
+  initialProposalsOpen?: boolean;
 }
 
 // ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
@@ -224,7 +226,7 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
   return field.read(card);
 }
 
-export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: CharacterManagerProps) {
+export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false }: CharacterManagerProps) {
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
   const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
@@ -276,7 +278,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     proposalId?: string;
   }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
-  const [proposalPanelOpen, setProposalPanelOpen] = useState(false);
+  const [proposalPanelOpen, setProposalPanelOpen] = useState(initialProposalsOpen);
   // 面板挂载时读一次清单。改了清单的入口（审阅草稿点了生成）改这个数让它重挂。
   const [proposalKey, setProposalKey] = useState(0);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});

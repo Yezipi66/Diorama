@@ -11,7 +11,7 @@ import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
 import { exitNotice } from "./exitNotice";
-import type { ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -32,6 +32,8 @@ export interface NarrativeStreamProps {
   positions?: Record<string, string>;
   /** 后端说没有对话在跑时调用（send 被拒），让上层重新问一次状态。 */
   onSessionLost?: () => void;
+  /** 打开角色卡提案面板。提案占住回合时，叙事流只给这个出口。 */
+  onOpenProposals?: () => void;
 }
 
 export function NarrativeStream({
@@ -41,12 +43,16 @@ export function NarrativeStream({
   avatars,
   positions,
   onSessionLost,
+  onOpenProposals,
 }: NarrativeStreamProps) {
   const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // 提案出现时这一回合停在半空；只有引擎重新报告回合开始才解除暂停。
+  // 事件里的 id 只用于定位，面板始终从 `.pending/` 读正本。
+  const [heldProposal, setHeldProposal] = useState<CardProposalEvent | null>(null);
 
   // 事件接线：新消息、轮到谁、世界状态。
   useTauriEvent<ChatOutputEvent>("chat-output", (event) => {
@@ -64,6 +70,11 @@ export function NarrativeStream({
   // 这一回合在不在被回答（#47）。后端的 `@busy` 行，不是从前端事件推的。
   useTauriEvent<ChatBusyEvent>("chat-busy", (event) => {
     stream.setBusy(event.busy);
+    // 引擎重新报忙，说明提案已解决、这一回合重新开始；此时恢复输入。
+    if (event.busy) setHeldProposal(null);
+  });
+  useTauriEvent<CardProposalEvent>("card-proposal", (event) => {
+    setHeldProposal(event);
   });
   useTauriEvent<WorldStateEvent>("world-state", (event) => {
     worldNotes.observe(event as unknown as { characters?: { name: string; health?: string; location?: string }[] });
@@ -99,7 +110,12 @@ export function NarrativeStream({
     return null;
   }, [stream.messages]);
 
-  const disabled = stream.noSession;
+  const disabled = stream.noSession || heldProposal !== null;
+  const disabledReason = stream.noSession
+    ? "还没有进入世界。新建或进入一个世界后再发送。"
+    : heldProposal !== null
+      ? "角色卡提案待处理，保存或拒绝提案后恢复对话。"
+      : null;
   // 两个「再说一次」的入口：**说完整轮之后**才有意义。回答中不显示 ——
   // 轮次还没结束，`/retry` 会去重发一个正在进行中的回合。
   const canReplay =
@@ -229,10 +245,26 @@ export function NarrativeStream({
         />
       ) : null}
 
+      {heldProposal && onOpenProposals ? (
+        <div
+          data-slot="card-proposal-pause"
+          className="flex items-center justify-end border-t border-border px-6 py-2"
+        >
+          {/* 原因写在输入框下方，这里只给出口：同一句不出现两遍。 */}
+          <button
+            type="button"
+            className="rounded-md border border-border px-2 py-1 text-xs"
+            onClick={onOpenProposals}
+          >
+            查看提案
+          </button>
+        </div>
+      ) : null}
+
       <Composer
         onSend={stream.send}
         disabled={disabled}
-        disabledReason={disabled ? "还没有进入世界。新建或进入一个世界后再发送。" : null}
+        disabledReason={disabledReason}
         generating={stream.generating}
         onDraft={disabled ? undefined : stream.requestDraft}
         onStageImage={disabled ? undefined : stream.stagePicture}

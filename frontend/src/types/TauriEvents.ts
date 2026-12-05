@@ -94,3 +94,14 @@ export interface ChatExitEvent {
 export interface ChatNoteEvent {
     text: string;
 }
+
+/**
+ * `card-proposal` 事件：这一回合被一张角色卡提案占住。
+ *
+ * 它是状态事件，不是一条消息；叙事流据此暂停输入并提供查看入口。提案本身
+ * 仍以 `.pending/{id}` 为正本，这里只带定位所需的 id 与来源。
+ */
+export interface CardProposalEvent {
+    id: string;
+    caller: 'chat' | 'director' | 'user';
+}
