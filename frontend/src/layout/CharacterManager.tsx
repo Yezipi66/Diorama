@@ -39,6 +39,7 @@ import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
 import { CARD_FIELDS, DASH } from "../character/types";
 import { AutoTextarea, CardFieldRow } from "../character/CardFieldRow";
+import { explainGenerationError, GeneratingProgress } from "../character/generationFeedback";
 import {
   bakePortraitCrop,
   DEFAULT_AVATAR_CROP,
@@ -278,6 +279,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     proposalId?: string;
   }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
+  /** 生成失败的原因贴在对话框里；写进全局 `error` 会被模态挡在背后。 */
+  const [genError, setGenError] = useState<string | null>(null);
   const [proposalPanelOpen, setProposalPanelOpen] = useState(initialProposalsOpen);
   // 面板挂载时读一次清单。改了清单的入口（审阅草稿点了生成）改这个数让它重挂。
   const [proposalKey, setProposalKey] = useState(0);
@@ -387,6 +390,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
       return;
     }
     setGenBusy(true);
+    setGenError(null);
     setError(null);
     try {
       if (genForm.proposalId) {
@@ -429,7 +433,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
         setProposalPanelOpen(true);
       }
     } catch (e) {
-      setError(`生成失败：${e}`);
+      // 错误贴在当前对话框里。以前写进管理器顶部的 `error`，模态盖在上面，
+      // 用户只看到按钮停住、然后什么都没有。
+      setGenError(explainGenerationError(String(e)));
     } finally {
       setGenBusy(false);
     }
@@ -451,6 +457,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
       proposalId: p.proposal_id,
     });
     setError(null);
+    setGenError(null);
     setNotice(null);
     setGenFormOpen(true);
   }, []);
@@ -1146,7 +1153,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
-                onClick={() => setGenFormOpen(true)}
+                onClick={() => {
+                  setGenError(null);
+                  setGenFormOpen(true);
+                }}
                 title="按意图自动生成一张角色卡提案（先暂存，批准后写入角色卡）"
               >
                 <Sparkles style={{ width: 12, height: 12 }} /> 生成角色
@@ -1519,10 +1529,18 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 />
               </div>
             </div>
+            {/* 生成可能等几十秒到几分钟：进度与失败原因都留在这张对话框里。 */}
+            {genBusy ? <GeneratingProgress /> : null}
+            {genError ? (
+              <p role="alert" style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.5 }}>
+                {genError}
+              </p>
+            ) : null}
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
               <button
                 className="cm-btn"
                 style={{ padding: "6px 14px", fontSize: 12 }}
+                disabled={genBusy}
                 onClick={() => setGenFormOpen(false)}
               >
                 取消

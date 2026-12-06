@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { CardProposalPanel } from "./CardProposalPanel";
 import {
   approveCardProposal,
+  fillCardDraft,
   getCardProposalRaw,
   listCardDrafts,
   listCardProposals,
@@ -109,6 +110,41 @@ describe("CardProposalPanel", () => {
     );
     await waitFor(() => expect(second.getByText("林晚")).toBeTruthy());
     expect(second.queryByText(/^位置：/)).toBeNull();
+  });
+
+  // 生成不是瞬时的：按钮要变成「生成中」，卡片下要有进度与已用时间；
+  // 失败原因也必须贴在同一个位置，不能只挂在面板顶上。
+  it("生成时显示进度，失败原因贴在提案下", async () => {
+    const draft: CardProposalDto = {
+      ...proposal,
+      status: "draft",
+      card: {} as Omit<CharacterCardData, "character_id">,
+    };
+    vi.mocked(listCardProposals).mockResolvedValueOnce([draft]);
+    let rejectGeneration: (reason: unknown) => void = () => {};
+    vi.mocked(fillCardDraft).mockImplementationOnce(
+      () =>
+        new Promise<CardProposalDto>((_resolve, reject) => {
+          rejectGeneration = reject;
+        }),
+    );
+
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "生成" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "生成" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("正在生成角色卡"),
+    );
+    expect(screen.getByRole("button", { name: "生成中…" })).toBeTruthy();
+
+    rejectGeneration("generated card failed validation: 必填字段缺失或为空：core.gender");
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "角色卡未通过校验：必填字段缺失或为空：core.gender",
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "生成中…" })).toBeNull();
   });
 
   it("把面板所在的世界交给后端，只列这一世界的提案", async () => {

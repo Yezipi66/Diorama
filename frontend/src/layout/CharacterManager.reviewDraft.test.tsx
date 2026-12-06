@@ -115,4 +115,33 @@ describe("审阅一张草稿", () => {
       ),
     );
   });
+
+  // 生成不是瞬时的；失败也不能只写进被模态盖住的管理器错误条。
+  it("生成中显示进度，失败原因留在对话框里", async () => {
+    let rejectGeneration: (reason: unknown) => void = () => {};
+    vi.mocked(fillCardDraft).mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectGeneration = reject;
+        }),
+    );
+    mount();
+    fireEvent.click(await screen.findByText("角色卡提案"));
+    fireEvent.click(await screen.findByRole("button", { name: "审阅" }));
+
+    const dialog = (await screen.findByText("审阅角色卡提案")).closest(".cm-panel") as HTMLElement;
+    fireEvent.click(within(dialog).getByRole("button", { name: "生成" }));
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole("status").textContent).toContain("正在生成角色卡"),
+    );
+    expect(within(dialog).getByRole("button", { name: "生成中…" })).toBeTruthy();
+
+    rejectGeneration("generated card failed validation: 必填字段缺失或为空：core.gender");
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        "角色卡未通过校验：必填字段缺失或为空：core.gender",
+      ),
+    );
+  });
 });

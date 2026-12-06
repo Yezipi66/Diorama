@@ -41,6 +41,7 @@ import {
   type RectCrop,
 } from "./portrait";
 import { CropEditor } from "../layout/CropEditor";
+import { explainGenerationError, GeneratingProgress } from "./generationFeedback";
 
 /** 整帧：用户没裁过立绘时的初始框（和 CropEditor 内部的全帧一致）。 */
 const FULL_RECT: RectCrop = { x: 0, y: 0, w: 1, h: 1 };
@@ -90,6 +91,8 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const [proposals, setProposals] = useState<CardProposalDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** 错误属于哪张提案：生成失败要贴在那一张下面，不能只挂在面板顶上。 */
+  const [errorFor, setErrorFor] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // 任一请求在途时锁住全部动作按钮，避免同一条提案被连点两次。
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -109,13 +112,25 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftsBusy, setDraftsBusy] = useState(false);
 
+  const resetError = useCallback(() => {
+    setError(null);
+    setErrorFor(null);
+  }, []);
+
+  const fail = useCallback((e: unknown, proposalId: string | null = null) => {
+    setError(String(e));
+    setErrorFor(proposalId);
+  }, []);
+
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setErrorFor(null);
     try {
       setProposals(await listCardProposals(cardsDir, sessionId));
     } catch (e) {
       setError(String(e));
+      setErrorFor(null);
     } finally {
       setLoading(false);
     }
@@ -146,14 +161,14 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const restoreDraft = useCallback(
     async (draftId: string) => {
       setDraftsBusy(true);
-      setError(null);
+      resetError();
       setNotice(null);
       try {
         await restoreCardDraft(cardsDir, draftId);
         setNotice("提案已放回审批");
         await Promise.all([loadDrafts(), refresh()]);
       } catch (e) {
-        setError(String(e));
+        fail(e);
       } finally {
         setDraftsBusy(false);
       }
@@ -170,7 +185,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const generate = useCallback(
     async (proposalId: string) => {
       setBusyId(proposalId);
-      setError(null);
+      resetError();
       setNotice(null);
       try {
         // 不带改动：手上的输入就是提案里那一份。要改先「审阅」——改在对话框里做，
@@ -179,12 +194,12 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
         setNotice("角色卡已生成");
         await refresh();
       } catch (e) {
-        setError(String(e));
+        fail(e, proposalId);
       } finally {
         setBusyId(null);
       }
     },
-    [cardsDir, refresh],
+    [cardsDir, fail, refresh, resetError],
   );
 
   const toggleView = useCallback(
@@ -198,12 +213,12 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       setCardValues((m) => (m[p.proposal_id] ? m : { ...m, [p.proposal_id]: cardValuesOf(p) }));
       if (rawById[p.proposal_id] !== undefined) return;
       setRawLoadingId(p.proposal_id);
-      setError(null);
+      resetError();
       try {
         const raw = await getCardProposalRaw(cardsDir, p.proposal_id);
         setRawById((m) => ({ ...m, [p.proposal_id]: raw }));
       } catch (e) {
-        setError(String(e));
+        fail(e);
       } finally {
         setRawLoadingId(null);
       }
@@ -231,7 +246,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
     async (p: CardProposalDto, action: "approve" | "reject") => {
       const proposalId = p.proposal_id;
       setBusyId(proposalId);
-      setError(null);
+      resetError();
       setNotice(null);
       try {
         if (action === "reject") {
@@ -292,7 +307,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
         }
         await refresh();
       } catch (e) {
-        setError(String(e));
+        fail(e);
       } finally {
         setBusyId(null);
       }
@@ -327,7 +342,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       </div>
 
       {notice && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--primary)" }}>{notice}</div>}
-      {error && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--destructive)" }}>{error}</div>}
+      {error && errorFor === null ? <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--destructive)" }}>{error}</div> : null}
 
       {/* 草稿箱：拒绝过的卡没有销毁，用户得能看见它们、把其中一张放回审批。 */}
       <div className="cm-row" style={{ borderTop: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
@@ -418,7 +433,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                         disabled={busy}
                         onClick={() => void generate(p.proposal_id)}
                       >
-                        生成
+                        {busyId === p.proposal_id ? "生成中…" : "生成"}
                       </button>
                       <button
                         className="cm-btn-danger"
@@ -464,6 +479,18 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                   )}
                 </div>
               </div>
+              {/* 生成可能等几十秒到几分钟：进度条与已用时间贴在**这一张**下面，
+                  失败原因也贴在这里，不让人去面板顶上找。 */}
+              {busyId === p.proposal_id ? (
+                <div style={{ padding: "4px 14px 8px" }}>
+                  <GeneratingProgress />
+                </div>
+              ) : null}
+              {errorFor === p.proposal_id && error ? (
+                <div role="alert" style={{ padding: "0 14px 8px", fontSize: 11, color: "var(--destructive)" }}>
+                  {explainGenerationError(error)}
+                </div>
+              ) : null}
               {expanded && !isDraft && (
                 <div style={{ padding: "0 14px 10px" }}>
                     {CARD_FIELDS.map((f) => (

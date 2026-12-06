@@ -227,6 +227,26 @@
 
 }
 
+/* ── 车卡生成的不确定进度条 ────────────────────────────────────────
+ * 模型不报真实进度；一条来回滑动的小条表示“还在等”，配已用秒数。 */
+@keyframes cm-progress-slide {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(320%); }
+}
+.cm-progress-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+}
+.cm-progress-bar {
+  width: 32%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  animation: cm-progress-slide 1.3s ease-in-out infinite;
+}
+
 /* ── 脉象（#71）──────────────────────────────────────────────────────
  * 活着的东西在呼吸，搁置的停止呼吸。
  * 三档速度是刻意的：干活的最急，健康平稳，睡觉最缓 ——
