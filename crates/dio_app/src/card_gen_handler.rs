@@ -591,14 +591,28 @@ fn complete(
     pending: &PendingStore,
     portrait: Option<&dyn PortraitProvider>,
 ) -> Result<CardProposal, CardGenError> {
-    let mut body = write
+    let raw = write
         .arguments
         .get("card")
         .cloned()
         .ok_or_else(|| CardGenError::Validation(format!("{WRITE_CARD_TOOL} 缺少 card 参数")))?;
+    // 工具协议原生传对象；文本回退路径上，模型常把整个对象再包一层 JSON
+    // 字符串。两种形状都表示同一张卡，解析后再走同一道校验，不放宽字段约束。
+    let mut body = match raw {
+        serde_json::Value::Object(_) => raw,
+        serde_json::Value::String(text) => serde_json::from_str(&text).map_err(|e| {
+            CardGenError::Validation(format!("card 参数的 JSON 文本无法解析：{e}"))
+        })?,
+        other => {
+            let shown = serde_json::to_string(&other).unwrap_or_default();
+            return Err(CardGenError::Validation(format!(
+                "card 参数必须是 JSON 对象或对象的 JSON 文本，收到 {shown}"
+            )));
+        }
+    };
     if !body.is_object() {
         return Err(CardGenError::Validation(
-            "card 参数必须是 JSON 对象".to_owned(),
+            "card 参数的 JSON 文本必须是对象".to_owned(),
         ));
     }
     let portrait_prompt = write
@@ -933,6 +947,53 @@ mod tests {
             ]
         );
         assert!(tool.calls.borrow().is_empty(), "no read call was made");
+    }
+
+    #[test]
+    fn a_string_wrapped_card_body_is_accepted() {
+        let (_dir, pending) = store();
+        let body = minimal_body();
+        let mut args = serde_json::Map::new();
+        args.insert(
+            "card".to_owned(),
+            serde_json::Value::String(serde_json::to_string(&body).expect("json text")),
+        );
+        let call = ToolCallRequest::new("call_write", WRITE_CARD_TOOL, args);
+        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![call]))]);
+
+        let proposal = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::OneShot, None),
+            None,
+        )
+        .expect("string-wrapped card is still a card");
+
+        assert_eq!(proposal.card, body);
+        assert!(pending.read(&proposal.proposal_id).is_ok());
+    }
+
+    #[test]
+    fn a_non_object_card_argument_is_still_rejected() {
+        let (_dir, pending) = store();
+        let mut args = serde_json::Map::new();
+        args.insert("card".to_owned(), serde_json::json!([]));
+        let call = ToolCallRequest::new("call_write", WRITE_CARD_TOOL, args);
+
+        let error = complete(
+            &call,
+            &manifest(Importance::OneShot),
+            &request(Importance::OneShot, None),
+            &pending,
+            None,
+        )
+        .expect_err("an array is not a card");
+
+        assert!(
+            error.to_string().contains("card 参数必须是 JSON 对象或对象的 JSON 文本"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

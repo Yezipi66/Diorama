@@ -112,7 +112,7 @@
 - 两个只读工具：`scene_snapshot`、`character_roster`（见 §6）
 - 一个输出工具：`write_new_character_card`
 
-车卡 LLM 先读场景/名册，再发 `write_new_character_card`。输出 schema **按本次档位的 `FieldManifest` 生成**（必填项、列表上下界、`gender` 枚举、`expiry_policy` 形态都写进 `parameters`），不再是一个自由 object。落盘前做两道校验：先按**原始 JSON** 查必填路径（`core.gender` 这类有默认值的字段，缺了不会被默认值蒙混过去），再反序列化按字段词汇校验。校验失败**不终结生成**：原因作为失败的工具结果退回模型，下一轮改正后仍可落 `.pending/`；轮数用完才把最后一条原因交给用户。
+车卡 LLM 先读场景/名册，再发 `write_new_character_card`。输出 schema **按本次档位的 `FieldManifest` 生成**（必填项、列表上下界、`gender` 枚举、`expiry_policy` 形态都写进 `parameters`），不再是一个自由 object。落盘前做两道校验：先按**原始 JSON** 查必填路径（`core.gender` 这类有默认值的字段，缺了不会被默认值蒙混过去），再反序列化按字段词汇校验。校验失败**不终结生成**：原因作为失败的工具结果退回模型，下一轮改正后仍可落 `.pending/`；轮数用完才把最后一条原因交给用户。文本回退路径把整张卡包成 JSON 字符串时，先解析成对象再走同一道校验，不因此放宽字段约束。
 
 结构化输出复用已有的 tool-calling（`ToolDefinition` + `parameters_schema`，`crates/dio_app/src/chat_tools.rs`），**不要**新造 JSON-schema 解码。
 
