@@ -10,6 +10,8 @@ use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId};
 use dio_llm::{ChatModel, ChatRequest};
 
+use crate::prompt_templates::{template, DIRECTOR_SYSTEM};
+
 /// What the director needs in order to register a card-generation draft.
 ///
 /// The director is a scheduler, not a speaker: it has no turn of its own, so
@@ -140,11 +142,6 @@ fn build_director_prompt(
     card_tool: bool,
     rejected_proposal: bool,
 ) -> (String, String) {
-    let mut system = String::new();
-
-    // Role — character setup, defines the task boundary
-    system.push_str("你是一个桌面 RPG 导演。你的任务是决定下一个由谁发言。\n\n");
-
     // Character roster — candidate information, the sole basis for the decision
     //
     // debt-2 phase 5: the fourth field is the *reply tally* — how many
@@ -154,7 +151,6 @@ fn build_director_prompt(
     // has chattered most. The director gets no relationship information at
     // all — relationships are subjective and owned by each character, so the
     // only truthful thing it can be told about them is nothing.
-    system.push_str("## 场景中的角色\n");
     //
     // debt-2 phase 11: a name, a health, and a reply tally. That is the whole
     // roster.
@@ -172,8 +168,9 @@ fn build_director_prompt(
     // `CharacterCard` stays in the candidate tuple because a roster needs the
     // name. What may be read *out* of it is the boundary, and it is now one
     // field wide.
+    let mut roster = String::new();
     for (id, card, health, replies) in candidates {
-        system.push_str(&format!(
+        roster.push_str(&format!(
             "- {} ({}): health={}, replies={}\n",
             id.as_str(),
             card.core.name,
@@ -181,34 +178,12 @@ fn build_director_prompt(
             replies,
         ));
     }
-    //  健康的行动语义（#45 的 OOC：断了两只手的角色被点名后说「我来拉一下」）。
-    //  候选在结构上已经排除了昏迷与死亡（can_speak），这行是给 LLM 的**理由**，
-    //  让它不把受伤的角色当成完好的人来点名。
-    system.push_str(
-        "\n## 健康状态的行动语义\n\
-         - Normal：状态完好，可正常行动与说话。\n\
-         - Injured：受伤了——**仍能行动与说话**，但伤势必须体现在它的言行里。\
-           用户要求做某件受伤者做不到的事时，不要选它，或预期它会拒绝/失败。\n\
-         - Unconscious / Dead：无法说话、无法行动，不会出现在候选里。\n\n",
-    );
 
-    // Response Guidelines — the most critical constraint
-    // 1. The final output must be a character ID, not a tool call, not JSON, not an explanation
-    // 2. Tools may be used to query information first, but an ID must be output after
-    // 3. If still uncertain after all tools are exhausted, pick one based on available information
-    system.push_str(
-        "\n## Response Guidelines\n\
-         - 优先直接输出角色 ID（如 char_00000001），不要调用工具。\n\
-         - 只有难以确定时，才可调用工具辅助判断。\n\
-         - 最终回答必须只是角色 ID，不要输出工具调用、JSON、解释或混合文本。\n\n",
+    let tools = crate::tool_call::render_tools_section(&director_tool_specs(card_tool));
+    let system = template::render(
+        &DIRECTOR_SYSTEM,
+        &[("roster", roster.as_str()), ("tools", tools.as_str())],
     );
-
-    // Tools — tool descriptions, placed last, clearly marked as "optional aids"
-    system.push_str(&format!(
-        "## Available tools (optional, for reference only)\n\
-         {}\n",
-        crate::tool_call::render_tools_section(&director_tool_specs(card_tool))
-    ));
 
     // The user half: the concrete situation and the question.
     let mut user = String::new();

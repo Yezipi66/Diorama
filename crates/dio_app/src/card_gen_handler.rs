@@ -16,6 +16,7 @@ use dio_llm::{ChatModel, ChatRequest, ToolCallRequest, ToolDefinition, ToolResul
 
 use crate::card_gen::{CardProposal, ProposalCaller};
 use crate::card_gen_tools::CardGenTool;
+use crate::prompt_templates::{template, CARD_SYSTEM};
 use crate::card_pending::PendingStore;
 
 /// The terminal write tool: called exactly once, ends the loop.
@@ -256,59 +257,48 @@ fn system_prompt(request: &CardGenRequest, m: &FieldManifest) -> String {
         Importance::Major => "major：反复出场的重要角色",
         Importance::Protagonist => "protagonist：故事的主角，叙事核心",
     };
-    let mut s = String::from("你是桌面 RPG 的角色卡生成器。请用中文写一张新角色卡。\n\n");
-    s.push_str(&format!("## 重要程度\n本次档位：{tier}。\n"));
-    s.push_str("角色之间重要程度差别极大，one_shot 只填必填项，不要硬凑性格/目标/开场设定。\n\n");
-    s.push_str(&format!("## 必填字段\n{}\n", m.required.join("、")));
-    s.push_str(&format!("## 可选字段\n{}\n", m.optional.join("、")));
-    s.push_str(&format!(
-        "## 列表条数限制\n若填写 core.core_personality，须 {}–{} 条；\
-         若填写 core.role_anchors，须 {}–{} 条。空列表表示不填（必填字段除外）。\n\n",
-        m.min_personality, m.max_personality, m.min_role_anchors, m.max_role_anchors
-    ));
-    s.push_str(
-        "## 工具参数\n\
-         不要生成嵌套 JSON，也不要把参数再包成字符串。调用工具时，把字段直接作为参数填写：\n\
-         name、species、core_identity、gender、core_personality、core_principles、role_anchors、long_term_goals；\n\
-         可选：cold_start_enabled、relationship_premise、first_meeting_context、initial_user_assumption、expiry_policy、\n\
-         default_relationship_state、default_emotional_state、portrait_prompt。\n\
-         schema_version 由系统填，character_id 不要写。\n\
-         列表字段直接给 JSON 数组，不要写成用分号或顿号分隔的字符串。\n\
-         cold_start 三段一旦出现，cold_start_enabled 与 expiry_policy 必须一起给；完全不写 cold_start 就整段省略。\n\
-         expiry_policy 写作 \"Manual\"、\"OnFirstRelationshipMemory\" 或 {\"AfterTurns\":N}。\n\
-         gender 只能写 female、male、neutral、unspecified。\n\
-         必填清单里的列表必须达到条数下限，其余列表可以留空。\n\n",
-    );
-    s.push_str(&format!("## 本次生成意图\n{}\n", request.intent));
+    let required = m.required.join("、");
+    let optional = m.optional.join("、");
+    let min_personality = m.min_personality.to_string();
+    let max_personality = m.max_personality.to_string();
+    let min_role_anchors = m.min_role_anchors.to_string();
+    let max_role_anchors = m.max_role_anchors.to_string();
+
+    let mut hints = String::new();
     if let Some(name) = &request.name_hint {
-        s.push_str(&format!("名字提示：{name}\n"));
+        hints.push_str(&format!("名字提示：{name}\n"));
     }
     if let Some(species) = &request.species_hint {
-        s.push_str(&format!("物种提示：{species}\n"));
+        hints.push_str(&format!("物种提示：{species}\n"));
     }
-    s.push('\n');
-    if request.session_id.is_some() {
-        s.push_str(
-            "## 流程\n当前有会话：先调用 scene_snapshot 和 character_roster \
-             读场景与现有角色，避免与已有角色重复，然后写卡。\n",
-        );
+
+    let flow = if request.session_id.is_some() {
+        "## 流程\n当前有会话：先调用 scene_snapshot 和 character_roster 读场景与现有角色，避免与已有角色重复，然后写卡。\n"
     } else {
-        s.push_str("## 流程\n当前没有会话：不要调用读取工具，直接写卡。\n");
-    }
-    s.push_str(&format!(
-        "最后调用 {WRITE_CARD_TOOL} 恰好一次，提交完整卡体；这是唯一的完成方式，之后不要再输出。\n"
-    ));
-    if m.portrait_prompt_required {
-        s.push_str("本档位必须同时提交非空 portrait_prompt（立绘提示词）。\n");
+        "## 流程\n当前没有会话：不要调用读取工具，直接写卡。\n"
+    };
+    let portrait_rule = if m.portrait_prompt_required {
+        "本档位必须同时提交非空 portrait_prompt（立绘提示词）。\n"
     } else {
-        s.push_str("portrait_prompt 可选；给出时用于后续立绘生成。\n");
-    }
-    s.push_str(
-        "\n## 文本工具协议（无法原生调用工具时）\n\
-         在回复中单独一行输出 JSON 调用工具，然后停止生成：\n\
-         {\"tool\": \"工具名\", \"args\": {...参数...}}\n",
-    );
-    s
+        "portrait_prompt 可选；给出时用于后续立绘生成。\n"
+    };
+
+    template::render(
+        &CARD_SYSTEM,
+        &[
+            ("tier", tier),
+            ("required", required.as_str()),
+            ("optional", optional.as_str()),
+            ("min_personality", min_personality.as_str()),
+            ("max_personality", max_personality.as_str()),
+            ("min_role_anchors", min_role_anchors.as_str()),
+            ("max_role_anchors", max_role_anchors.as_str()),
+            ("intent", request.intent.as_str()),
+            ("hints", hints.as_str()),
+            ("flow", flow),
+            ("portrait_rule", portrait_rule),
+        ],
+    )
 }
 
 /// The user half: the concrete ask. Tool results ride in the replayed exchange.

@@ -44,6 +44,7 @@ use dio_retrieval::{
     RetrievalQuery,
 };
 
+use crate::prompt_templates::{template, CHAT_ROLE_CONTRACT};
 use crate::{cards, store, AppError, DEFAULT_SESSION};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -614,6 +615,10 @@ pub(crate) fn scaffold_inputs(
             "the CLI's runtime-input scaffold does not parse: {e}"
         ))
     })?;
+    if for_chat {
+        // 只换角色约束这一段；另外三段在脚手架里各有自己的优先级与压缩语义。
+        ri.system.rp_system_contract.node = template::render(&CHAT_ROLE_CONTRACT, &[]);
+    }
     ri.character.character_id = card.character_id.clone();
     ri.character.name = card.core.name.clone();
     // No card content here. The scaffold used to write `core_identity` into

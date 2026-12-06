@@ -8,6 +8,7 @@ use dio_core::session::position::HealthStatus;
 use dio_core::session::CharacterId;
 use dio_llm::{ChatModel, ChatRequest};
 
+use crate::prompt_templates::{template, STATE_SYSTEM};
 use crate::state_llm::{StateChange, StateError, StateLlm};
 
 /// HTTP-backed state LLM.
@@ -49,82 +50,29 @@ fn build_state_prompt_with_proposal(
     recent_turns: &[String],
     proposal: Option<&crate::state_llm::StateProposal>,
 ) -> (String, String) {
-    let mut system = String::new();
-
-    // Role — character settings, explicit decision authority
-    system.push_str(
-        "You are the state manager of an RPG world. Your job is to evaluate the \
-         conversation and decide if any character or world state MUST change right now.\n\n",
-    );
-
-    // Context — this is the objective world layer of the role-playing game
-    // Your decision is the final authority: changing state wrongly costs more than not changing it (a wrong recall is far worse than no recall)
-    system.push_str(
-        "## Context\n\
-         - This is an RP session. State changes are HIGH-STAKES: killing a healthy \
-         character by mistake is worse than doing nothing.\n\
-         - You have GOD'S-EYE VIEW: you see objective world facts, never character memories.\n\
-         - The `health` options form a spectrum: Normal → Injured → Unconscious → Dead. \
-         Sleeping is a special state.\n\
-         - Action semantics: Injured characters CAN still speak and act (the injury \
-         shows in their behaviour); Unconscious and Sleeping characters CANNOT speak \
-         or act; Dead is final. Never pick or describe an unactionable character as \
-         acting.\n\n",
-    );
-
-    // Character roster — decision basis
-    system.push_str("## Characters\n");
+    // Character roster — decision basis. Decision B (2026-10-05): State LLM
+    // keeps GOD'S-EYE VIEW, but only gives "the fields that should be there".
+    //
+    // scope.rs:247-263's read_policy() marks personality / core_identity /
+    // principles / relationships / emotional_state all as SelfOnly — Chat LLM
+    // is forbidden to read, State LLM should not read either. What it knows is
+    // the objective world facts (who is where, who is healthy), not the
+    // character's interior.
+    let mut roster = String::new();
     for (id, card, health, position) in characters {
-        system.push_str(&format!(
+        roster.push_str(&format!(
             "- {} ({}): health={}, position={}\n",
             card.core.name,
             id.as_str(),
             health,
             position,
         ));
-        // Decision B (2026-10-05): State LLM keeps GOD'S-EYE VIEW,
-        // but only gives "the fields that should be there".
-        //
-        // scope.rs:247-263's read_policy() marks personality / core_identity /
-        // principles / relationships / emotional_state all as SelfOnly
-        // — Chat LLM is forbidden to read, State LLM should not read either. What it knows is the objective world
-        // facts (who is where, who is healthy), not the character's interior.
-        //
-        // This is consistent with the above "you see objective world facts, never character memories"
-        // claim — previously the claim contradicted the actual input.
     }
 
-    // Tools — optional auxiliary tools (placed last)
-    system.push_str(&format!(
-        "\n{}\n",
-        crate::tool_call::render_tools_section(&state_tool_specs())
-    ));
-
-    // Response Guidelines — decision rules (the most important part)
-    system.push_str(
-        "\n## Response Guidelines\n\
-         - CONSERVATIVE: If in doubt, do nothing. Direct evidence required.\n\
-         - A character attacking is NOT the same as a character being injured.\n\
-         - Hearsay, rumors, and character opinions are NOT evidence.\n\
-         - 'Fell down' does NOT automatically mean 'Injured' — they might get up.\n\
-         - Only change state when the conversation PROVIDES CLEAR, DIRECT evidence.\n\
-         - If two characters are fighting and both are unharmed, health stays Normal.\n\n",
-    );
-
-    // Output Contract — output format (strict enumeration, no free text allowed)
-    system.push_str(
-        "## Decision required\n\
-         Reply with EXACTLY ONE JSON object:\n\n\
-         To change a character's health (choose ONE from the dropdown):\n\
-         {\"type\": \"set_health\", \"character\": \"char_xxxx\", \"health\": \"<ONE OF: Normal | Injured | Unconscious | Dead | Sleeping>\"}\n\n\
-         To change a character's position:\n\
-         {\"type\": \"set_position\", \"character\": \"char_xxxx\", \"position\": \"realm:zone:scene:detail\"}\n\n\
-         To describe a scene event:\n\
-         {\"type\": \"scene_event\", \"description\": \"...\", \"affected\": [\"char_xxxx\"]}\n\n\
-         If nothing should change:\n\
-         {\"type\": \"none\"}\n\n\
-         IMPORTANT: the `health` value MUST be one of the six options above. \
-         Do NOT use synonyms like \"Healed\", \"Wounded\", \"Ok\", \"Fine\".\n",
+    let tools = crate::tool_call::render_tools_section(&state_tool_specs());
+    let system = template::render(
+        &STATE_SYSTEM,
+        &[("roster", roster.as_str()), ("tools", tools.as_str())],
     );
 
     // The user half: the concrete situation and the ask.
