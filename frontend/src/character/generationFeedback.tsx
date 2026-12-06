@@ -27,7 +27,7 @@ export function explainGenerationError(raw: string): string {
 }
 
 /** 生成中的不确定进度条：没有可读的真实进度，只用动起来表示“还在等”。 */
-export function GeneratingProgress() {
+export function GeneratingProgress({ label = "正在生成角色卡" }: { label?: string }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setSeconds((n) => n + 1), 1000);
@@ -39,7 +39,7 @@ export function GeneratingProgress() {
         <div className="cm-progress-bar" />
       </div>
       <div role="status" style={{ marginTop: 4, fontSize: 11, color: "var(--primary)" }}>
-        正在生成角色卡 · 已用 {seconds} 秒
+        {label} · 已用 {seconds} 秒
       </div>
     </div>
   );

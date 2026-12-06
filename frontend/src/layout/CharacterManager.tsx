@@ -59,6 +59,7 @@ import { healthLampClass, positionText } from "./rosterLibrary";
 import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 import { detailPortraitMask, useAppearancePrefs } from "./appearancePrefs";
+import { toast } from "sonner";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -402,6 +403,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           speciesHint: genForm.speciesHint.trim() || undefined,
         });
         setNotice("角色卡已生成，可以在「角色卡提案」里查看后保存");
+        toast.success("角色卡已生成，请在「角色卡提案」里查看后保存。");
         setGenFormOpen(false);
         // 面板挂载时读一次清单；用 key 重挂让它看到新生成的那一条。
         setProposalKey((k) => k + 1);
@@ -418,6 +420,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           genForm.speciesHint.trim() || undefined,
         );
         setNotice(`已创建用户卡：${id}`);
+        toast.success(`已创建用户卡：${id}`);
         setGenFormOpen(false);
         refreshCast();
       } else {
@@ -428,7 +431,17 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           genForm.nameHint.trim() || undefined,
           genForm.speciesHint.trim() || undefined,
         );
-        setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「角色卡提案」中审批`);
+        const name = proposal.card?.core?.name;
+        setNotice(
+          name
+            ? `已生成提案：${name}，请在「角色卡提案」中审批`
+            : "已提交生成请求，请在「角色卡提案」中点「生成」",
+        );
+        toast.success(
+          name
+            ? `已生成角色卡提案：${name}，请在「角色卡提案」里审批。`
+            : "已提交生成请求，请在「角色卡提案」里点「生成」。",
+        );
         setGenFormOpen(false);
         setProposalPanelOpen(true);
       }
@@ -1114,6 +1127,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => {
+                  // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
+                  if (listDrawer.phone) {
+                    listDrawer.hide();
+                    toast.success("已新建角色，填写后点保存。");
+                  }
                   // 创建内存草稿，不落盘。
                   // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
                   // 绝不写盘；点「保存」时才调 create_character 由后端 mint 真实 id。
@@ -1429,17 +1447,23 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             alignItems: "center",
             justifyContent: "center",
             background: "rgb(0 0 0 / 0.5)",
+            padding: "12px",
+            paddingBottom: "calc(12px + var(--ime-bottom))",
+            boxSizing: "border-box",
           }}
         >
           <div
             className="cm-panel"
+            aria-busy={genBusy}
             style={{
               background: "var(--accent)",
               border: "1px solid var(--border)",
               borderRadius: 12,
               padding: "18px 20px",
               width: 420,
-              maxWidth: "92vw",
+              maxWidth: "100%",
+              maxHeight: "calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--ime-bottom) - 24px)",
+              overflowY: "auto",
               color: "var(--foreground)",
               boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
               display: "flex",
@@ -1464,6 +1488,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               <select
                 data-testid="gen-kind"
                 value={genForm.kind}
+                disabled={genBusy}
                 onChange={(e) =>
                   setGenForm((prev) => ({ ...prev, kind: e.target.value as "character" | "user" }))
                 }
@@ -1482,6 +1507,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>意图（必填）</label>
               <textarea
                 value={genForm.intent}
+                disabled={genBusy}
                 onChange={(e) => setGenForm((prev) => ({ ...prev, intent: e.target.value }))}
                 rows={3}
                 placeholder="例：一个沉默的女人，守着一座没人来的驿站"
@@ -1489,11 +1515,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 style={{ padding: "6px 10px", fontSize: 12, resize: "vertical", fontFamily: "var(--font-serif)" }}
               />
             </div>
-            <div style={{ display: "flex", gap: 10 }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+            <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                 <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>重要程度</label>
                 <select
                   value={genForm.importance}
+                  disabled={genBusy}
                   onChange={(e) =>
                     setGenForm((prev) => ({
                       ...prev,
@@ -1501,36 +1528,42 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     }))
                   }
                   className="cm-input cm-select"
-                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, boxSizing: "border-box" }}
                 >
                   {GEN_IMPORTANCE_OPTIONS.map((o) => (
                     <option key={o.value} value={o.value}>{o.label}</option>
                   ))}
                 </select>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                 <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>名字（可选）</label>
                 <input
                   value={genForm.nameHint}
+                  disabled={genBusy}
                   onChange={(e) => setGenForm((prev) => ({ ...prev, nameHint: e.target.value }))}
                   placeholder="不填则自动生成"
                   className="cm-input"
-                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, boxSizing: "border-box" }}
                 />
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                 <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>物种（可选）</label>
                 <input
                   value={genForm.speciesHint}
+                  disabled={genBusy}
                   onChange={(e) => setGenForm((prev) => ({ ...prev, speciesHint: e.target.value }))}
                   placeholder="例：人类 / 狐妖"
                   className="cm-input"
-                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, boxSizing: "border-box" }}
                 />
               </div>
             </div>
             {/* 生成可能等几十秒到几分钟：进度与失败原因都留在这张对话框里。 */}
-            {genBusy ? <GeneratingProgress /> : null}
+            {genBusy ? (
+              <GeneratingProgress
+                label={genForm.proposalId ? "正在生成角色卡" : "正在提交"}
+              />
+            ) : null}
             {genError ? (
               <p role="alert" style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.5 }}>
                 {genError}
@@ -1551,7 +1584,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 disabled={genBusy || !cardsDir}
                 onClick={() => void submitCardGeneration()}
               >
-                {genBusy ? "生成中…" : genForm.proposalId ? "生成" : "提交"}
+                {genBusy
+                  ? genForm.proposalId
+                    ? "生成中…"
+                    : "提交中…"
+                  : genForm.proposalId
+                    ? "生成"
+                    : "提交"}
               </button>
             </div>
           </div>
@@ -1569,6 +1608,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             alignItems: "center",
             justifyContent: "center",
             background: "rgb(0 0 0 / 0.5)",
+            padding: "12px",
+            paddingBottom: "calc(12px + var(--ime-bottom))",
+            boxSizing: "border-box",
           }}
         >
           <div
@@ -1578,8 +1620,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               border: "1px solid var(--border)",
               borderRadius: 12,
               width: 560,
-              maxWidth: "94vw",
-              maxHeight: "80vh",
+              maxWidth: "100%",
+              maxHeight: "calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--ime-bottom) - 24px)",
               overflowY: "auto",
               boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
             }}
@@ -2093,10 +2135,15 @@ function CardTab({
           </span>
         </div>
         <FieldGroup editing={editing}>{coldSwitchFields.map(renderField)}</FieldGroup>
-        {/* 三问是一件事的三个角度 —— 一行装下，里面三个子项（所有者裁决） */}
-        <div className="cm-row" style={{ alignItems: "flex-start" }}>
-          <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
-          <div className="flex flex-1 flex-col gap-1.5">
+        {/* 三问是一件事的三个角度 —— 一行装下，里面三个子项（所有者裁决）。
+            和上面的开关行一样套一块面板：有立绘时文字压在图上，没有底色读不清。 */}
+        <div
+          className={editing ? "cm-panel is-editing" : "cm-panel"}
+          style={{ marginTop: 8 }}
+        >
+          <div className="cm-row" style={{ alignItems: "flex-start" }}>
+            <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
+            <div className="flex flex-1 flex-col gap-1.5">
             {COLD_PROSE.map(({ path, sub, hint }) => {
               const f = CARD_FIELDS.find((x) => x.path === path)!;
               const current = editing ? (fieldValues[path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
@@ -2137,6 +2184,7 @@ function CardTab({
             <p style={{ marginTop: 2, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
               系统按「关系前提 → 相遇情境 → 玩家预设」顺序拼成一段完整提示词。
             </p>
+            </div>
           </div>
         </div>
       </div>
