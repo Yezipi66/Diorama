@@ -1331,6 +1331,8 @@ export interface PromptIssue {
 
 export interface PromptTemplate {
   id: string;
+  /** 所属模型通道：模板编辑框显示在该通道的设置页。 */
+  lane: "chat" | "director" | "state" | "write" | "card";
   title: string;
   /** 下次打开对话时生效的文本：有改写就是改写，否则是默认。 */
   active: string;

@@ -790,6 +790,8 @@ pub const SCENE_PATH_SEPARATOR: char = '/';
 pub struct PromptTemplateDto {
     /// Stable id; also the rewrite's file name.
     pub id: String,
+    /// Which model lane owns it: `chat`, `director`, `state`, `write`, `card`.
+    pub lane: String,
     /// What the prompt is for.
     pub title: String,
     /// The text the next conversation will load.
@@ -2458,20 +2460,23 @@ fn find_prompt(id: &str) -> Result<&'static dio_app::prompt_templates::TemplateS
 #[tauri::command]
 fn list_prompt_templates() -> Result<Vec<PromptTemplateDto>, String> {
     let dir = prompt_dir()?;
-    Ok(dio_app::prompt_templates::all()
+    dio_app::prompt_templates::all()
         .into_iter()
         .map(|spec| {
+            let lane = dio_app::prompt_templates::lane_of(spec.id)
+                .ok_or_else(|| format!("提示词 {} 没有所属通道", spec.id))?;
             let loaded = dio_app::prompt_templates::template::load_from(&dir, spec);
-            PromptTemplateDto {
+            Ok(PromptTemplateDto {
                 id: spec.id.to_string(),
+                lane: lane.to_string(),
                 title: spec.title.to_string(),
                 active: loaded.text,
                 source: loaded.source.label(),
                 builtin: spec.builtin.to_string(),
                 issues: prompt_issue_dtos(spec, &loaded.issues),
-            }
+            })
         })
-        .collect())
+        .collect::<Result<Vec<_>, String>>()
 }
 
 /// Save the owner's rewrite of one prompt. Returns what it will do.

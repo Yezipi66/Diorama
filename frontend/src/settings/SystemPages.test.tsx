@@ -119,6 +119,39 @@ describe("系统页数值控件接线", () => {
     expect(description).toContain("从下一次新建世界或切换世界起生效");
   });
 
+  it("提示词模板只出现在所属模型的设置页", async () => {
+    listPromptTemplates.mockResolvedValue([
+      {
+        id: "chat_role_contract",
+        lane: "chat",
+        title: "对话角色约束",
+        active: "对话默认",
+        source: "builtin",
+        builtin: "对话默认",
+        issues: [],
+      },
+      {
+        id: "director_system",
+        lane: "director",
+        title: "导演选角",
+        active: "导演默认",
+        source: "builtin",
+        builtin: "导演默认",
+        issues: [],
+      },
+    ]);
+
+    await openPage("对话");
+    const chatPage = screen.getByTestId("settings-page-chat");
+    expect(within(chatPage).getByLabelText("编辑「对话角色约束」的提示词")).toBeTruthy();
+    expect(within(chatPage).queryByLabelText("编辑「导演选角」的提示词")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "导演" }));
+    const directorPage = screen.getByTestId("settings-page-director");
+    expect(within(directorPage).getByLabelText("编辑「导演选角」的提示词")).toBeTruthy();
+    expect(within(directorPage).queryByLabelText("编辑「对话角色约束」的提示词")).toBeNull();
+  });
+
   it("导演页展示已生效的重试与调度旋钮", async () => {
     await openPage("导演");
     expect(screen.getByTestId("field-director-retries")).toBeTruthy();

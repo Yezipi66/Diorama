@@ -83,10 +83,10 @@ function visiblePages(): ReadonlyArray<SettingsPageItem> {
 }
 
 /**
- * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
+ * 设置页：连接与模型、五个模型通道的调度参数与提示词、世界与数据、外观。
  *
- * 顶栏 ⚙️ 打开的就是它。**只有这四节** —— 端点、模型、超时那些设置还没做，
- * 这里不假装有（一个显示出来却存不下去的输入框比没有更糟）。
+ * 顶栏 ⚙️ 打开的就是它。提示词模板按模型通道拆开：对话的改写只在对话页，
+ * 导演的只在导演页，避免一个总列表把不同模型的指令混在一起。
  *
  * # 打开时才读盘
  *
@@ -138,6 +138,39 @@ function ConnectionRef({ label }: { label: string }) {
         查看连接与模型
       </button>
     </div>
+  );
+}
+
+/**
+ * 某一模型通道自己的提示词模板。
+ *
+ * 模板必须在它实际影响的模型设置下面编辑：对话的改写不该出现在导演页，
+ * 导演的改写也不该淹在「连接与模型」里。模板列表由后端带 `lane` 分组，
+ * 这里只过滤，不复制文案。
+ */
+function LanePrompts({
+  lane,
+  configDir,
+  templates,
+  loading,
+  onReload,
+}: {
+  lane: PromptTemplate["lane"];
+  configDir?: string | null;
+  templates: PromptTemplate[];
+  loading: boolean;
+  onReload: () => Promise<void> | void;
+}) {
+  const laneTemplates = templates.filter((template) => template.lane === lane);
+  return (
+    <section className="border-t border-border/60 pt-5">
+      <PromptSection
+        configDir={configDir}
+        templates={laneTemplates}
+        loading={loading}
+        onReload={onReload}
+      />
+    </section>
   );
 }
 
@@ -613,10 +646,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
             <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
               <EndpointsSection settings={settings} onSaved={reload} />
-              <section className="border-t border-border/60 pt-5">
-                <h3 className="mb-3 text-sm font-medium">提示词模板</h3>
-                <PromptSection configDir={configDir} templates={templates} loading={loading} onReload={reload} />
-              </section>
             </div>
 
             <div data-testid={`settings-page-chat`} hidden={activePage !== "chat"} className="space-y-5">
@@ -654,6 +683,13 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   onSaved={reload}
                 />
               </section>
+              <LanePrompts
+                lane="chat"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
             </div>
 
             <div data-testid={`settings-page-director`} hidden={activePage !== "director"} className="space-y-5">
@@ -663,6 +699,13 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 fields={DIRECTOR_FIELDS}
                 settings={settings}
                 onSaved={reload}
+              />
+              <LanePrompts
+                lane="director"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
               />
             </div>
 
@@ -674,6 +717,13 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 settings={settings}
                 onSaved={reload}
               />
+              <LanePrompts
+                lane="state"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
             </div>
 
             <div data-testid={`settings-page-write`} hidden={activePage !== "write"} className="space-y-5">
@@ -684,11 +734,25 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 settings={settings}
                 onSaved={reload}
               />
+              <LanePrompts
+                lane="write"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
             </div>
 
             <div data-testid={`settings-page-card`} hidden={activePage !== "card"} className="space-y-5">
               <ConnectionRef label="角色卡" />
               <CardSettings settings={settings} onSaved={reload} />
+              <LanePrompts
+                lane="card"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
             </div>
 
             <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>

@@ -18,7 +18,10 @@ import { APPLIES_NEXT_HINT } from "./sessionLabels";
 import { toast } from "sonner";
 
 /**
- * 设置页第二节：Prompt 模板可编辑。
+ * 模型设置页里的 Prompt 模板可编辑。
+ *
+ * 模板由后端带 `lane` 分组，`LanePrompts` 只把当前模型通道的那一份交给这里；
+ * 同一个组件在对话、导演、状态、写入、角色卡页各出现一次。
  *
  * # 三个动作，一个都不能少
  *
