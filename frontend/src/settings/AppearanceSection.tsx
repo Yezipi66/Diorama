@@ -13,10 +13,11 @@ import {
  * 「保存」可点。其余各节改的是要写进配置文件、并且与某一局世界绑定的东西，
  * 所以各自留一个保存按钮 —— 两种粒度不要混成一套。
  *
- * # 为什么是这三项
+ * # 为什么是这几项
  *
- * 只放**已经接线**的开关：一个改完不生效的控件比没有更糟。显示与否、渐隐起点、
- * 整体不透明度在 `CharacterManager` 的详情区立绘上都有读取点，所以列在这里。
+ * 只放**已经接线**的开关：一个改完不生效的控件比没有更糟。主题在 `main` 与
+ * `App` 落到根元素；显示与否、渐隐起点、整体不透明度在 `CharacterManager`
+ * 的详情区立绘上都有读取点。
  *
  * # 渐隐只有一个数
  *
@@ -29,7 +30,44 @@ export function AppearanceSection() {
 
   return (
     <section data-slot="settings-appearance" className="grid gap-4">
-      <h3 className="font-serif text-sm font-semibold">详情区立绘</h3>
+      <div className="grid gap-2">
+        <h3 className="font-serif text-sm font-semibold">界面主题</h3>
+        <div role="group" aria-label="界面主题" className="flex flex-wrap gap-2">
+          {[
+            { value: "light", label: "浅色" },
+            { value: "dark", label: "深色" },
+            { value: "system", label: "跟随系统" },
+          ].map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              data-testid={`field-theme-${option.value}`}
+              aria-pressed={prefs.theme === option.value}
+              onClick={() => update({ theme: option.value as typeof prefs.theme })}
+              className="rounded-md border px-3 py-1.5 text-xs transition-colors"
+              style={{
+                borderColor:
+                  prefs.theme === option.value ? "var(--primary)" : "var(--border)",
+                background:
+                  prefs.theme === option.value
+                    ? "color-mix(in srgb, var(--secondary) 90%, transparent)"
+                    : "transparent",
+                color:
+                  prefs.theme === option.value
+                    ? "var(--foreground)"
+                    : "var(--muted-foreground)",
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          浅色与深色共用同一套界面配色；选择跟随系统时由设备外观决定。改动立即生效。
+        </p>
+      </div>
+
+      <h3 className="border-t border-border/60 pt-4 font-serif text-sm font-semibold">详情区立绘</h3>
 
       <label className="flex items-start gap-2.5 rounded-md border p-3">
         <input

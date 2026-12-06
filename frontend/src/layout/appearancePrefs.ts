@@ -21,7 +21,15 @@ export const APPEARANCE_STORAGE_KEY = "diorama.appearance";
 /** 同窗口的变更通知。`storage` 事件只在**其他**标签页触发，这里用不上。 */
 export const APPEARANCE_CHANGED = "diorama:appearance-changed";
 
+export type ThemeChoice = "light" | "dark" | "system";
+
 export interface AppearancePrefs {
+  /**
+   * 界面配色。只改 `:root` / `.dark` 两套 token 的选择，不参与世界内容。
+   *
+   * `system` 跟随操作系统；选定值存 localStorage，重开仍在。
+   */
+  theme: ThemeChoice;
   /**
    * 详情区是否把选中角色的立绘铺在他背后。
    *
@@ -46,6 +54,7 @@ export const PORTRAIT_FADE = { min: 0, max: 100, step: 5 } as const;
 export const PORTRAIT_OPACITY = { min: 30, max: 100, step: 5 } as const;
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
+  theme: "light",
   detailPortrait: true,
   detailPortraitOpacity: 100,
   detailPortraitFade: 55,
@@ -73,6 +82,24 @@ export function detailPortraitMask(fadeStart: number): string | undefined {
   return `linear-gradient(to left, rgba(0,0,0,1) ${solid}%, rgba(0,0,0,0) 100%)`;
 }
 
+/** 当前系统是否偏好深色；没有 matchMedia 的环境（部分测试）按浅色。 */
+function systemPrefersDark(): boolean {
+  return typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+/**
+ * 把主题选择落到根元素。只切换 `.dark` 这个 token 分支，不重写任何颜色，
+ * 所以两套主题共用同一份组件样式。
+ */
+export function applyTheme(choice: ThemeChoice): void {
+  if (typeof document === "undefined") return;
+  const dark = choice === "dark" || (choice === "system" && systemPrefersDark());
+  document.documentElement.classList.toggle("dark", dark);
+  document.documentElement.dataset.theme = choice;
+}
+
 /**
  * 读偏好。
  *
@@ -87,6 +114,10 @@ export function readAppearancePrefs(): AppearancePrefs {
     if (typeof parsed !== "object" || parsed === null) return DEFAULT_APPEARANCE;
     const record = parsed as Record<string, unknown>;
     return {
+      theme:
+        record.theme === "light" || record.theme === "dark" || record.theme === "system"
+          ? record.theme
+          : DEFAULT_APPEARANCE.theme,
       // 老版本存的是 `listPortrait`（立绘在左栏那个布局）。读它当兜底，
       // 免得升级之后用户的「关掉立绘」被悄悄改回「开」。
       detailPortrait:

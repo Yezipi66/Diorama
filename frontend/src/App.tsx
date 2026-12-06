@@ -22,6 +22,7 @@ import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { StateApprovalPanel } from "./layout/StateApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
 import { CharacterManager } from "./layout/CharacterManager";
+import { applyTheme, useAppearancePrefs } from "./layout/appearancePrefs";
 import { LorebookManager } from "./layout/LorebookManager";
 import { SceneManager } from "./layout/SceneManager";
 import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
@@ -58,6 +59,17 @@ import { toast } from "sonner";
  * 二次确认（裁决 #11 第 2 条）。
  */
 export default function App() {
+  const { prefs: appearance } = useAppearancePrefs();
+  useEffect(() => {
+    applyTheme(appearance.theme);
+    if (appearance.theme !== "system") return;
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const onChange = () => applyTheme("system");
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, [appearance.theme]);
+
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [roster, setRoster] = useState<Record<string, string>>({});

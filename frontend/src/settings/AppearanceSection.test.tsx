@@ -4,6 +4,7 @@ import { AppearanceSection } from "./AppearanceSection";
 import {
   APPEARANCE_STORAGE_KEY,
   DEFAULT_APPEARANCE,
+  applyTheme,
   detailPortraitMask,
   readAppearancePrefs,
 } from "../layout/appearancePrefs";
@@ -18,6 +19,8 @@ import {
 
 beforeEach(() => {
   window.localStorage.clear();
+  document.documentElement.classList.remove("dark");
+  delete document.documentElement.dataset.theme;
 });
 
 function stored(): unknown {
@@ -26,6 +29,19 @@ function stored(): unknown {
 }
 
 describe("设置页 · 外观 · 详情区立绘", () => {
+  it("主题默认浅色，点深色后落盘并切换根 class", () => {
+    render(<AppearanceSection />);
+    expect((screen.getByTestId("field-theme-light") as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByTestId("field-theme-dark"));
+    expect(stored()).toEqual({ ...DEFAULT_APPEARANCE, theme: "dark" });
+
+    applyTheme("dark");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    applyTheme("light");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
   it("默认显示立绘、渐隐起点 55%、不透明", () => {
     render(<AppearanceSection />);
     expect((screen.getByTestId("field-detail-portrait") as HTMLInputElement).checked).toBe(true);
