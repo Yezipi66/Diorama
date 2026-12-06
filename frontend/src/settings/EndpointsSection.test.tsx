@@ -5,6 +5,11 @@ import { EndpointsSection } from "./EndpointsSection";
 const listEndpoints = vi.fn();
 const probeEndpointModels = vi.fn();
 const saveLlmRouting = vi.fn();
+const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
+
+vi.mock("sonner", () => ({
+  toast: { success: toastSuccess, error: vi.fn() },
+}));
 
 vi.mock("../api", () => ({
   listEndpoints: () => listEndpoints(),
@@ -51,6 +56,7 @@ beforeEach(() => {
   listEndpoints.mockReset();
   probeEndpointModels.mockReset();
   saveLlmRouting.mockReset();
+  toastSuccess.mockReset();
   listEndpoints.mockResolvedValue(CARDS);
   probeEndpointModels.mockResolvedValue([]);
   saveLlmRouting.mockResolvedValue(undefined);
@@ -79,8 +85,26 @@ describe("连接与模型：端点清单", () => {
     expect(laneSelect("写入").value).toBe("");
     expect(laneModel("写入").disabled).toBe(true);
 
-    // 卡片上看到的是掩码，不是密钥。
-    expect((screen.getByLabelText("端点 1 密钥") as HTMLInputElement).value).toBe(MASK);
+    // 已保存的密钥不回填：空输入框 + 提示，输入类型默认遮住。
+    const keyInput = screen.getByLabelText("端点 1 密钥") as HTMLInputElement;
+    expect(keyInput.value).toBe("");
+    expect(keyInput.type).toBe("password");
+    expect(keyInput.placeholder).toBe("已保存密钥，留空表示不改");
+  });
+
+  it("新敲的密钥默认遮住，可以显式显示", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    const keyInput = screen.getByLabelText("端点 1 密钥") as HTMLInputElement;
+    fireEvent.change(keyInput, { target: { value: "sk-local-test" } });
+    expect(keyInput.type).toBe("password");
+
+    fireEvent.click(screen.getByRole("button", { name: "显示端点 1 密钥" }));
+    expect((screen.getByLabelText("端点 1 密钥") as HTMLInputElement).type).toBe("text");
+
+    fireEvent.click(screen.getByRole("button", { name: "隐藏端点 1 密钥" }));
+    expect((screen.getByLabelText("端点 1 密钥") as HTMLInputElement).type).toBe("password");
   });
 
   it("清单为空时说明先新建端点", async () => {
@@ -100,8 +124,8 @@ describe("连接与模型：端点清单", () => {
     fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
     await waitFor(() => expect(screen.getByText("3 个模型。")).toBeTruthy());
 
-    // 密钥只有掩码可交，后端按 id 取盘上的真值。
-    expect(probeEndpointModels).toHaveBeenCalledWith("https://a.example/v1", "ep1", MASK);
+    // 密钥留空，后端按 id 取盘上的真值。
+    expect(probeEndpointModels).toHaveBeenCalledWith("https://a.example/v1", "ep1", "");
     expect(screen.getByText("gpt-4.1、gpt-4.1-mini、o4-mini")).toBeTruthy();
   });
 
@@ -142,7 +166,8 @@ describe("连接与模型：保存", () => {
         id: "ep1",
         name: "A 网关",
         base_url: "https://a.example/v1",
-        api_key: MASK,
+        // 留空表示不改，后端保留盘上密钥。
+        api_key: "",
         models: ["gpt-4.1", "gpt-4.1-mini"],
       },
     ]);
@@ -162,6 +187,23 @@ describe("连接与模型：保存", () => {
     });
     expect(payload.chat_thinking).toBe(true);
     expect(payload.clear_keys).toEqual([]);
+  });
+
+  it("保存成功后收起端点并给出提示", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "A 网关（新）" } });
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("连接配置已保存。"));
+    // 保存完回到摘要：字段不在，展开按钮在。
+    expect(screen.queryByLabelText("端点 1 密钥")).toBeNull();
+    expect(screen.getByText(/已绑定：对话/)).toBeTruthy();
+    const expand = screen.getByRole("button", { name: "展开端点 1" });
+    fireEvent.click(expand);
+    expect(screen.getByLabelText("端点 1 密钥")).toBeTruthy();
   });
 
   it("删除端点让绑在它上面的路回到「不使用」", async () => {

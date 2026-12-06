@@ -1,4 +1,6 @@
+import { Eye, EyeOff } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
@@ -49,8 +51,14 @@ interface EndpointDraft {
   id: string;
   name: string;
   base_url: string;
-  /** 掩码、空串，或用户刚敲进来的真值。 */
+  /** 用户这次新敲进来的密钥；已保存的密钥留空，不把真值带回界面。 */
   api_key: string;
+  /** 盘上已经有一条密钥。空输入框不能兼任「有」与「没有」。 */
+  key_set: boolean;
+  /** 密钥输入框是否暂时显示明文；默认遮住。 */
+  reveal_key: boolean;
+  /** 卡片是否展开。保存成功后收起，清单回到可扫读的状态。 */
+  expanded: boolean;
   models: string[];
   probe: ProbeState;
   /** 保存时清掉这条端点的密钥。空输入框已经被「不改」占用了。 */
@@ -122,12 +130,17 @@ const trimUrl = (url: string): string => url.trim().replace(/\/+$/, "");
  */
 const isNewId = (id: string): boolean => id.startsWith("new-");
 
-function toDraft(card: EndpointCardDto): EndpointDraft {
+function toDraft(card: EndpointCardDto, expanded = true): EndpointDraft {
   return {
     id: card.id,
     name: card.name,
     base_url: card.base_url,
-    api_key: card.api_key,
+    // 后端给的是掩码；界面不回填它。空输入框 + `key_set` 才说得清
+    // 「已保存一条密钥，但这次不改」。
+    api_key: "",
+    key_set: card.api_key !== "",
+    reveal_key: false,
+    expanded,
     models: card.models,
     probe: { kind: "idle" },
     clearKey: false,
@@ -211,7 +224,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     void (async () => {
       try {
         const list = await listEndpoints();
-        if (!cancelled) setCards(list.map(toDraft));
+        if (!cancelled) setCards(list.map((card) => toDraft(card)));
       } catch (e) {
         if (!cancelled) {
           setError(String(e));
@@ -238,6 +251,16 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     setDirty(true);
   };
 
+  /** 展开/收起与显示密钥只是这一页的视图状态，不算未保存的配置。 */
+  const toggleView = (
+    index: number,
+    patch: Partial<Pick<EndpointDraft, "expanded" | "reveal_key">>,
+  ) => {
+    setCards((prev) =>
+      (prev ?? []).map((card, i) => (i === index ? { ...card, ...patch } : card)),
+    );
+  };
+
   const changeLane = (id: LaneId, patch: Partial<LaneDraft>) => {
     setLanes((prev) => (prev ? { ...prev, [id]: { ...prev[id], ...patch } } : prev));
     setDirty(true);
@@ -252,6 +275,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         name: "",
         base_url: "",
         api_key: "",
+        key_set: false,
+        reveal_key: false,
+        expanded: true,
         models: [],
         probe: { kind: "idle" },
         clearKey: false,
@@ -289,7 +315,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     }
     change(index, { probe: { kind: "running" } });
     try {
-      const models = await probeEndpointModels(card.base_url, card.id || null, card.api_key);
+      const models = await probeEndpointModels(
+        card.base_url,
+        isNewId(card.id) ? null : card.id,
+        card.api_key,
+      );
       change(index, {
         models,
         probe: models.length === 0 ? { kind: "empty" } : { kind: "ok", count: models.length },
@@ -324,9 +354,10 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           .map((card) => card.id),
       });
       setDirty(false);
-      // 重读：新端点这次才拿到 id，密钥也变成了后端的写法。
+      // 重读：新端点这次才拿到 id，密钥也变成了后端的掩码。
       const list = await listEndpoints();
-      const fresh = list.map(toDraft);
+      // 保存成功后收起：清单先给「存了什么」的摘要，下次编辑再展开。
+      const fresh = list.map((card) => toDraft(card, false));
       setCards(fresh);
       // 刚加进来的端点提交时 id 是空的，只有重读之后才知道它叫什么；绑定按
       // 地址对回去，否则「新建端点 + 同一帧里把它绑给对话」保存完会显示成
@@ -343,6 +374,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         return next;
       });
       onSaved();
+      toast.success("连接配置已保存。");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -382,86 +414,170 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         <div className="space-y-3">
           {cards.map((card, index) => {
             const models = card.models;
+            const bound = lanes
+              ? LANES.filter((lane) => lanes[lane.id].endpointId === card.id).map(
+                  (lane) => lane.label,
+                )
+              : [];
+            const keyText = card.clearKey
+              ? "保存后清除密钥"
+              : card.key_set
+                ? "密钥已保存"
+                : card.api_key !== ""
+                  ? "密钥待保存"
+                  : "未设置密钥";
             return (
               <div
                 key={card.id}
                 data-testid={`endpoint-card-${index}`}
                 className="space-y-2 rounded-lg border border-border/60 p-3"
               >
-                <div className="flex items-end gap-2">
-                  <div className="w-40 space-y-1">
-                    <Label className="text-[10px] text-muted-foreground">名称</Label>
-                    <Input
-                      aria-label={`端点 ${index + 1} 名称`}
-                      value={card.name}
-                      onChange={(e) => change(index, { name: e.target.value })}
-                      placeholder="OpenAI 官方"
-                      className="h-8 text-xs"
-                    />
+                {card.expanded ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted-foreground">端点 {index + 1}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`收起端点 ${index + 1}`}
+                      onClick={() => toggleView(index, { expanded: false })}
+                    >
+                      收起
+                    </Button>
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <Label className="text-[10px] text-muted-foreground">接口地址</Label>
-                    <Input
-                      aria-label={`端点 ${index + 1} 接口地址`}
-                      value={card.base_url}
-                      onChange={(e) => change(index, { base_url: e.target.value })}
-                      placeholder="https://…/v1"
-                      className="h-8 text-xs"
-                    />
+                ) : (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium">
+                        {card.name || "未命名端点"}
+                        <span className="ml-2 text-[10px] font-normal text-muted-foreground">
+                          {card.base_url || "未填接口地址"}
+                        </span>
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-muted-foreground">
+                        {keyText}
+                        {bound.length > 0 ? ` · 已绑定：${bound.join("、")}` : " · 未绑定通道"}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`展开端点 ${index + 1}`}
+                      onClick={() => toggleView(index, { expanded: true })}
+                    >
+                      编辑
+                    </Button>
                   </div>
-                </div>
+                )}
 
-                <div className="flex items-end gap-2">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <Label className="text-[10px] text-muted-foreground">密钥</Label>
-                    <Input
-                      aria-label={`端点 ${index + 1} 密钥`}
-                      value={card.api_key}
-                      onChange={(e) => change(index, { api_key: e.target.value, clearKey: false })}
-                      disabled={card.clearKey}
-                      placeholder="本地服务可留空"
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void probe(index)}
-                    disabled={card.probe.kind === "running"}
-                  >
-                    {card.probe.kind === "running" ? "获取中…" : "获取模型列表"}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => removeCard(index)}
-                  >
-                    删除端点
-                  </Button>
-                </div>
+                {card.expanded ? (
+                  <>
+                    <div className="flex items-end gap-2">
+                      <div className="w-40 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">名称</Label>
+                        <Input
+                          aria-label={`端点 ${index + 1} 名称`}
+                          value={card.name}
+                          onChange={(e) => change(index, { name: e.target.value })}
+                          placeholder="OpenAI 官方"
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">接口地址</Label>
+                        <Input
+                          aria-label={`端点 ${index + 1} 接口地址`}
+                          value={card.base_url}
+                          onChange={(e) => change(index, { base_url: e.target.value })}
+                          placeholder="https://…/v1"
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                    </div>
 
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-[11px] text-muted-foreground" role="status">
-                    {probeSummary(card)}
-                  </p>
-                  {card.api_key !== "" || card.clearKey ? (
-                    <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <input
-                        type="checkbox"
-                        aria-label={`端点 ${index + 1} 清除密钥`}
-                        checked={card.clearKey}
-                        onChange={(e) => change(index, { clearKey: e.target.checked })}
-                        className="size-3 accent-primary"
-                      />
-                      清除已保存的密钥
-                    </label>
-                  ) : null}
-                </div>
+                    <div className="flex items-end gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">密钥</Label>
+                        <div className="flex items-center gap-1">
+                          <Input
+                            aria-label={`端点 ${index + 1} 密钥`}
+                            type={card.reveal_key ? "text" : "password"}
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={card.api_key}
+                            onChange={(e) =>
+                              change(index, { api_key: e.target.value, clearKey: false })
+                            }
+                            disabled={card.clearKey}
+                            placeholder={
+                              card.clearKey
+                                ? "保存后清除"
+                                : card.key_set
+                                  ? "已保存密钥，留空表示不改"
+                                  : "本地服务可留空"
+                            }
+                            className="h-8 text-xs"
+                          />
+                          {card.api_key !== "" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="size-8 shrink-0 p-0"
+                              aria-label={`${card.reveal_key ? "隐藏" : "显示"}端点 ${index + 1} 密钥`}
+                              onClick={() => toggleView(index, { reveal_key: !card.reveal_key })}
+                            >
+                              {card.reveal_key ? (
+                                <EyeOff className="size-3.5" />
+                              ) : (
+                                <Eye className="size-3.5" />
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void probe(index)}
+                        disabled={card.probe.kind === "running"}
+                      >
+                        {card.probe.kind === "running" ? "获取中…" : "获取模型列表"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => removeCard(index)}
+                      >
+                        删除端点
+                      </Button>
+                    </div>
 
-                {models.length > 0 ? (
-                  <p className="text-[11px] text-muted-foreground">{models.join("、")}</p>
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[11px] text-muted-foreground" role="status">
+                        {probeSummary(card)}
+                      </p>
+                      {card.key_set || card.api_key !== "" || card.clearKey ? (
+                        <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <input
+                            type="checkbox"
+                            aria-label={`端点 ${index + 1} 清除密钥`}
+                            checked={card.clearKey}
+                            onChange={(e) => change(index, { clearKey: e.target.checked })}
+                            className="size-3 accent-primary"
+                          />
+                          清除已保存的密钥
+                        </label>
+                      ) : null}
+                    </div>
+
+                    {models.length > 0 ? (
+                      <p className="text-[11px] text-muted-foreground">{models.join("、")}</p>
+                    ) : null}
+                  </>
                 ) : null}
               </div>
             );
