@@ -1949,6 +1949,28 @@ fn heard_when_user_spoke(
     }
 }
 
+/// 这个角色能不能回答本轮这句用户话。
+///
+/// 新说的话按「说出时谁在场」判（[`heard_when_user_spoke`]）。**重答一句旧话**
+/// （`/retry`、`/edit`、`/continue`）按「此刻谁在场」判：那句话的位置是旧的，
+/// 按它判，之后才到场的人永远进不了池子 —— owner 2026-12-08 实测：米迦勒
+/// 已经和用户同场，重发 / 接着说仍然只得到「此刻没有可回应的角色」。用户按
+/// 重发就是在此刻把这句话再说一遍，所以听众是此刻在场的人；当时听见、后来
+/// 离开的人不再接话（owner 认可这个代价）。
+fn can_answer_line(
+    rejudge_now: bool,
+    character: &CharacterId,
+    user_turn: Option<&dio_core::transcript::TurnRecord>,
+    trail: Option<&dio_core::memory::SceneTrail>,
+    player_pos: Option<&CharacterPosition>,
+    listener: Option<&CharacterPosition>,
+) -> bool {
+    if rejudge_now {
+        return dio_core::session::position::hears_now(player_pos, listener);
+    }
+    heard_when_user_spoke(character, user_turn, trail, player_pos, listener)
+}
+
 /// The `@note` text for a round nobody answered, if that round ended because
 /// the candidate pool was empty and the user asked for the notice.
 ///
@@ -3663,6 +3685,10 @@ where
         //  only drives the round. `None` means "an ordinary turn": the user's
         //  line is written and answered as usual.
         let mut redone: Option<(String, TurnId)> = None;
+        //  这一轮是不是在**重答**一句旧话（`/retry`、`/edit`、`/continue`）。
+        //  是的话，谁听得见按此刻的站位判，见 [`can_answer_line`]。提案恢复行
+        //  不算：它接的是同一刻还没答完的那一轮。
+        let mut rejudge_now = false;
 
         //  提案恢复后的两个调度指令。都只活这一回合：
         //  `forced_speaker` 用于保存导演提案后由新角色答这一回合；
@@ -3792,6 +3818,7 @@ where
                     //  user has to ask a second time to be answered is a
                     //  rewrite that did not do its job.
                     redone = Some((rest.to_owned(), TurnId::new(outcome.user_turn_id)));
+                    rejudge_now = true;
                 }
                 Err(e) => {
                     writeln!(out, "改写失败：{e}").map_err(io_failed)?;
@@ -3858,6 +3885,7 @@ where
                     report_stranded(out, &outcome.stranded)?;
                     //  Same as `/edit`: the round is spoken again right away.
                     redone = Some((body, TurnId::new(outcome.user_turn_id)));
+                    rejudge_now = true;
                 }
                 Err(e) => {
                     writeln!(out, "重发失败：{e}").map_err(io_failed)?;
@@ -3876,9 +3904,9 @@ where
         //    `UserMessage`；否则上下文窗口会看到一句他没说过的话，而那一轮的
         //    「你这个回合说了什么」也就成了假话。
         //
-        //  复用上一轮那条用户话的 id（`redone`）就够了：模型拿到的上下文与上一轮
-        //  完全一样（同一句话、同一批在当时听得见的人），只是这次没有撤回，新台词
-        //  接在后面。
+        //  复用上一轮那条用户话的 id（`redone`）就够了：模型拿到的是同一句话，
+        //  只是这次没有撤回，新台词接在后面。谁能接话按**此刻**在场判（见
+        //  [`can_answer_line`]）：那句话之后才到场的人也能接着往下说。
         //
         //  轮次照常 +1（`round_counted` 那段与普通回合同一条路径）：一轮对话真的
         //  发生了 ——「有人说了一轮话」和「用户打了一句话」是两件事，计数记的是
@@ -3915,6 +3943,7 @@ where
             writeln!(out).map_err(io_failed)?;
             writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
             redone = Some((body, TurnId::new(user_turn_id)));
+            rejudge_now = true;
         }
 
         //  /lore <character-id> [@file | text] — put one character back on
@@ -4497,7 +4526,8 @@ where
                         return false;
                     }
                     let listener = kernel.position(id).ok();
-                    heard_when_user_spoke(
+                    can_answer_line(
+                        rejudge_now,
                         id,
                         user_echo.as_ref(),
                         listening_trails.get(id),
@@ -10136,6 +10166,59 @@ mod tests {
         assert!(
             !heard_when_user_spoke(&character, None, None, Some(&here), Some(&elsewhere)),
             "旧判据仍然区分两个场景"
+        );
+    }
+
+    /// owner 2026-12-08：用户说那句话时米迦勒在别处，之后才来到同一场景。
+    /// 重发 / 改写 / 接着说重答的是那句旧话，按此刻判 —— 米迦勒能接；新说的话
+    /// 仍按说出时判，它听不见。
+    #[test]
+    fn a_redone_line_is_heard_by_whoever_is_present_now() {
+        let character = CharacterId::new("char_00000001");
+        let house = CharacterPosition::new("人间", "荒野", "荒废古宅");
+        let record = a_user_line(3, "人间/荒野/荒废古宅");
+        // 移动记在第 3 条之后：那句话说出时它还不在古宅。
+        let trail = dio_core::memory::SceneTrail::new(
+            vec![
+                (1, "天界/云海/圣殿".to_owned(), true),
+                (3, "人间/荒野/荒废古宅".to_owned(), true),
+            ],
+            "人间/荒野/荒废古宅",
+        );
+
+        assert!(
+            !can_answer_line(
+                false,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                Some(&house)
+            ),
+            "新说的话：说出时不在场就没听见"
+        );
+        assert!(
+            can_answer_line(
+                true,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                Some(&house)
+            ),
+            "重答旧话：此刻同场就能接"
+        );
+        let elsewhere = CharacterPosition::new("天界", "云海", "圣殿");
+        assert!(
+            !can_answer_line(
+                true,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                Some(&elsewhere)
+            ),
+            "重答旧话：此刻不在场的人照样接不了"
         );
     }
 

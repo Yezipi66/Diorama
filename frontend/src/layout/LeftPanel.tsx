@@ -11,6 +11,7 @@ import { judgePresence, type Placement } from "./presence";
 import { projectSceneTree, SceneTreeList } from "./sceneTree";
 import { CONTENT_TEXT } from "./textTokens";
 import { resolveThemeColor } from "./themeColor";
+import { useSquareAvatar } from "../character/useSquareAvatar";
 import {
   filterRoster,
   healthLampClass,
@@ -533,7 +534,7 @@ function PresenceStrip({
       {rows.map(({ entry, size, dim, ring }) => (
         <div key={entry.character_id} className="flex flex-col items-center gap-1">
           <div
-            className={`flex items-center justify-center rounded-full bg-muted font-medium ${
+            className={`flex items-center justify-center overflow-hidden rounded-full bg-muted font-medium ${
               dim ? "opacity-50" : ""
             }`}
             style={{
@@ -544,7 +545,11 @@ function PresenceStrip({
             }}
             title={entry.name ?? entry.character_id}
           >
-            {(entry.name ?? entry.character_id).slice(0, 1)}
+            <PresenceAvatar
+              characterId={entry.character_id}
+              name={entry.name ?? entry.character_id}
+              size={size}
+            />
           </div>
           {entry.name ? (
             <span className={`max-w-[72px] truncate ${CONTENT_TEXT} text-muted-foreground`}>
@@ -554,6 +559,31 @@ function PresenceStrip({
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * 在场 strip 里的一个头像：用截好的 1:1 头像（与聊天同源），圆形裁切；
+ * 还没截过头像的角色回落首字。
+ */
+function PresenceAvatar({
+  characterId,
+  name,
+  size,
+}: {
+  characterId: string;
+  name: string;
+  size: number;
+}) {
+  const src = useSquareAvatar(characterId);
+  if (!src) return <>{name.slice(0, 1)}</>;
+  return (
+    <img
+      src={src}
+      alt={name}
+      className="rounded-full object-cover"
+      style={{ width: size, height: size }}
+    />
   );
 }
 
