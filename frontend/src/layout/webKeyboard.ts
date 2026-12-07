@@ -1,5 +1,5 @@
 /**
- * 网页层的软键盘让位：安卓以外的平台（Windows / Linux 触屏、浏览器）。
+ * 网页层的软键盘让位：安卓以外的平台（Windows 触屏，以及浏览器）。
  *
  * # 为什么需要它
  *
@@ -11,15 +11,16 @@
  *
  * 所以这里同样落成 `--ime-bottom`，组件已经在读它，不用分平台写第二套。
  *
- * # 两条路
+ * # 只用 visualViewport，不用 VirtualKeyboard API
  *
- * 1. **VirtualKeyboard API**（Chromium 94+，Windows / ChromeOS 有，Linux、Mac 没有）：
- *    `overlaysContent = true` 让视口不再被缩，`geometrychange` 给出键盘矩形，
- *    和安卓的「键盘盖在界面上、自己让」同一种模型。
- * 2. **visualViewport 兜底**：键盘只缩可视视口时，`innerHeight` 与可视视口底边
- *    之差就是被盖住的高度。捏合缩放也会缩可视视口，所以 `scale ≠ 1` 时不算。
+ * VirtualKeyboard API 要先设 `overlaysContent = true`，而这一设会让浏览器
+ * **不再缩可视视口** —— 之后键盘高度只剩 `geometrychange` 一个来源。WebView2
+ * 上有过这个事件恒报 0 的反馈（MicrosoftEdge/WebView2Feedback#2663），一旦
+ * 它不可靠，连 visualViewport 兜底也一并被关掉，键盘照样盖住界面。
+ * 不碰它，默认行为下可视视口会缩，差值就是键盘高度。
  *
- * 没有键盘的桌面上两条路的值都是 0，`--ime-bottom` 保持 0，什么都不变。
+ * Linux（WebKitGTK）上屏幕键盘多半是独立窗口，未必缩可视视口，这里量到的
+ * 可能恒为 0；未真机确认。无键盘的桌面上值恒为 0，什么都不变。
  */
 
 /** 可视视口底边以下被盖住的高度（CSS px）。缩放中、或量不到时返回 0。 */
@@ -35,11 +36,6 @@ export function occludedBottom(
   return covered > 40 ? Math.round(covered) : 0;
 }
 
-type VirtualKeyboardLike = EventTarget & {
-  overlaysContent: boolean;
-  boundingRect: DOMRectReadOnly;
-};
-
 function setImeBottom(px: number): void {
   document.documentElement.style.setProperty("--ime-bottom", `${Math.max(0, Math.round(px))}px`);
 }
@@ -49,36 +45,6 @@ function setImeBottom(px: number): void {
  * 返回卸载函数，给测试用。
  */
 export function installWebKeyboard(): () => void {
-  const vk = (navigator as Navigator & { virtualKeyboard?: VirtualKeyboardLike }).virtualKeyboard;
-
-  if (vk) {
-    try {
-      vk.overlaysContent = true;
-    } catch {
-      // 某些宿主（早期 WebView2）设不上；落到下面的 visualViewport 路径。
-    }
-  }
-
-  if (vk && vk.overlaysContent) {
-    const onGeometry = () => {
-      const r = vk.boundingRect;
-      // 浮动键盘不贴底：只让出它压在视口底部的那一段。
-      const covered = r.height > 0 ? Math.max(0, window.innerHeight - r.y) : 0;
-      setImeBottom(Math.min(covered, r.height));
-    };
-    vk.addEventListener("geometrychange", onGeometry);
-    onGeometry();
-    return () => {
-      vk.removeEventListener("geometrychange", onGeometry);
-      try {
-        vk.overlaysContent = false;
-      } catch {
-        // 无所谓
-      }
-      setImeBottom(0);
-    };
-  }
-
   const vv = window.visualViewport;
   if (!vv) return () => {};
 

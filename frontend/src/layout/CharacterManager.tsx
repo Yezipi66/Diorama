@@ -403,7 +403,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           speciesHint: genForm.speciesHint.trim() || undefined,
         });
         setNotice("角色卡已生成，可以在「角色卡提案」里查看后保存");
-        toast.success("角色卡已生成，请在「角色卡提案」里查看后保存。");
+        toast.success("角色卡已生成，可在「角色卡提案」里查看后保存。");
         setGenFormOpen(false);
         // 面板挂载时读一次清单；用 key 重挂让它看到新生成的那一条。
         setProposalKey((k) => k + 1);
@@ -434,13 +434,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
         const name = proposal.card?.core?.name;
         setNotice(
           name
-            ? `已生成提案：${name}，请在「角色卡提案」中审批`
-            : "已提交生成请求，请在「角色卡提案」中点「生成」",
+            ? `已生成提案：${name}，可在「角色卡提案」中审批`
+            : "已提交生成请求，在「角色卡提案」中点「生成」后开始",
         );
         toast.success(
           name
-            ? `已生成角色卡提案：${name}，请在「角色卡提案」里审批。`
-            : "已提交生成请求，请在「角色卡提案」里点「生成」。",
+            ? `已生成角色卡提案：${name}，可在「角色卡提案」里审批。`
+            : "已提交生成请求，在「角色卡提案」里点「生成」后开始。",
         );
         setGenFormOpen(false);
         setProposalPanelOpen(true);

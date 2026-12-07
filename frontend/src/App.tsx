@@ -43,6 +43,20 @@ import {
 import { toast } from "sonner";
 
 /**
+ * 三个管理页（角色 / 世界设定 / 场景）的遮罩。内边距让出系统栏与软键盘，
+ * 面板高度按 `100%` 取剩下的区域 —— 用 `vh` 的话键盘弹起时面板不缩，
+ * 下半截（保存按钮、正在编辑的字段）被键盘盖住。
+ */
+const MANAGER_BACKDROP: CSSProperties = {
+  background: "rgb(0 0 0 / 0.5)",
+  paddingTop: "var(--safe-top)",
+  paddingLeft: "var(--safe-left)",
+  paddingRight: "var(--safe-right)",
+  paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
+  boxSizing: "border-box",
+};
+
+/**
  * 应用入口。
  *
  * 会话 id 来自后端的 get_chat_status —— 不是猜 list_sessions 的第一个。
@@ -58,18 +72,6 @@ import { toast } from "sonner";
  * 切换世界 = 切会话：**先停子进程再切**，且**仅在角色正在生成回复时**
  * 二次确认（裁决 #11 第 2 条）。
  */
-/**
- * 三个管理页（角色 / 世界设定 / 场景）的遮罩。内边距让出系统栏与软键盘，
- * 面板高度按 `100%` 取剩下的区域 —— 用 `vh` 的话键盘弹起时面板不缩，
- * 下半截（保存按钮、正在编辑的字段）被键盘盖住。
- */
-const MANAGER_BACKDROP: CSSProperties = {
-  background: "rgb(0 0 0 / 0.5)",
-  paddingTop: "var(--safe-top)",
-  paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
-  boxSizing: "border-box",
-};
-
 export default function App() {
   const { prefs: appearance } = useAppearancePrefs();
   useEffect(() => {

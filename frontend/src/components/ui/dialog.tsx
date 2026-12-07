@@ -70,6 +70,9 @@ function DialogContent({
         )}
         {...props}
       >
+        {/* 根上的 `overflow-y-auto` 只是兜底（小屏 + 键盘把短表单挤出可视区时还能滚到）。
+            长内容的弹窗要让正文区自己滚（见 HeartbeatLanes / RetryPanel）：根一滚，
+            下面这个 absolute 的关闭按钮就跟着内容滚走了。 */}
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close

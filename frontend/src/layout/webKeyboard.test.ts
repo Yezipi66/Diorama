@@ -27,29 +27,51 @@ describe("occludedBottom", () => {
 
 describe("installWebKeyboard", () => {
   let uninstall: (() => void) | null = null;
+  const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
   afterEach(() => {
     uninstall?.();
     uninstall = null;
+    if (original) Object.defineProperty(window, "visualViewport", original);
+    else delete (window as { visualViewport?: unknown }).visualViewport;
+  });
+
+  function fakeViewport(height: number) {
+    const vv = Object.assign(new EventTarget(), { height, offsetTop: 0, scale: 1 });
+    Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
+    return vv;
+  }
+
+  it("writes the covered strip into --ime-bottom as the visual viewport shrinks and grows", () => {
+    const h = window.innerHeight;
+    const vv = fakeViewport(h);
+    uninstall = installWebKeyboard();
+    expect(ime()).toBe("0px");
+
+    vv.height = h - 300;
+    vv.dispatchEvent(new Event("resize"));
+    expect(ime()).toBe("300px");
+
+    vv.height = h;
+    vv.dispatchEvent(new Event("resize"));
+    expect(ime()).toBe("0px");
+  });
+
+  it("does not touch the VirtualKeyboard API, so the visual viewport keeps shrinking", () => {
+    const vk = { overlaysContent: false };
+    Object.defineProperty(navigator, "virtualKeyboard", { value: vk, configurable: true });
+    fakeViewport(window.innerHeight);
+    uninstall = installWebKeyboard();
+    expect(vk.overlaysContent).toBe(false);
     delete (navigator as { virtualKeyboard?: unknown }).virtualKeyboard;
   });
 
-  it("writes the VirtualKeyboard height into --ime-bottom and clears it on hide", () => {
-    const vk = Object.assign(new EventTarget(), {
-      overlaysContent: false,
-      boundingRect: new DOMRectReadOnly(0, 0, 0, 0),
-    });
-    Object.defineProperty(navigator, "virtualKeyboard", { value: vk, configurable: true });
+  it("clears --ime-bottom on uninstall", () => {
+    const vv = fakeViewport(window.innerHeight - 300);
     uninstall = installWebKeyboard();
-    expect(vk.overlaysContent).toBe(true);
-    expect(ime()).toBe("0px");
-
-    const h = window.innerHeight;
-    vk.boundingRect = new DOMRectReadOnly(0, h - 300, 1000, 300);
-    vk.dispatchEvent(new Event("geometrychange"));
     expect(ime()).toBe("300px");
-
-    vk.boundingRect = new DOMRectReadOnly(0, 0, 0, 0);
-    vk.dispatchEvent(new Event("geometrychange"));
+    uninstall();
+    uninstall = null;
     expect(ime()).toBe("0px");
+    void vv;
   });
 });
