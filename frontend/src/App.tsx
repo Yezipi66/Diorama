@@ -474,7 +474,7 @@ export default function App() {
             style={{
               // 左列表 220，详情区占其余宽度。
               // 面板 1180 × 860：详情区按三列排字段时有富余。
-              width: "min(1180px, 94vw)",
+              width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
@@ -508,7 +508,7 @@ export default function App() {
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              width: "min(1180px, 94vw)",
+              width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
@@ -536,7 +536,7 @@ export default function App() {
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              width: "min(1180px, 94vw)",
+              width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
