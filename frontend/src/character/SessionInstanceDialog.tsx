@@ -198,12 +198,12 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
 
   return (
     <div
-      className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/60"
+      className="fixed inset-0 z-[1500] box-border flex items-center justify-center bg-black/60 pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] pb-[calc(var(--safe-bottom)+var(--ime-bottom))]"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[88vh] w-[640px] max-w-[92vw] overflow-y-auto rounded-xl border border-border bg-card p-4 text-foreground shadow-2xl"
+        className="max-h-[calc(100%-1rem)] w-[640px] max-w-[calc(100%-1rem)] overflow-y-auto rounded-xl border border-border bg-card p-4 text-foreground shadow-2xl"
       >
         <div className="mb-3 flex items-center gap-2">
           <Layers className="size-4 text-muted-foreground" />

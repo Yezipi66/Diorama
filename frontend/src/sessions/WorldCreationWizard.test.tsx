@@ -148,7 +148,7 @@ describe("新建世界四步向导", () => {
     renderWizard();
     await screen.findByLabelText("世界名称");
     const shell = document.querySelector('[data-slot="dialog-content"]');
-    expect(shell?.className).toContain("h-[min(860px,90vh)]");
+    expect(shell?.className).toContain("sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))]");
     expect(shell?.className).toContain("sm:w-[min(1180px,94vw)]");
     // DialogContent 基础类带 sm:max-w-lg；这里必须是同变体，否则大屏仍被压成窄版。
     expect(shell?.className).toContain("sm:max-w-none");

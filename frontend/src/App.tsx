@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
@@ -41,6 +41,20 @@ import {
   AlertDialogTitle,
 } from "./components/ui/alert-dialog";
 import { toast } from "sonner";
+
+/**
+ * 三个管理页（角色 / 世界设定 / 场景）的遮罩。内边距让出系统栏与软键盘，
+ * 面板高度按 `100%` 取剩下的区域 —— 用 `vh` 的话键盘弹起时面板不缩，
+ * 下半截（保存按钮、正在编辑的字段）被键盘盖住。
+ */
+const MANAGER_BACKDROP: CSSProperties = {
+  background: "rgb(0 0 0 / 0.5)",
+  paddingTop: "var(--safe-top)",
+  paddingLeft: "var(--safe-left)",
+  paddingRight: "var(--safe-right)",
+  paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
+  boxSizing: "border-box",
+};
 
 /**
  * 应用入口。
@@ -453,15 +467,15 @@ export default function App() {
       {characterManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgb(0 0 0 / 0.5)" }}
+          style={MANAGER_BACKDROP}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
               // 左列表 220，详情区占其余宽度。
               // 面板 1180 × 860：详情区按三列排字段时有富余。
-              width: "min(1180px, 94vw)",
-              height: "min(860px, 90vh)",
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
@@ -489,13 +503,13 @@ export default function App() {
       {lorebookManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgb(0 0 0 / 0.5)" }}
+          style={MANAGER_BACKDROP}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              width: "min(1180px, 94vw)",
-              height: "min(860px, 90vh)",
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
@@ -517,13 +531,13 @@ export default function App() {
       {sceneManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgb(0 0 0 / 0.5)" }}
+          style={MANAGER_BACKDROP}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              width: "min(1180px, 94vw)",
-              height: "min(860px, 90vh)",
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",

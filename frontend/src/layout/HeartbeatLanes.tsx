@@ -274,10 +274,12 @@ function LaneDetailDialog({
 
   return (
     <Dialog open={laneId !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[80vh] max-w-lg overflow-y-auto">
+      <DialogContent className="flex max-h-[calc(80dvh-var(--ime-bottom))] max-w-lg flex-col overflow-hidden sm:max-h-[calc(80dvh-var(--ime-bottom))]">
         <DialogHeader>
           <DialogTitle className="text-sm">{laneName} · 处理详情</DialogTitle>
         </DialogHeader>
+        {/* 只让正文滚：滚 DialogContent 本身会把右上角的关闭按钮一起滚走。 */}
+        <div className="-mx-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6">
 
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
         {!error && !detail ? (
@@ -365,6 +367,7 @@ function LaneDetailDialog({
             ) : null}
           </div>
         ) : null}
+        </div>
       </DialogContent>
     </Dialog>
   );

@@ -491,7 +491,8 @@ export function ThreeColumn({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
+    // 宽屏也读 `--ime-bottom`：Windows 平板的触摸键盘同样是盖在界面上的。
+    <div className="flex min-h-0 flex-1 overflow-hidden pb-[var(--ime-bottom)]">
       {/* 左栏 */}
       {leftVisible ? (
         <aside
