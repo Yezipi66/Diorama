@@ -100,7 +100,7 @@ const WIZARD_SHELL = {
   // 只减高度而不改锚点的话，矮下来的框会在窗口里重新居中，下半截照样被
   // 键盘盖住。桌面恢复居中那一套。
   content:
-    "top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[50%] sm:h-[min(860px,90vh)] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]",
+    "top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]",
   header: "shrink-0 px-8 pt-7 pb-4",
   steps: "shrink-0 border-b border-border/60 px-8 pb-5",
   body: "min-h-0 flex-1 overflow-y-auto px-8 py-6",
@@ -703,7 +703,7 @@ function LoreEditor({
       }}
     >
       <DialogContent
-        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[50%] sm:h-[min(680px,90vh)] sm:max-w-4xl sm:translate-y-[-50%]"
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(680px,calc(90dvh-var(--ime-bottom)))] sm:max-w-4xl sm:translate-y-[-50%]"
         showCloseButton={false}
       >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">
@@ -1085,7 +1085,7 @@ function SceneEditor({
       }}
     >
       <DialogContent
-        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[50%] sm:h-[min(680px,90vh)] sm:max-w-4xl sm:translate-y-[-50%]"
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(680px,calc(90dvh-var(--ime-bottom)))] sm:max-w-4xl sm:translate-y-[-50%]"
         showCloseButton={false}
       >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">

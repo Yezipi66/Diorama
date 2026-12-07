@@ -602,7 +602,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         ref={contentRef}
-        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[50%] sm:h-[min(860px,90vh)] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]"
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]"
       >
         <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
           <DialogTitle>设置</DialogTitle>

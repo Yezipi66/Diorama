@@ -318,6 +318,10 @@ export function PortraitManagerModal({
         alignItems: "center",
         justifyContent: "center",
         background: "rgb(0 0 0 / 0.6)",
+        // 让出系统栏与软键盘；面板 maxHeight 按 100% 取剩下的区域。
+        paddingTop: "var(--safe-top)",
+        paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
+        boxSizing: "border-box",
       }}
       onClick={requestClose}
     >
@@ -326,7 +330,7 @@ export function PortraitManagerModal({
         style={{
           width: 680,
           maxWidth: "92vw",
-          maxHeight: "88vh",
+          maxHeight: "calc(100% - 1rem)",
           overflowY: "auto",
           background: "var(--background)",
           border: "1px solid var(--border)",

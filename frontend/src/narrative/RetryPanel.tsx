@@ -153,7 +153,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
-      <DialogContent className="grid max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[560px]">
+      <DialogContent className="grid max-h-[calc(85dvh-var(--ime-bottom))] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>修改这句台词</DialogTitle>
           <DialogDescription>

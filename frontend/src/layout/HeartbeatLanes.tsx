@@ -274,7 +274,7 @@ function LaneDetailDialog({
 
   return (
     <Dialog open={laneId !== null} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[80vh] max-w-lg overflow-y-auto">
+      <DialogContent className="max-h-[calc(80dvh-var(--ime-bottom))] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-sm">{laneName} · 处理详情</DialogTitle>
         </DialogHeader>
