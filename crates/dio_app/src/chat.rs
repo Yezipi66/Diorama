@@ -967,13 +967,13 @@ impl AttachLine {
 /// 2026-12-08 安卓现场：一句话发出去，角色要先查自己的状态、看看周围，再
 /// 开口；中间几轮工具调用屏幕上只有三个点，限流重试时更是什么都没有，用户
 /// 只觉得角色「怎么也回答不出来」。这一行把进度说出来，由前端翻成故事里的
-/// 话（「米迦勒环顾四周…」），从不把工具名给人看。
+/// 话（「我环顾四周…」），从不把工具名给人看。
 ///
 /// | kind | detail | 何时 |
 /// |---|---|---|
 /// | `start` | — | 刚选中说话人 |
 /// | `recall` | — | 检索记忆 |
-/// | `tool` | 工具名 | 执行一次工具调用 |
+/// | `tool` | 工具名 [对方性别] | 执行一次工具调用；打量某人时带上那人卡上的性别，前端用他/她/TA |
 /// | `compose` | — | 工具结果回来后，再请求一次模型 |
 /// | `retry` | `n/max 等待毫秒 原因` | 传输层退避重试前 |
 /// | `error` | 原因 | 这一轮请求最终失败 |
@@ -990,6 +990,27 @@ fn gender_key(gender: &dio_core::character_card::Gender) -> &'static str {
         Gender::Neutral => "neutral",
         Gender::Unspecified => "unspecified",
     }
+}
+
+/// 进度行里「对方」的性别：只有打量某人（`observe_target`）说到别人。
+/// 对方是玩家就用玩家卡的性别，是在场角色就用那张卡的；认不出就不带。
+fn phase_target_gender(
+    call: &crate::tool_call::ToolCall,
+    user: &CharacterId,
+    persona_gender: &'static str,
+    characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+) -> Option<&'static str> {
+    if call.name != "observe_target" {
+        return None;
+    }
+    let target = call.arg_str("target_id")?.trim();
+    if target == user.as_str() {
+        return Some(persona_gender);
+    }
+    characters
+        .iter()
+        .find(|(id, _, _, _)| id.as_str() == target)
+        .map(|(_, card, _, _)| gender_key(&card.core.gender))
 }
 
 /// 给人看的失败原因：短、中文、不带任何提供方原文（原文可能回显请求）。
@@ -2203,6 +2224,7 @@ where
         ))
     })?;
     let persona_name = persona.card.core.name.clone();
+    let persona_gender = gender_key(&persona.card.core.gender);
 
     let resolved = resolve_session(&repo, args)?;
     let created_world =
@@ -5967,7 +5989,11 @@ where
                         }};
                     }
                     for call in &calls {
-                        writeln!(out, "{phase_head} tool {}", call.name).map_err(io_failed)?;
+                        match phase_target_gender(call, &args.user, persona_gender, &characters) {
+                            Some(g) => writeln!(out, "{phase_head} tool {} {g}", call.name),
+                            None => writeln!(out, "{phase_head} tool {}", call.name),
+                        }
+                        .map_err(io_failed)?;
                         let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
                         //  A successful self-state action is an instruction to
                         // the engine, not text for the transcript. Intercept it

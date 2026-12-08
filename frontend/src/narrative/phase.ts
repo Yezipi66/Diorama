@@ -13,39 +13,46 @@ export interface PhaseView {
   tone: PhaseTone;
 }
 
-/** 开场那句，按卡上的性别分组。 */
+/**
+ * 故事里的进度一律用「我」：这是说话角色自己的动作，名字已经画在旁边。
+ * 说到别人（打量某人）时，按那个人卡上的性别用他、她或 TA。
+ *
+ * 开场那句按说话角色的性别分组。
+ */
 const OPENERS: Record<string, string[]> = {
-  female: ["{name}轻轻抬起眼…", "{name}微微侧过头…", "{name}抿了抿唇…"],
-  male: ["{name}沉默了片刻…", "{name}略一沉吟…", "{name}缓缓抬起眼…"],
-  neutral: ["{name}停顿了一下…", "{name}若有所思…", "{name}正要开口…"],
+  female: ["我轻轻抬起眼…", "我微微侧过头…", "我抿了抿唇…"],
+  male: ["我沉默了片刻…", "我略一沉吟…", "我缓缓抬起眼…"],
+  neutral: ["我停顿了一下…", "我若有所思…", "我正要开口…"],
 };
 
-/** 工具名到故事里的动作。没列出的工具用 `TOOL_FALLBACK`。 */
+/** 工具名到故事里的动作。`{them}` 换成对方的人称。没列出的工具用 `TOOL_FALLBACK`。 */
 const TOOL_PHRASES: Record<string, string> = {
-  perceive_nearby: "{name}环顾四周…",
-  observe_target: "{name}打量着对方…",
-  listen_to: "{name}侧耳细听…",
-  get_own_state: "{name}理了理思绪…",
-  get_own_card: "{name}理了理思绪…",
-  recall_memories: "{name}在回想往事…",
-  recall_world_lorebook: "{name}想起世间的旧闻…",
-  mark_for_memory: "{name}把此刻默默记下…",
-  write_own_memory: "{name}把此刻默默记下…",
-  set_own_position: "{name}挪动了位置…",
-  reconsider_the_world: "{name}重新打量周遭…",
+  perceive_nearby: "我环顾四周…",
+  observe_target: "我打量着{them}…",
+  listen_to: "我侧耳细听…",
+  get_own_state: "我理了理思绪…",
+  get_own_card: "我理了理思绪…",
+  recall_memories: "我在回想往事…",
+  recall_world_lorebook: "我想起世间的旧闻…",
+  mark_for_memory: "我把此刻默默记下…",
+  write_own_memory: "我把此刻默默记下…",
+  set_own_position: "我挪了挪位置…",
+  reconsider_the_world: "我重新打量周遭…",
 };
-const TOOL_FALLBACK = "{name}留意着周遭…";
-const RECALL = "{name}在回想往事…";
-const COMPOSE = "{name}正要开口…";
+const TOOL_FALLBACK = "我留意着周遭…";
+const RECALL = "我在回想往事…";
+const COMPOSE = "我正要开口…";
 
-function fill(pattern: string, name: string): string {
-  return pattern.split("{name}").join(name);
+/** 对方的人称：卡上的性别；不知道是谁就说「对方」。 */
+const PRONOUNS: Record<string, string> = { female: "她", male: "他", neutral: "TA" };
+
+function pronoun(gender: string | undefined): string {
+  return (gender && PRONOUNS[gender]) || "对方";
 }
 
 /** 开场句的挑选：`pick` 给 [0,1) 的数，测试里传定值。 */
 export function phaseView(
   event: SpeakerPhaseEvent,
-  name: string,
   pick: () => number = Math.random,
 ): PhaseView | null {
   const detail = event.detail ?? "";
@@ -53,14 +60,18 @@ export function phaseView(
     case "start": {
       const pool = OPENERS[event.gender] ?? OPENERS.neutral;
       const index = Math.min(pool.length - 1, Math.floor(pick() * pool.length));
-      return { text: fill(pool[index], name), tone: "story" };
+      return { text: pool[index], tone: "story" };
     }
     case "recall":
-      return { text: fill(RECALL, name), tone: "story" };
-    case "tool":
-      return { text: fill(TOOL_PHRASES[detail.trim()] ?? TOOL_FALLBACK, name), tone: "story" };
+      return { text: RECALL, tone: "story" };
+    case "tool": {
+      // detail：`工具名 [对方性别]`
+      const [tool, targetGender] = detail.trim().split(/\s+/);
+      const pattern = TOOL_PHRASES[tool] ?? TOOL_FALLBACK;
+      return { text: pattern.split("{them}").join(pronoun(targetGender)), tone: "story" };
+    }
     case "compose":
-      return { text: fill(COMPOSE, name), tone: "story" };
+      return { text: COMPOSE, tone: "story" };
     case "retry": {
       // detail：`n/max 等待毫秒 原因`
       const [attempt, delayMs, ...reason] = detail.split(" ");

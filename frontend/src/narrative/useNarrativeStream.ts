@@ -13,7 +13,6 @@ import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
 import type { SpeakerPhaseEvent } from "../types/TauriEvents";
-import { rosterName } from "../utils/roster";
 import { phaseView, type PhaseView } from "./phase";
 
 /**
@@ -191,17 +190,15 @@ export function useNarrativeStream(
 
   // ── 回答到哪一步（speaker-phase 事件）──
   //
-  // 只认当前正在输入的那位；别人的进度行（不该出现）不覆盖。名字取名册里
-  // 去掉 id 后缀的那一段。
+  // 进度行用「我」写，名字由占位行自己画。
   const setPhase = useCallback(
     (event: SpeakerPhaseEvent) => {
-      const name = rosterName(roster[event.character_id] ?? "") || "角色";
-      const view = phaseView(event, name);
+      const view = phaseView(event);
       if (view == null) return;
       setTypingCharacterId((current) => current ?? event.character_id);
       setTypingPhase(view);
     },
-    [roster],
+    [],
   );
 
   // ── 这一回合在不在被回答（chat-busy 事件）──
