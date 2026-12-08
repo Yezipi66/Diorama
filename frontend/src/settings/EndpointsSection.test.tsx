@@ -92,6 +92,19 @@ describe("连接与模型：端点清单", () => {
     expect(keyInput.placeholder).toBe("已保存密钥，留空表示不改");
   });
 
+  it("五路行窄屏路名独占一行、字段两列，sm 起恢复单行网格", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    const chatRow = laneSelect("对话").closest(".grid") as HTMLElement;
+    const chatClasses = chatRow.className.split(/\s+/);
+    expect(chatClasses).toContain("grid-cols-2");
+    expect(chatClasses).toContain("sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]");
+    expect((chatRow.firstElementChild as HTMLElement).className).toContain("col-span-2");
+    expect((chatRow.firstElementChild as HTMLElement).className).toContain("sm:col-span-1");
+    const writeRow = laneSelect("写入").closest(".grid") as HTMLElement;
+    expect(writeRow.className.split(/\s+/)).toContain("sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]");
+  });
+
   it("新敲的密钥默认遮住，可以显式显示", async () => {
     mount();
     await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());

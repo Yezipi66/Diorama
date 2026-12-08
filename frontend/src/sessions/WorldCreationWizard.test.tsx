@@ -238,6 +238,36 @@ describe("新建世界四步向导", () => {
     expect((castRow?.children[1] as HTMLElement).className).not.toContain("self-center");
   });
 
+  it("窄屏角色两列上下叠放，sm 起恢复两列；名字与 id 可截断不溢出", async () => {
+    renderWizard();
+    await toCastStep();
+    const castBtn = screen.getByRole("button", { name: /^巡夜人/ });
+    const grid = castBtn.closest(".grid") as HTMLElement;
+    const classes = grid.className.split(/\s+/);
+    expect(classes).toContain("grid-cols-1");
+    expect(classes).toContain("sm:grid-cols-2");
+    expect(classes).not.toContain("grid-cols-2");
+    // id 不再 shrink-0：长 id 会把名字挤没并撑出行外。
+    const idEl = screen.getByText("char_1");
+    expect(idEl.className).toContain("truncate");
+    expect(idEl.className).not.toContain("shrink-0");
+    expect(castBtn.className).toContain("overflow-hidden");
+    // 铅笔按钮不参与收缩。
+    expect(screen.getByRole("button", { name: "编辑 巡夜人" }).className).toContain("shrink-0");
+  });
+
+  it("窄屏设定与场景两卡上下叠放，按钮行可换行", async () => {
+    await toSceneStep();
+    const editLore = screen.getByRole("button", { name: "编辑世界设定" });
+    const actions = editLore.parentElement as HTMLElement;
+    expect(actions.className).toContain("flex-wrap");
+    const grid = editLore.closest(".grid") as HTMLElement;
+    const classes = grid.className.split(/\s+/);
+    expect(classes).toContain("grid-cols-1");
+    expect(classes).toContain("sm:grid-cols-2");
+    expect(classes).not.toContain("grid-cols-2");
+  });
+
   it("第 2 步只选角色，不出现地点树", async () => {
     renderWizard();
     await toCastStep();

@@ -599,14 +599,16 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
               const draft = lanes[lane.id];
               const bound = (cards ?? []).find((card) => card.id === draft.endpointId);
               const options = bound?.models ?? [];
+              // 手机竖屏放不下一行五格：端点被截成半个字、模型名缩成小方块。
+              // 窄屏改成「路名独占一行做标题，字段两两一行」；`sm:` 起恢复单行网格。
               const rowClass = lane.thinking
-                ? "grid grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px] items-end gap-2 rounded-lg border border-border/60 p-3"
-                : "grid grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px] items-end gap-2 rounded-lg border border-border/60 p-3";
+                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border/60 p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]"
+                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border/60 p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]";
               return (
                 <div key={lane.id} className={rowClass}>
-                  <div className="pb-1 text-xs text-muted-foreground">{lane.label}</div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground">端点</Label>
+                  <div className="col-span-2 pb-1 text-xs text-muted-foreground sm:col-span-1">{lane.label}</div>
+                  <div className="min-w-0 space-y-1">
+                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">端点</Label>
                     <select
                       aria-label={`${lane.label}端点`}
                       value={draft.endpointId}
@@ -625,8 +627,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       ))}
                     </select>
                   </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground">模型名</Label>
+                  <div className="min-w-0 space-y-1">
+                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">模型名</Label>
                     <Input
                       aria-label={`${lane.label}模型名`}
                       list={`lane-models-${lane.id}`}
@@ -641,8 +643,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       ))}
                     </datalist>
                   </div>
-                  <div className="space-y-1">
-                    <Label className="text-[10px] text-muted-foreground">超时（秒）</Label>
+                  <div className="min-w-0 space-y-1">
+                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">超时（秒）</Label>
                     <Input
                       aria-label={`${lane.label}超时`}
                       value={draft.timeout}
@@ -653,8 +655,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     />
                   </div>
                   {lane.thinking ? (
-                    <div className="space-y-1">
-                      <Label htmlFor="routing-chat-thinking" className="text-[10px] text-muted-foreground">
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor="routing-chat-thinking" className="whitespace-nowrap text-[10px] text-muted-foreground">
                         对话思考
                       </Label>
                       <input

@@ -615,10 +615,12 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           手机上导航不能占一列：390px 的屏幕放 200px 导航 + 190px 正文，
           正文比输入框还窄。窄屏改成「导航横排在顶上、正文占满」。
           `sm:` 之后恢复桌面那套，桌面一帧不变。
+          列宽用 `minmax(0,1fr)` 而不是 `grid-cols-1`（= `minmax(auto,1fr)`）：
+          后者会被一排不换行的页签撑宽到超出弹窗，横向滚动不生效、末尾页签被裁掉。
         */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-[200px_minmax(0,1fr)] sm:grid-rows-1">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-[200px_minmax(0,1fr)] sm:grid-rows-1">
           <nav
-            className="flex min-h-0 gap-1 overflow-x-auto border-b border-border/60 px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
+            className="flex min-h-0 min-w-0 gap-1 overflow-x-auto border-b border-border/60 px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
             aria-label="设置导航"
           >
             {visiblePages().map((page) => (
