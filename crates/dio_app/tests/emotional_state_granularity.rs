@@ -167,7 +167,9 @@ impl Fixture {
             queue: None,
             cards_dir: "",
             settings: Self::test_settings(),
-        }
+
+            card_request_available: &false,
+    }
     }
 }
 

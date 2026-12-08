@@ -175,7 +175,9 @@ impl Fixture {
             queue: None,
             cards_dir: "",
             settings: Self::test_settings(),
-        }
+
+            card_request_available: &false,
+    }
     }
 
     /// Persist every relationship the owner currently holds, the way `chat.rs`

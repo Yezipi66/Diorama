@@ -2050,12 +2050,23 @@ fn heard_when_user_spoke(
 
 /// 这个角色能不能回答本轮这句用户话。
 ///
-/// 新说的话按「说出时谁在场」判（[`heard_when_user_spoke`]）。**重答一句旧话**
+/// 新说的话按「说出时在场」判（[`heard_when_user_spoke`]）。**重答一句旧话**
 /// （`/retry`、`/edit`、`/continue`）按「此刻谁在场」判：那句话的位置是旧的，
 /// 按它判，之后才到场的人永远进不了池子 —— owner 2026-12-08 实测：米迦勒
 /// 已经和用户同场，重发 / 接着说仍然只得到「此刻没有可回应的角色」。用户按
 /// 重发就是在此刻把这句话再说一遍，所以听众是此刻在场的人；当时听见、后来
 /// 离开的人不再接话（owner 认可这个代价）。
+///
+/// 重答路径的站位判定保留「此刻在场」语义，但**缺口与空落点都不算缺席**：
+/// 任一侧没有位置记录（`None`）或写的是「空落点」（stub 会话、没有地图的
+/// 会话），都按「一屋」放行。`hears_now` 与 [`shares_scene`](dio_core::session::position::CharacterPosition::shares_scene)
+/// 把 `""` 落点判成不可声张（「两个人都在 nowhere」不是一句世界事实），那是
+/// #45 在场过滤的规则；用在候选池上，无地图会话的 `Some("")` 位置就会把
+/// 重答的池子清空 —— 重发永远得到「此刻没有可回应的角色」（owner 2026-12-08
+/// 复盘：round_retry_and_edit 12 例红、分支点全绿，探针确认两侧都是
+/// `Some(CharacterPosition { realm: "", zone: "", scene: "" })`、verdict=false）。
+/// 两侧都真实落点时仍然严格按同场判，owner 要的「此刻不在场的人不再接话」
+/// 不受影响。
 fn can_answer_line(
     rejudge_now: bool,
     character: &CharacterId,
@@ -2065,7 +2076,13 @@ fn can_answer_line(
     listener: Option<&CharacterPosition>,
 ) -> bool {
     if rejudge_now {
-        return dio_core::session::position::hears_now(player_pos, listener);
+        return match (player_pos, listener) {
+            (Some(player), Some(listener)) if player.is_placed() && listener.is_placed() => {
+                player.shares_scene(listener)
+            }
+            // 缺口与空落点都不算缺席：按「一屋」放行，见上。
+            _ => true,
+        };
     }
     heard_when_user_spoke(character, user_turn, trail, player_pos, listener)
 }
@@ -10419,6 +10436,35 @@ mod tests {
                 Some(&elsewhere)
             ),
             "重答旧话：此刻不在场的人照样接不了"
+        );
+        // 缺口不算缺席（owner 2026-12-08 复盘）：stub 会话里角色没有位置
+        // 记录，(Some, None) 落进 hears_now 的 `_ => false` 把池子清空，
+        // 重答全部死在「此刻没有可回应的角色」。任一侧没写过位置按「一屋」
+        // 放行 —— 重答总得有人接。
+        assert!(
+            can_answer_line(
+                true,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                None
+            ),
+            "重答旧话：角色没有位置记录就按「一屋」放行"
+        );
+        // 空落点也不算缺席：无地图会话把位置写成 `Some("")`，shares_scene
+        // 判「未落点不同场」，同样把池子清空。
+        let blank = CharacterPosition::new("", "", "");
+        assert!(
+            can_answer_line(
+                true,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&blank),
+                Some(&blank)
+            ),
+            "重答旧话：两侧都是空落点（无地图会话）照样一屋"
         );
     }
 

@@ -176,7 +176,9 @@ impl Fixture {
             queue: None,
             cards_dir: "",
             settings: Self::test_settings(),
-        }
+
+            card_request_available: &false,
+    }
     }
 
     /// Render the painter's base prompt through the real pipeline.
@@ -667,6 +669,8 @@ fn a_written_emotional_state_is_invisible_to_other_characters() {
         queue: None,
         cards_dir: "",
         settings: &settings,
+
+        card_request_available: &false,
     };
     let (ok, text) = execute_chat_tool(
         &mut ctx,

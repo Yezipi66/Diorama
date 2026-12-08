@@ -119,6 +119,8 @@ fn a_move_request_carries_the_three_names() {
         queue: None,
         cards_dir: "",
         settings: &settings,
+
+        card_request_available: &false,
     };
     let call = dio_app::tool_call::ToolCall {
         name: "set_own_position".to_owned(),
@@ -159,6 +161,8 @@ fn a_move_request_without_all_three_names_is_refused() {
         queue: None,
         cards_dir: "",
         settings: &settings,
+
+        card_request_available: &false,
     };
     let call = dio_app::tool_call::ToolCall {
         name: "set_own_position".to_owned(),

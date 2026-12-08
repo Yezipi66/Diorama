@@ -164,7 +164,9 @@ impl Fixture {
             queue: None,
             cards_dir: "",
             settings: Self::test_settings(),
-        }
+
+            card_request_available: &false,
+    }
     }
 
     /// The memories currently in `who`'s head, oldest first.
@@ -565,22 +567,25 @@ fn fx_healer() -> CharacterId {
 
 /// The surface moved 13 → 14 → 15 → 16 → 18. The fourteenth was the role-anchor
 /// writer (gated behind its unlock turn, so this call with `0` sees it), the
-/// sixteenth is the move writer, and the eighteenth is the lorebook reader —
+/// sixteenth is the move writer, the eighteenth is the lorebook reader —
 /// `recall_world_lorebook`, which reads the character's own reading of the world
 /// back. Its writer half (`write_world_setting`) is deliberately **not** a tool:
 /// the owner moved that to a background lane, so the surface carries the read
-/// and not the write. Every self-write tool is self-owned like every other:
-/// there is no parameter through which a model could aim at somebody else,
-/// because the owner is the caller.
+/// and not the write. The nineteenth is the state proposal —
+/// `propose_character_state`, which lets a character ask to change somebody
+/// else's state and routes the request to the owner for review. Every
+/// self-write tool is self-owned like every other: there is no parameter
+/// through which a model could aim at somebody else, because the owner is the
+/// caller.
 ///
 /// The count is a literal on purpose — see the note in
 /// `pre_speech_self_check.rs` about why it is not derived from a constant. A
 /// derived count would be true by construction and could not catch the commit
 /// that adds a tool and forgets that adding a tool is a decision.
 #[test]
-fn the_tool_surface_is_eighteen_and_the_new_one_is_self_owned() {
+fn the_tool_surface_is_nineteen_and_the_new_one_is_self_owned() {
     let specs = dio_app::chat_tools::chat_tool_specs(0, 0);
-    assert_eq!(specs.len(), 18);
+    assert_eq!(specs.len(), 19);
 
     let spec = specs
         .iter()
