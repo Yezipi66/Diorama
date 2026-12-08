@@ -11,7 +11,7 @@ import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
 import { exitNotice } from "./exitNotice";
-import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -66,6 +66,10 @@ export function NarrativeStream({
   });
   useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
     stream.setSpeaker(event.character_id);
+  });
+  // 回答进度：开场、回想、环顾、限流重试、失败。
+  useTauriEvent<SpeakerPhaseEvent>("speaker-phase", (event) => {
+    stream.setPhase(event);
   });
   // 这一回合在不在被回答（#47）。后端的 `@busy` 行，不是从前端事件推的。
   useTauriEvent<ChatBusyEvent>("chat-busy", (event) => {
@@ -210,6 +214,7 @@ export function NarrativeStream({
               position={
                 stream.typingCharacterId ? positions?.[stream.typingCharacterId] ?? null : null
               }
+              phase={stream.typingPhase}
             />
           ) : null}
 

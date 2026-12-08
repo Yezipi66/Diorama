@@ -1,5 +1,6 @@
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { rosterName } from "../utils/roster";
+import type { PhaseView } from "./phase";
 
 /**
  * 正在输入的占位行：头像 + 名字 + 三点。
@@ -16,18 +17,35 @@ export interface TypingIndicatorProps {
   avatarUrl?: string | null;
   /** 位置，形如「酒馆 · 大厅 · 角落」。 */
   position?: string | null;
+  /** 回答到哪一步（speaker-phase）。没有就只画三点。 */
+  phase?: PhaseView | null;
 }
 
-export function TypingIndicator({ characterName, avatarUrl, position }: TypingIndicatorProps) {
+export function TypingIndicator({ characterName, avatarUrl, position, phase }: TypingIndicatorProps) {
   const displayName = rosterName(characterName);
   return (
-    <div className="w-full max-w-[680px] flex items-baseline gap-2 mb-4">
+    <div className="w-full max-w-[680px] flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-4">
       <Avatar className="h-5 w-5 shrink-0">
         {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
         <AvatarFallback className="text-[10px]">{displayName[0]}</AvatarFallback>
       </Avatar>
       <span className="text-xs font-semibold">{displayName}</span>
       {position ? <span className="text-[10px] text-muted-foreground">{position}</span> : null}
+      {phase ? (
+        <span
+          data-phase-tone={phase.tone}
+          className={
+            phase.tone === "error"
+              ? "text-[11px] text-destructive"
+              : phase.tone === "status"
+                ? "text-[11px] text-amber-500"
+                : "text-[11px] italic text-muted-foreground"
+          }
+        >
+          {phase.text}
+        </span>
+      ) : null}
+      {phase?.tone === "error" ? null : (
       <span className="flex gap-0.5 ml-0.5" aria-label={`${displayName} 正在输入`}>
         <span className="h-1 w-1 rounded-full bg-muted-foreground animate-pulse" />
         <span
@@ -39,6 +57,7 @@ export function TypingIndicator({ characterName, avatarUrl, position }: TypingIn
           style={{ animationDelay: "300ms" }}
         />
       </span>
+      )}
     </div>
   );
 }

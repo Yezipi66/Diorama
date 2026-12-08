@@ -703,7 +703,15 @@ impl ChatModel for HttpChatModel {
                         return Err(fault.error);
                     }
                     eprintln!("…重试中 ({}/{})", attempt + 1, MAX_ATTEMPTS);
-                    std::thread::sleep(backoff_delay(attempt, jitter(), fault.retry_after));
+                    let delay = backoff_delay(attempt, jitter(), fault.retry_after);
+                    //  先说再睡：用户要在等待开始时就知道在等什么。
+                    request.retry_observer.notify(&crate::chat::RetryNotice {
+                        next_attempt: attempt + 1,
+                        max_attempts: MAX_ATTEMPTS,
+                        error: fault.error.clone(),
+                        delay,
+                    });
+                    std::thread::sleep(delay);
                     attempt += 1;
                 }
             }

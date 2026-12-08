@@ -12,6 +12,9 @@ import {
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
+import type { SpeakerPhaseEvent } from "../types/TauriEvents";
+import { rosterName } from "../utils/roster";
+import { phaseView, type PhaseView } from "./phase";
 
 /**
  * 问题 3：结算落地的「结束」信号后缀。
@@ -70,6 +73,8 @@ export function useNarrativeStream(
   const [error, setError] = useState<string | null>(null);
   /** 正在输入的角色 id。speaker-change 设，chat-output 或换人时清。 */
   const [typingCharacterId, setTypingCharacterId] = useState<string | null>(null);
+  /** 正在输入的那位回答到哪一步（speaker-phase）。换人或说完就清。 */
+  const [typingPhase, setTypingPhase] = useState<PhaseView | null>(null);
   /**
    * 这一回合正在被回答（#47）。
    *
@@ -167,7 +172,11 @@ export function useNarrativeStream(
       // 从名字解析 id 会落空，悬挂的思考点就永远不清。
       setTypingCharacterId((current) => {
         if (current == null) return null;
-        return speakerId != null && speakerId === current ? null : current;
+        if (speakerId != null && speakerId === current) {
+          setTypingPhase(null);
+          return null;
+        }
+        return current;
       });
     },
     [],
@@ -177,7 +186,23 @@ export function useNarrativeStream(
   const setSpeaker = useCallback((characterId: string) => {
     // 换人时上一个思考点必然清除，不留悬挂。
     setTypingCharacterId(characterId);
+    setTypingPhase(null);
   }, []);
+
+  // ── 回答到哪一步（speaker-phase 事件）──
+  //
+  // 只认当前正在输入的那位；别人的进度行（不该出现）不覆盖。名字取名册里
+  // 去掉 id 后缀的那一段。
+  const setPhase = useCallback(
+    (event: SpeakerPhaseEvent) => {
+      const name = rosterName(roster[event.character_id] ?? "") || "角色";
+      const view = phaseView(event, name);
+      if (view == null) return;
+      setTypingCharacterId((current) => current ?? event.character_id);
+      setTypingPhase(view);
+    },
+    [roster],
+  );
 
   // ── 这一回合在不在被回答（chat-busy 事件）──
   //
@@ -375,12 +400,14 @@ export function useNarrativeStream(
     generating,
     commanding,
     typingCharacterName,
+    typingPhase,
     runtimeNotes,
     noSession,
     reload,
     appendOutput,
     appendNote,
     setSpeaker,
+    setPhase,
     setBusy,
     send,
     stagePicture,

@@ -962,6 +962,84 @@ impl AttachLine {
     }
 }
 
+/// 回答进度（`@phase <character_id> <gender> <kind> [detail]`）。
+///
+/// 2026-12-08 安卓现场：一句话发出去，角色要先查自己的状态、看看周围，再
+/// 开口；中间几轮工具调用屏幕上只有三个点，限流重试时更是什么都没有，用户
+/// 只觉得角色「怎么也回答不出来」。这一行把进度说出来，由前端翻成故事里的
+/// 话（「米迦勒环顾四周…」），从不把工具名给人看。
+///
+/// | kind | detail | 何时 |
+/// |---|---|---|
+/// | `start` | — | 刚选中说话人 |
+/// | `recall` | — | 检索记忆 |
+/// | `tool` | 工具名 | 执行一次工具调用 |
+/// | `compose` | — | 工具结果回来后，再请求一次模型 |
+/// | `retry` | `n/max 等待毫秒 原因` | 传输层退避重试前 |
+/// | `error` | 原因 | 这一轮请求最终失败 |
+///
+/// `gender` 是卡上的性别（`female`/`male`/`neutral`/`unspecified`），前端
+/// 按它挑开场那句。
+const PHASE: &str = "@phase";
+
+fn gender_key(gender: &dio_core::character_card::Gender) -> &'static str {
+    use dio_core::character_card::Gender;
+    match gender {
+        Gender::Female => "female",
+        Gender::Male => "male",
+        Gender::Neutral => "neutral",
+        Gender::Unspecified => "unspecified",
+    }
+}
+
+/// 给人看的失败原因：短、中文、不带任何提供方原文（原文可能回显请求）。
+pub(crate) fn chat_error_label(error: &dio_llm::ChatModelError) -> String {
+    use dio_llm::ChatModelError as E;
+    match error {
+        E::Rejected { status: Some(429), .. } => "限流（HTTP 429）".to_owned(),
+        E::Rejected { status: Some(s), .. } if *s >= 500 => format!("服务端出错（HTTP {s}）"),
+        E::Rejected { status: Some(s), .. } => format!("请求被拒（HTTP {s}）"),
+        E::Rejected { status: None, .. } => "请求被拒".to_owned(),
+        E::Transport(_) => "网络中断或超时".to_owned(),
+        E::EmptyReply => "模型返回了空回复".to_owned(),
+        E::ReasoningOnly => "模型只返回了思考过程".to_owned(),
+        E::MalformedReply(_) => "回复格式无法解析".to_owned(),
+        E::NotConfigured => "对话模型未配置".to_owned(),
+        E::Busy { .. } => "并发已满".to_owned(),
+        _ => "未知错误".to_owned(),
+    }
+}
+
+/// 回复里是不是混进了提示词：点名了某个工具，或者写出了提示的套话。
+///
+/// 只认机器味的东西：工具名（全是 ASCII 下划线词，角色台词里不会自然出现）
+/// 和几句只有提示词才会说的话。宁可漏判，不可误判 —— 误判的代价是重说一次。
+pub(crate) fn leaks_prompt(text: &str, tool_names: &[&str]) -> bool {
+    const PROMPT_TELLS: &[&str] = &[
+        "请根据以下场景",
+        "现在请你作为",
+        "调用工具",
+        "工具调用",
+        "角色卡不在这段提示",
+        "这段提示",
+    ];
+    tool_names.iter().any(|name| text.contains(name))
+        || PROMPT_TELLS.iter().any(|tell| text.contains(tell))
+}
+
+/// 去掉混进提示词的段落；全被去掉就返回空串（由调用方当沉默处理）。
+pub(crate) fn drop_leaked_paragraphs(text: &str, tool_names: &[&str]) -> String {
+    text.split('\n')
+        .filter(|line| !leaks_prompt(line, tool_names))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// 第二次机会的说明，专给「把提示词说出来了」那一种失败。
+const LEAK_RETRY_NOW: &str = "你上一次的输出复述了系统说明，没有作为角色回应。现在只输出你作为角色此刻说的话和动作：不要提到任何工具、规则、提示或格式，不要复述对话记录。";
+
 const BUSY_ON: &str = "@busy 1";
 const BUSY_OFF: &str = "@busy 0";
 
@@ -4848,6 +4926,12 @@ where
             director.advance_round_robin();
 
             writeln!(out, "@speaker {}", target_character.as_str()).map_err(io_failed)?;
+            let phase_head = format!(
+                "{PHASE} {} {}",
+                target_character.as_str(),
+                gender_key(&card.core.gender)
+            );
+            writeln!(out, "{phase_head} start").map_err(io_failed)?;
 
             // Perspective filtering: each character can only see dialogue from other characters in the same scene
             //
@@ -5353,6 +5437,7 @@ where
             // 用户门槛只对 bge 生效：e5 的平方余弦分布与 bge 的原始余弦不在
             // 同一区间，套用 bge 的门槛会让几乎所有记忆都通过，等于关掉精度
             // 优先。e5 因此沿用其独立实测门槛，不受这个设置项影响。
+            writeln!(out, "{phase_head} recall").map_err(io_failed)?;
             let bge = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_bge_from_env();
             let (embedding, threshold_override) = match bge {
                 Ok(bge) => (Ok(bge), Some(settings.semantic_recall_threshold)),
@@ -5585,6 +5670,19 @@ where
                 // which is what the writer needs in order to say so on screen.
                 let mut forced_speech = false;
                 let mut forced_silence = false;
+                //  第二次机会是因为「把提示词说出来了」而给的（不是因为沉默）。
+                let mut leak_retry = false;
+                let leak_tool_names: Vec<String> =
+                    crate::chat_tools::chat_tool_definitions_gated(true)
+                        .into_iter()
+                        .map(|t| t.name)
+                        .chain([
+                            crate::self_write::WRITE_OWN_MEMORY.to_owned(),
+                            crate::role_world_tool::TOOL_NAME.to_owned(),
+                        ])
+                        .collect();
+                let leak_tool_names: Vec<&str> =
+                    leak_tool_names.iter().map(String::as_str).collect();
                 //  The standard protocol's bookkeeping, carried across
                 // iterations of this one reply. A provider correlates a result
                 // with its call by `tool_call_id`, so the assistant turn that
@@ -5613,7 +5711,8 @@ where
                         let mut segments = rendered.segments.clone();
                         segments.push(dio_core::render::RenderedSegment {
                             label: "director.must_speak".into(),
-                            text: MUST_SPEAK_NOW.to_owned(),
+                            text: if leak_retry { LEAK_RETRY_NOW } else { MUST_SPEAK_NOW }
+                                .to_owned(),
                             speaker: None,
                         });
                         dio_core::render::RenderedInput { segments }
@@ -5659,9 +5758,32 @@ where
                     //  is directly waiting on, so it is the one that most
                     //  obviously must keep the world non-idle.
                     crate::world_activity::record_llm_activity();
-                    let reply = match model.reply(&request) {
+                    if iterations > 0 || forced_speech {
+                        writeln!(out, "{phase_head} compose").map_err(io_failed)?;
+                    }
+                    //  重试的通知在传输层的循环里发生，那时这里正阻塞在
+                    // `reply` 上；回调借 `out` 写一行进度。写失败不打断重试 ——
+                    // 进度行丢了，回复还在路上。
+                    let reply_result = {
+                        let sink = std::cell::RefCell::new(&mut *out);
+                        let notify = |n: &dio_llm::RetryNotice| {
+                            let _ = writeln!(
+                                sink.borrow_mut(),
+                                "{phase_head} retry {}/{} {} {}",
+                                n.next_attempt,
+                                n.max_attempts,
+                                n.delay.as_millis(),
+                                chat_error_label(&n.error)
+                            );
+                        };
+                        let request = request.with_retry_observer(&notify);
+                        model.reply(&request)
+                    };
+                    let reply = match reply_result {
                         Ok(r) => r,
                         Err(err) => {
+                            writeln!(out, "{phase_head} error {}", chat_error_label(&err))
+                                .map_err(io_failed)?;
                             writeln!(out, "!! {err}").map_err(io_failed)?;
                             break;
                         }
@@ -5740,8 +5862,20 @@ where
                         // guarantee holds for both. The alternative, skipping
                         // it because "the model used the protocol", is the exact
                         // assumption that leaked 240 turns once already.
-                        let cleaned =
+                        let mut cleaned =
                             crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
+                        //  2026-12-08：模型把提示词当台词说了出来（点名
+                        // get_own_state、「现在请你作为…做出回应」）。这不是一句
+                        // 能上屏的话：先给一次重说的机会；重说还漏，就只留下
+                        // 没漏的那几行，一行都不剩就按沉默处理。
+                        if !cleaned.trim().is_empty() && leaks_prompt(&cleaned, &leak_tool_names) {
+                            if !forced_speech && iterations < max_iterations {
+                                leak_retry = true;
+                                forced_speech = true;
+                                continue;
+                            }
+                            cleaned = drop_leaked_paragraphs(&cleaned, &leak_tool_names);
+                        }
                         //  A turn that was only tool calls and ran out of
                         // budget has produced **no answer**, not an empty one.
                         // Recording an empty body is refused downstream, and
@@ -5833,6 +5967,7 @@ where
                         }};
                     }
                     for call in &calls {
+                        writeln!(out, "{phase_head} tool {}", call.name).map_err(io_failed)?;
                         let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
                         //  A successful self-state action is an instruction to
                         // the engine, not text for the transcript. Intercept it
@@ -9411,6 +9546,45 @@ pub fn referable_cast_for_test(
     persona_name: &str,
 ) -> ReferableCast {
     referable_cast(roster, speaker_pos, speaker, user, persona_name)
+}
+
+#[cfg(test)]
+mod phase_and_leak_tests {
+    use super::*;
+
+    const TOOLS: &[&str] = &["get_own_state", "perceive_nearby"];
+
+    #[test]
+    fn a_reply_naming_a_tool_or_echoing_the_prompt_is_a_leak() {
+        assert!(leaks_prompt("先读自己的卡，再用 get_own_state 看状态。", TOOLS));
+        assert!(leaks_prompt("现在请你作为米迦勒，对墨隐做出回应。", TOOLS));
+        assert!(!leaks_prompt("（抬起头）这酒……是你酿的", TOOLS));
+    }
+
+    #[test]
+    fn only_the_leaked_lines_are_dropped() {
+        let text = "请根据以下场景开始你的回复：\n（抬起头）是你啊";
+        assert_eq!(drop_leaked_paragraphs(text, TOOLS), "（抬起头）是你啊");
+        assert_eq!(drop_leaked_paragraphs("调用 get_own_state", TOOLS), "");
+    }
+
+    #[test]
+    fn error_labels_name_the_rate_limit_and_the_status() {
+        let limited = dio_llm::ChatModelError::Rejected {
+            status: Some(429),
+            message: "HTTP 429".into(),
+        };
+        assert_eq!(chat_error_label(&limited), "限流（HTTP 429）");
+        let down = dio_llm::ChatModelError::Rejected {
+            status: Some(503),
+            message: "HTTP 503".into(),
+        };
+        assert_eq!(chat_error_label(&down), "服务端出错（HTTP 503）");
+        assert_eq!(
+            chat_error_label(&dio_llm::ChatModelError::Transport("x".into())),
+            "网络中断或超时"
+        );
+    }
 }
 
 #[cfg(test)]

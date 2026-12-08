@@ -242,6 +242,46 @@ pub fn to_messages(input: &RenderedInput) -> Vec<ChatMessage> {
     out
 }
 
+/// 把排在最后一条 user 消息**之后**的 system 消息挪到它前面。
+///
+/// 组装表把生成策略（170）、工具清单（180）、开口前自查（185）排在玩家那句话
+/// 之后，本意是「离生成位最近」。可落到线上，就是对话以一条 system 收尾：
+/// 2026-12-08 安卓现场，sensenova 系的小模型读完这条尾巴后没有接玩家的话，
+/// 而是把提示词复述成了台词（「先读自己的卡，再行动……」「现在请你作为米迦勒
+/// 做出回应。注意规则……」）。不少 OpenAI 兼容端点对「user 之后再来 system」
+/// 的处理本来就不一致：有的拼到开头，有的当成 user，有的直接让模型续写提示。
+///
+/// 挪到玩家那句话**紧前面**，这几段仍然是模型读到的最后一段说明，而对话以
+/// 玩家的话结束 —— 模型要做的是回应它，而不是续写一份提示。
+///
+/// 只动 `messages()`（发给后端的那份），不动 [`to_messages`]：后者是 Composer
+/// 渲染结果的逐段映射，顺序与表一致，测试和 dump 都按表读它。
+/// 只在最后一条 user 之后**全是** system 时才挪；没有 user 消息就原样返回。
+#[must_use]
+pub fn hoist_trailing_system(mut messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    let Some(last_user) = messages.iter().rposition(|m| m.role == ChatRole::User) else {
+        return messages;
+    };
+    let tail = &messages[last_user + 1..];
+    if tail.is_empty() || tail.iter().any(|m| m.role != ChatRole::System) {
+        return messages;
+    }
+    let trailing: Vec<ChatMessage> = messages.drain(last_user + 1..).collect();
+    let joined = trailing
+        .into_iter()
+        .map(|m| m.content)
+        .collect::<Vec<_>>()
+        .join(SEGMENT_JOIN);
+    if last_user > 0 && messages[last_user - 1].role == ChatRole::System {
+        let previous = &mut messages[last_user - 1];
+        previous.content.push_str(SEGMENT_JOIN);
+        previous.content.push_str(&joined);
+    } else {
+        messages.insert(last_user, ChatMessage::new(ChatRole::System, joined, None));
+    }
+    messages
+}
+
 /// Whether no user-authored segment ended up inside a system message.
 ///
 /// The property `dio_core::scope` calls an *injection surface* if violated,
@@ -435,7 +475,63 @@ pub struct ChatRequest<'a> {
     /// 的附件；而组装器（Composer 表）负责的是分段与顺序，不该知道磁盘和 base64。
     /// 空列表表示这一轮没有图 —— 此时请求与加图片之前逐字相同。
     pub images: Vec<ImagePart>,
+    /// 传输层每次退避重试前要通知的人（见 [`RetryObserver`]）。
+    ///
+    /// 不参与请求内容：它不上线、不进 dump，相等性也不看它。
+    pub retry_observer: RetryObserver<'a>,
 }
+
+/// 一次退避重试的通知：第几次、上限几次、因为什么、等多久。
+///
+/// 为什么要有它：传输层的重试原来只 `eprintln!` 一句「…重试中」，在手机上
+/// 没有终端，用户看到的就是角色「怎么也回答不出来」—— 限流、超时、5xx 全都
+/// 表现为沉默。重试循环在传输层里，能看见状态码和 `Retry-After` 的也只有它，
+/// 所以由它报；报给谁、怎么显示，是调用方的事。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryNotice {
+    /// 即将进行的是第几次尝试（从 2 数起，第 1 次不是重试）。
+    pub next_attempt: u32,
+    /// 尝试上限。
+    pub max_attempts: u32,
+    /// 上一次为什么失败。
+    pub error: ChatModelError,
+    /// 下一次尝试前等多久。
+    pub delay: std::time::Duration,
+}
+
+/// 借来的重试回调。`Fn` 而不是 `FnMut`：请求按 `&` 传给后端。
+///
+/// 包一层是为了让 [`ChatRequest`] 继续派生 `Debug`/`Clone`/`PartialEq`：
+/// 回调不是请求内容，两个只差回调的请求就是同一个请求。
+#[derive(Clone, Copy, Default)]
+pub struct RetryObserver<'a>(pub Option<&'a dyn Fn(&RetryNotice)>);
+
+impl RetryObserver<'_> {
+    /// 有人听就通知；没人听什么都不做。
+    pub fn notify(&self, notice: &RetryNotice) {
+        if let Some(f) = self.0 {
+            f(notice);
+        }
+    }
+}
+
+impl fmt::Debug for RetryObserver<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "RetryObserver(Some)"
+        } else {
+            "RetryObserver(None)"
+        })
+    }
+}
+
+impl PartialEq for RetryObserver<'_> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RetryObserver<'_> {}
 
 impl<'a> ChatRequest<'a> {
     /// A request over one rendered input, with no tools.
@@ -452,7 +548,15 @@ impl<'a> ChatRequest<'a> {
             names: empty_names(),
             images: Vec::new(),
             images_by_user: Vec::new(),
+            retry_observer: RetryObserver(None),
         }
+    }
+
+    /// The same request, telling `observer` before each transport retry.
+    #[must_use]
+    pub fn with_retry_observer(mut self, observer: &'a dyn Fn(&RetryNotice)) -> Self {
+        self.retry_observer = RetryObserver(Some(observer));
+        self
     }
 
     /// The same request, with the cast it may name.
@@ -512,7 +616,7 @@ impl<'a> ChatRequest<'a> {
     /// This request as a message list.
     #[must_use]
     pub fn messages(&self) -> Vec<ChatMessage> {
-        let mut messages = to_messages(self.rendered);
+        let mut messages = hoist_trailing_system(to_messages(self.rendered));
         if self.images.is_empty() {
             return messages;
         }
@@ -950,6 +1054,58 @@ mod tests {
                 segment.label
             );
         }
+    }
+
+    #[test]
+    fn trailing_system_moves_before_the_last_user_line() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.handshake_protocol", "framing"),
+                spoken(
+                    "conversation.recent_context[0]",
+                    "earlier",
+                    TurnSpeaker::Character { id: a_character() },
+                ),
+                seg(CURRENT_USER_INPUT_LABEL, "user words"),
+                seg("generation_policy", "policy"),
+                seg("tools.available", "tools"),
+            ],
+        };
+        let messages = ChatRequest::new(&input).messages();
+        assert_eq!(messages.len(), 4, "{messages:?}");
+        assert_eq!(messages[2].role, ChatRole::System);
+        assert_eq!(messages[2].content, "policy\n\ntools");
+        assert_eq!(messages[3].role, ChatRole::User);
+        assert_eq!(messages[3].content, "user words");
+        // to_messages itself keeps the Composer's order.
+        assert_eq!(to_messages(&input).last().map(|m| m.role), Some(ChatRole::System));
+    }
+
+    #[test]
+    fn trailing_system_merges_into_an_adjacent_system_message() {
+        let input = RenderedInput {
+            segments: vec![
+                seg("system.handshake_protocol", "framing"),
+                seg(CURRENT_USER_INPUT_LABEL, "user words"),
+                seg("generation_policy", "policy"),
+            ],
+        };
+        let messages = ChatRequest::new(&input).messages();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0].content, "framing\n\npolicy");
+        assert_eq!(messages[1].role, ChatRole::User);
+    }
+
+    #[test]
+    fn nothing_moves_without_a_user_line_or_with_an_assistant_after_it() {
+        let only_system = vec![ChatMessage::new(ChatRole::System, "a", None)];
+        assert_eq!(hoist_trailing_system(only_system.clone()), only_system);
+        let ends_on_assistant = vec![
+            ChatMessage::new(ChatRole::User, "u", None),
+            ChatMessage::new(ChatRole::Assistant, "a", None),
+            ChatMessage::new(ChatRole::System, "s", None),
+        ];
+        assert_eq!(hoist_trailing_system(ends_on_assistant.clone()), ends_on_assistant);
     }
 
     #[test]

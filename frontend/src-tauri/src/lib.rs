@@ -158,6 +158,40 @@ pub struct SpeakerChangeEvent {
     pub thought: Option<String>,
 }
 
+/// `@phase <character_id> <gender> <kind> [detail]` 行：说话人回答到哪一步了。
+///
+/// 只是进度，不是台词：前端把它翻成故事里的话放在「正在输入」那一行上，
+/// 限流和失败则如实说出错误与是否在重试。格式见 `dio_app::chat` 的 `PHASE`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpeakerPhaseEvent {
+    pub character_id: String,
+    /// `female` / `male` / `neutral` / `unspecified`。
+    pub gender: String,
+    /// `start` / `recall` / `tool` / `compose` / `retry` / `error`。
+    pub kind: String,
+    /// kind 之后整行剩下的部分；没有就是 `None`。
+    pub detail: Option<String>,
+}
+
+/// 解析 `@phase` 之后的部分。少于三段（id、性别、kind）就不是这条协议。
+fn parse_phase(rest: &str) -> Option<SpeakerPhaseEvent> {
+    let mut parts = rest.trim().splitn(4, ' ');
+    let character_id = parts.next().filter(|s| !s.is_empty())?.to_string();
+    let gender = parts.next().filter(|s| !s.is_empty())?.to_string();
+    let kind = parts.next().filter(|s| !s.is_empty())?.to_string();
+    let detail = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(SpeakerPhaseEvent {
+        character_id,
+        gender,
+        kind,
+        detail,
+    })
+}
+
 /// `@note <text>` 行：运行时状态行，不是任何角色说的话。
 ///
 /// 后端把 `…世界正在变化...` 这类行以 `@note` 前缀写在 stdout 上（见
@@ -2535,6 +2569,8 @@ enum ChatLineEffect {
     Reply(ChatOutput),
     /// 导演换人了 —— 发 `speaker-change`。
     SpeakerChange(SpeakerChangeEvent),
+    /// 说话人回答到哪一步了 —— 发 `speaker-phase`。
+    Phase(SpeakerPhaseEvent),
     /// 子进程报出了它自己起的会话 id（启动横幅）。
     SessionStarted(String),
     /// 要读 store 才知道这条 turn 有没有工具调用 —— IO 交给调用方。
@@ -2733,6 +2769,14 @@ impl ChatProtocol {
             return effects;
         }
 
+        // `@phase <id> <gender> <kind> [detail]` — 回答进度。认不出就当没看见。
+        if let Some(rest) = line.strip_prefix("@phase ") {
+            if let Some(event) = parse_phase(rest) {
+                effects.push(ChatLineEffect::Phase(event));
+            }
+            return effects;
+        }
+
         // `@tools <turn_id>` — 只是「去读一下这条 turn」的请求：解析器不碰
         // store，读不读得出、有没有工具调用，由调用方（`emit_effect`）决定。
         if let Some(rest) = line.strip_prefix("@tools ") {
@@ -2827,6 +2871,9 @@ fn emit_effect(
         }
         ChatLineEffect::SpeakerChange(event) => {
             let _ = app_handle.emit("speaker-change", &event);
+        }
+        ChatLineEffect::Phase(event) => {
+            let _ = app_handle.emit("speaker-phase", &event);
         }
         ChatLineEffect::SessionStarted(id) => {
             let status = {
@@ -10358,6 +10405,26 @@ mod chat_protocol_tests {
     }
 
     /// 流结束：不冲，最后一条回复永远不会出现（`d9f74dd` 修的）。
+    #[test]
+    fn phase_lines_parse_and_flush_the_pending_reply() {
+        let mut protocol = ChatProtocol::new();
+        let resolve = |_: &str| None;
+        let effects = protocol.push_line("@phase char_002 female retry 2/3 1500 限流（HTTP 429）", &resolve);
+        assert_eq!(effects.len(), 1);
+        match &effects[0] {
+            ChatLineEffect::Phase(e) => {
+                assert_eq!(e.character_id, "char_002");
+                assert_eq!(e.gender, "female");
+                assert_eq!(e.kind, "retry");
+                assert_eq!(e.detail.as_deref(), Some("2/3 1500 限流（HTTP 429）"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let bare = protocol.push_line("@phase char_002 male start", &resolve);
+        assert!(matches!(&bare[0], ChatLineEffect::Phase(e) if e.detail.is_none()));
+        assert!(protocol.push_line("@phase char_002", &resolve).is_empty());
+    }
+
     #[test]
     fn the_end_of_the_stream_flushes_what_is_still_pending() {
         let mut protocol = ChatProtocol::new();

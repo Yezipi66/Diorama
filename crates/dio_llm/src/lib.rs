@@ -79,7 +79,7 @@ pub use backend::stub_chat::{StubChatMode, StubChatModel};
 pub use category::{validate, Categories};
 pub use chat::{
     ChatMessage, ChatModel, ChatModelError, ChatModelMetadata, ChatReply, ChatRequest, ChatRole,
-    ImagePart, ToolCallRequest, ToolDefinition, ToolResultMessage, CURRENT_USER_INPUT_LABEL,
+    ImagePart, RetryNotice, RetryObserver, ToolCallRequest, ToolDefinition, ToolResultMessage, CURRENT_USER_INPUT_LABEL,
 };
 pub use hub::{Endpoint, FailurePolicy, Hub, HubBuilder, HubError, Metered, Role};
 pub use writer::{
