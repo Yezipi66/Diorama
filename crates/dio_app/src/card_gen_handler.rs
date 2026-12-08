@@ -8,7 +8,7 @@ use std::fmt;
 
 use dio_core::card_field::{card_field_value, validate_machine_value, CARD_FIELD_PATHS};
 use dio_core::card_gen::{manifest, FieldManifest, Importance};
-use dio_core::character_card::CharacterCard;
+use dio_core::character_card::{CharacterCard, CARD_SCHEMA_VERSION};
 use dio_core::portrait::{PortraitProvider, PortraitRequest};
 use dio_core::render::{RenderedInput, RenderedSegment};
 use dio_core::session::SessionId;
@@ -16,6 +16,7 @@ use dio_llm::{ChatModel, ChatRequest, ToolCallRequest, ToolDefinition, ToolResul
 
 use crate::card_gen::{CardProposal, ProposalCaller};
 use crate::card_gen_tools::CardGenTool;
+use crate::prompt_templates::{template, CARD_SYSTEM};
 use crate::card_pending::PendingStore;
 
 /// The terminal write tool: called exactly once, ends the loop.
@@ -53,6 +54,11 @@ pub struct CardGenRequest {
     pub name_hint: Option<String>,
     /// A species the caller suggested, when any.
     pub species_hint: Option<String>,
+    /// 提案者当时所在的位置：新角色就出现在这里。
+    ///
+    /// `None` = 不知道（手动请求、或提案者自己没有位置）。空位置不等于一个地点，
+    /// 导入时不能拿它当「在某某处」写进名册。
+    pub position: Option<dio_core::session::position::CharacterPosition>,
 }
 
 /// Everything that can go wrong generating one card.
@@ -106,13 +112,16 @@ pub fn generate_card<M: ChatModel, T: CardGenTool>(
     let m = manifest(request.importance);
     let system = system_prompt(&request, &m);
     let base_user = user_prompt(&request);
-    let tools = tool_definitions();
+    let tools = tool_definitions(&m);
     // The provider correlates a result with its call by id, so answered calls
     // are replayed on every later round (same bookkeeping as the chat loop).
     let mut wire_calls: Vec<ToolCallRequest> = Vec::new();
     let mut wire_results: Vec<ToolResultMessage> = Vec::new();
     let mut last_text = String::new();
     let mut nudge = false;
+    // 上一次提交被校验拒绝的原因：最后一轮还没改对时，把它原样交给用户，
+    // 而不是只说「没有卡」。
+    let mut last_validation: Option<String> = None;
 
     for round in 0..MAX_ROUNDS {
         let user = if nudge {
@@ -156,9 +165,25 @@ pub fn generate_card<M: ChatModel, T: CardGenTool>(
             reply.tool_calls
         };
 
-        // The write is terminal: validate, image, stage, return. No further rounds.
+        // The write is terminal when it passes. A validation failure is not:
+        // tell the model exactly what is wrong and let it submit a corrected
+        // body next round. Without this, one malformed field ends the whole
+        // generation and the user is left with an unexplained failure.
         if let Some(write) = calls.iter().find(|c| c.name == WRITE_CARD_TOOL) {
-            return complete(write, &m, &request, pending, portrait);
+            match complete(write, &m, &request, pending, portrait) {
+                Ok(proposal) => return Ok(proposal),
+                Err(CardGenError::Validation(why)) => {
+                    last_validation = Some(why.clone());
+                    wire_results.push(ToolResultMessage::failed(
+                        write.id.clone(),
+                        write.name.clone(),
+                        why,
+                    ));
+                    wire_calls.push(write.clone());
+                    continue;
+                }
+                Err(other) => return Err(other),
+            }
         }
 
         nudge = calls.is_empty();
@@ -181,6 +206,9 @@ pub fn generate_card<M: ChatModel, T: CardGenTool>(
             wire_results.push(result);
         }
         wire_calls.extend(calls);
+    }
+    if let Some(why) = last_validation {
+        return Err(CardGenError::Validation(why));
     }
     Err(CardGenError::NoCard(last_text))
 }
@@ -229,52 +257,48 @@ fn system_prompt(request: &CardGenRequest, m: &FieldManifest) -> String {
         Importance::Major => "major：反复出场的重要角色",
         Importance::Protagonist => "protagonist：故事的主角，叙事核心",
     };
-    let mut s = String::from("你是桌面 RPG 的角色卡生成器。请用中文写一张新角色卡。\n\n");
-    s.push_str(&format!("## 重要程度\n本次档位：{tier}。\n"));
-    s.push_str("角色之间重要程度差别极大，one_shot 只填必填项，不要硬凑性格/目标/开场设定。\n\n");
-    s.push_str(&format!("## 必填字段\n{}\n", m.required.join("、")));
-    s.push_str(&format!("## 可选字段\n{}\n", m.optional.join("、")));
-    s.push_str(&format!(
-        "## 列表条数限制\n若填写 core.core_personality，须 {}–{} 条；\
-         若填写 core.role_anchors，须 {}–{} 条。空列表表示不填（必填字段除外）。\n\n",
-        m.min_personality, m.max_personality, m.min_role_anchors, m.max_role_anchors
-    ));
-    s.push_str(
-        "## 卡体形状\n\
-         card 是嵌套 JSON，形如：\n\
-         {\"schema_version\":\"v2\",\"core\":{\"name\":\"名字\",\"species\":\"物种\",\"core_identity\":\"核心身份\",\"core_personality\":[],\"core_principles\":[],\"role_anchors\":[],\"long_term_goals\":[],\"gender\":\"unspecified\"}}\n\
-         cold_start / adaptive_interface / extensions 可选。不要写 character_id，它在审批时才铸造。\n\n",
-    );
-    s.push_str(&format!("## 本次生成意图\n{}\n", request.intent));
+    let required = m.required.join("、");
+    let optional = m.optional.join("、");
+    let min_personality = m.min_personality.to_string();
+    let max_personality = m.max_personality.to_string();
+    let min_role_anchors = m.min_role_anchors.to_string();
+    let max_role_anchors = m.max_role_anchors.to_string();
+
+    let mut hints = String::new();
     if let Some(name) = &request.name_hint {
-        s.push_str(&format!("名字提示：{name}\n"));
+        hints.push_str(&format!("名字提示：{name}\n"));
     }
     if let Some(species) = &request.species_hint {
-        s.push_str(&format!("物种提示：{species}\n"));
+        hints.push_str(&format!("物种提示：{species}\n"));
     }
-    s.push('\n');
-    if request.session_id.is_some() {
-        s.push_str(
-            "## 流程\n当前有会话：先调用 scene_snapshot 和 character_roster \
-             读场景与现有角色，避免与已有角色重复，然后写卡。\n",
-        );
+
+    let flow = if request.session_id.is_some() {
+        "## 流程\n当前有会话：先调用 scene_snapshot 和 character_roster 读场景与现有角色，避免与已有角色重复，然后写卡。\n"
     } else {
-        s.push_str("## 流程\n当前没有会话：不要调用读取工具，直接写卡。\n");
-    }
-    s.push_str(&format!(
-        "最后调用 {WRITE_CARD_TOOL} 恰好一次，提交完整卡体；这是唯一的完成方式，之后不要再输出。\n"
-    ));
-    if m.portrait_prompt_required {
-        s.push_str("本档位必须同时提交非空 portrait_prompt（立绘提示词）。\n");
+        "## 流程\n当前没有会话：不要调用读取工具，直接写卡。\n"
+    };
+    let portrait_rule = if m.portrait_prompt_required {
+        "本档位必须同时提交非空 portrait_prompt（立绘提示词）。\n"
     } else {
-        s.push_str("portrait_prompt 可选；给出时用于后续立绘生成。\n");
-    }
-    s.push_str(
-        "\n## 文本工具协议（无法原生调用工具时）\n\
-         在回复中单独一行输出 JSON 调用工具，然后停止生成：\n\
-         {\"tool\": \"工具名\", \"args\": {...参数...}}\n",
-    );
-    s
+        "portrait_prompt 可选；给出时用于后续立绘生成。\n"
+    };
+
+    template::render(
+        &CARD_SYSTEM,
+        &[
+            ("tier", tier),
+            ("required", required.as_str()),
+            ("optional", optional.as_str()),
+            ("min_personality", min_personality.as_str()),
+            ("max_personality", max_personality.as_str()),
+            ("min_role_anchors", min_role_anchors.as_str()),
+            ("max_role_anchors", max_role_anchors.as_str()),
+            ("intent", request.intent.as_str()),
+            ("hints", hints.as_str()),
+            ("flow", flow),
+            ("portrait_rule", portrait_rule),
+        ],
+    )
 }
 
 /// The user half: the concrete ask. Tool results ride in the replayed exchange.
@@ -286,7 +310,7 @@ fn user_prompt(request: &CardGenRequest) -> String {
 }
 
 /// The three tools as JSON-Schema definitions: two reads and the terminal write.
-fn tool_definitions() -> Vec<ToolDefinition> {
+fn tool_definitions(m: &FieldManifest) -> Vec<ToolDefinition> {
     let no_args = serde_json::json!({"type": "object", "properties": {}, "required": []});
     vec![
         ToolDefinition {
@@ -302,24 +326,169 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: WRITE_CARD_TOOL.to_owned(),
-            description: "写入一张新角色卡（终局动作，恰好调用一次）。card 为完整嵌套卡体，不含 character_id。"
+            description: "写入一张新角色卡（终局动作；字段不合法时会被退回并说明原因，可修正后再调一次）。字段直接作为参数填写，不要嵌套 card，也不要再包成字符串。"
                 .to_owned(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "card": {
-                        "type": "object",
-                        "description": "完整角色卡体（嵌套 JSON，不含 character_id）"
-                    },
-                    "portrait_prompt": {
-                        "type": "string",
-                        "description": "立绘生成提示词；protagonist 必填，其余可选"
-                    }
-                },
-                "required": ["card"]
-            }),
+            parameters: write_arguments_schema(m),
         },
     ]
+}
+
+/// 卡字段路径 → 工具参数名。参数是扁平的：模型直接填 `name`、`gender`、
+/// `core_personality`，不再把整张卡塞进一个 `card` 对象。少一层嵌套，就少一次
+/// 「对象被当成字符串」的机会。
+fn flat_argument_name(path: &str) -> Option<&'static str> {
+    match path {
+        "core.name" => Some("name"),
+        "core.species" => Some("species"),
+        "core.gender" => Some("gender"),
+        "core.core_identity" => Some("core_identity"),
+        "core.core_personality" => Some("core_personality"),
+        "core.core_principles" => Some("core_principles"),
+        "core.role_anchors" => Some("role_anchors"),
+        "core.long_term_goals" => Some("long_term_goals"),
+        "cold_start.enabled" => Some("cold_start_enabled"),
+        "cold_start.relationship_premise" => Some("relationship_premise"),
+        "cold_start.first_meeting_context" => Some("first_meeting_context"),
+        "cold_start.initial_user_assumption" => Some("initial_user_assumption"),
+        "cold_start.expiry_policy" => Some("expiry_policy"),
+        "adaptive.default_relationship_state" => Some("default_relationship_state"),
+        "adaptive.default_emotional_state" => Some("default_emotional_state"),
+        _ => None,
+    }
+}
+
+/// 写卡工具的扁平参数 schema。必填项直接来自本档位的 [`FieldManifest`]，列表
+/// 上下界、性别枚举与开场退役策略也写进去。`additionalProperties: false` 是刻意
+/// 的：模型若自造 `card`、`schema_version` 或别的包装层，宁可被退回重填。
+fn write_arguments_schema(m: &FieldManifest) -> serde_json::Value {
+    let personality_required = m.required.iter().any(|p| p == "core.core_personality");
+    let role_anchors_required = m.required.iter().any(|p| p == "core.role_anchors");
+
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "name".to_owned(),
+        serde_json::json!({"type": "string", "description": "角色名"}),
+    );
+    properties.insert(
+        "species".to_owned(),
+        serde_json::json!({"type": "string", "description": "物种"}),
+    );
+    properties.insert(
+        "gender".to_owned(),
+        serde_json::json!({
+            "type": "string",
+            "enum": ["female", "male", "neutral", "unspecified"],
+            "description": "叙述时用的语法性别；不确定写 unspecified"
+        }),
+    );
+    properties.insert(
+        "core_identity".to_owned(),
+        serde_json::json!({"type": "string", "description": "一句话核心身份"}),
+    );
+    properties.insert(
+        "core_personality".to_owned(),
+        serde_json::json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": if personality_required { m.min_personality } else { 0 },
+            "maxItems": m.max_personality,
+            "description": "性格条目；直接给 JSON 数组"
+        }),
+    );
+    properties.insert(
+        "core_principles".to_owned(),
+        serde_json::json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "行事原则；直接给 JSON 数组"
+        }),
+    );
+    properties.insert(
+        "role_anchors".to_owned(),
+        serde_json::json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": if role_anchors_required { m.min_role_anchors } else { 0 },
+            "maxItems": m.max_role_anchors,
+            "description": "角色锚点；直接给 JSON 数组"
+        }),
+    );
+    properties.insert(
+        "long_term_goals".to_owned(),
+        serde_json::json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "长期目标；直接给 JSON 数组"
+        }),
+    );
+    properties.insert(
+        "cold_start_enabled".to_owned(),
+        serde_json::json!({
+            "type": "boolean",
+            "description": "开场设定是否启用；与三段散文、expiry_policy 一起给"
+        }),
+    );
+    properties.insert(
+        "relationship_premise".to_owned(),
+        serde_json::json!({"type": "string", "description": "开场时双方已经是什么关系"}),
+    );
+    properties.insert(
+        "first_meeting_context".to_owned(),
+        serde_json::json!({"type": "string", "description": "相遇的时间、地点与情境"}),
+    );
+    properties.insert(
+        "initial_user_assumption".to_owned(),
+        serde_json::json!({"type": "string", "description": "角色对玩家的初始身份假设"}),
+    );
+    properties.insert(
+        "expiry_policy".to_owned(),
+        serde_json::json!({
+            "oneOf": [
+                {
+                    "type": "string",
+                    "pattern": "^(Manual|OnFirstRelationshipMemory|manual|on_first_relationship_memory|after_turns:[0-9]+)$"
+                },
+                {
+                    "type": "object",
+                    "properties": {"AfterTurns": {"type": "integer", "minimum": 1}},
+                    "required": ["AfterTurns"]
+                }
+            ],
+            "description": "serde 形式：\"Manual\"、\"OnFirstRelationshipMemory\" 或 {\"AfterTurns\":N}；字段词汇 manual / after_turns:N 也会被归一化"
+        }),
+    );
+    properties.insert(
+        "default_relationship_state".to_owned(),
+        serde_json::json!({"type": "string", "description": "可选：关系状态的作者默认值"}),
+    );
+    properties.insert(
+        "default_emotional_state".to_owned(),
+        serde_json::json!({"type": "string", "description": "可选：情绪状态的作者默认值"}),
+    );
+    properties.insert(
+        "portrait_prompt".to_owned(),
+        serde_json::json!({
+            "type": "string",
+            "description": "立绘生成提示词；protagonist 必填，其余可选"
+        }),
+    );
+
+    let mut required: Vec<&str> = m
+        .required
+        .iter()
+        .filter_map(|path| flat_argument_name(path))
+        .collect();
+    if m.portrait_prompt_required {
+        required.push("portrait_prompt");
+    }
+
+    serde_json::json!({
+        "type": "object",
+        "description": "角色卡字段。字段直接作为参数填写；不要嵌套 card，不要把参数包成字符串。",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    })
 }
 
 /// Answer one read call from the tool, serializing the result as JSON text.
@@ -343,22 +512,75 @@ fn read_result<T: CardGenTool>(
     }
 }
 
+/// 在原始 JSON 里走一条字段路径。`adaptive.*` 在卡体上的键是
+/// `adaptive_interface`，与 `CARD_FIELD_PATHS` 的简写不同。
+fn value_at_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut current = root;
+    for part in path.split('.') {
+        let key = if part == "adaptive" {
+            "adaptive_interface"
+        } else {
+            part
+        };
+        current = current.get(key)?;
+    }
+    Some(current)
+}
+
+/// 这个值算不算「填了」。空串、空列表、null 都不算；`false` 与 `0` 是填了。
+fn is_filled(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(text) => !text.trim().is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        _ => true,
+    }
+}
+
+/// 模型常把 `expiry_policy` 写成字段词汇里的 `manual` / `after_turns:N`；
+/// 卡体要的是 serde 形式。这里只做这一种归一化，其余非法值仍交给 serde 报错。
+fn normalize_expiry_policy(body: &mut serde_json::Value) {
+    let Some(cold) = body.get_mut("cold_start").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    if let Some(serde_json::Value::String(raw)) = cold.get("expiry_policy").cloned() {
+        let lower = raw.trim().to_ascii_lowercase();
+        let normalized = match lower.as_str() {
+            "manual" => Some(serde_json::json!("Manual")),
+            "on_first_relationship_memory" => {
+                Some(serde_json::json!("OnFirstRelationshipMemory"))
+            }
+            _ => lower
+                .strip_prefix("after_turns:")
+                .and_then(|n| n.trim().parse::<u32>().ok())
+                .map(|n| serde_json::json!({ "AfterTurns": n })),
+        };
+        if let Some(value) = normalized {
+            cold.insert("expiry_policy".to_owned(), value);
+        }
+    }
+}
+
 /// Validate a written body against the tier manifest, reusing the field vocabulary.
+///
+/// 必填检查看**原始 JSON**，不是反序列化后的卡：`core.gender` 之类有默认值的
+/// 字段，缺了会悄悄变成 `unspecified`，只看结构体永远发现不了「模型没写」。
 fn validate_body(
-    body: &serde_json::Value,
+    body: &mut serde_json::Value,
     m: &FieldManifest,
     portrait_prompt: Option<&str>,
 ) -> Result<(), CardGenError> {
-    let card: CharacterCard = serde_json::from_value(body.clone())
-        .map_err(|e| CardGenError::Validation(format!("卡体不是合法的角色卡：{e}")))?;
+    normalize_expiry_policy(body);
     for path in &m.required {
-        let filled = card_field_value(&card, path).is_some_and(|v| !v.trim().is_empty());
+        let filled = value_at_path(body, path).is_some_and(is_filled);
         if !filled {
             return Err(CardGenError::Validation(format!(
                 "必填字段缺失或为空：{path}"
             )));
         }
     }
+    let card: CharacterCard = serde_json::from_value(body.clone())
+        .map_err(|e| CardGenError::Validation(format!("卡体不是合法的角色卡：{e}")))?;
     for (path, len, min, max) in [
         (
             "core.core_personality",
@@ -398,6 +620,138 @@ fn validate_body(
     Ok(())
 }
 
+/// 一个参数名是不是扁平的卡字段。`portrait_prompt` 是提案字段，不在这里。
+fn is_flat_argument(name: &str) -> bool {
+    CARD_FIELD_PATHS
+        .iter()
+        .any(|path| flat_argument_name(path) == Some(name))
+}
+
+/// 把旧版 `card` 参数归一化成对象。兼容两种历史形状：原生对象、对象 JSON 文本。
+fn normalize_card_value(raw: serde_json::Value) -> Result<serde_json::Value, CardGenError> {
+    let body = match raw {
+        serde_json::Value::Object(_) => raw,
+        serde_json::Value::String(text) => serde_json::from_str(&text).map_err(|e| {
+            CardGenError::Validation(format!("card 参数的 JSON 文本无法解析：{e}"))
+        })?,
+        other => {
+            let shown = serde_json::to_string(&other).unwrap_or_default();
+            return Err(CardGenError::Validation(format!(
+                "card 参数必须是 JSON 对象或对象的 JSON 文本，收到 {shown}"
+            )));
+        }
+    };
+    if !body.is_object() {
+        return Err(CardGenError::Validation(
+            "card 参数的 JSON 文本必须是对象".to_owned(),
+        ));
+    }
+    Ok(body)
+}
+
+/// 把扁平工具参数组装成卡体。模型只填字段，`schema_version` 和结构由这里补，
+/// 少一层嵌套就少一次「整张卡被写成字符串」的机会。
+fn card_body_from_arguments(
+    write: &ToolCallRequest,
+) -> Result<serde_json::Value, CardGenError> {
+    let mut has_flat = false;
+    for key in write.arguments.keys() {
+        if matches!(
+            key.as_str(),
+            "card" | "portrait_prompt" | "schema_version" | "character_id"
+        ) {
+            continue;
+        }
+        if !is_flat_argument(key) {
+            return Err(CardGenError::Validation(format!(
+                "未知的写卡参数：{key}；请直接填写 name、species、core_identity 等扁平字段"
+            )));
+        }
+        has_flat = true;
+    }
+
+    if let Some(raw) = write.arguments.get("card") {
+        if has_flat {
+            return Err(CardGenError::Validation(
+                "card 与扁平字段不能同时出现；请只用扁平字段".to_owned(),
+            ));
+        }
+        return normalize_card_value(raw.clone());
+    }
+    if !has_flat {
+        return Err(CardGenError::Validation(format!(
+            "{WRITE_CARD_TOOL} 缺少卡体字段；请直接填写 name、species、core_identity 等参数"
+        )));
+    }
+
+    let mut core = serde_json::Map::new();
+    for (arg, field) in [
+        ("name", "name"),
+        ("species", "species"),
+        ("gender", "gender"),
+        ("core_identity", "core_identity"),
+        ("core_personality", "core_personality"),
+        ("core_principles", "core_principles"),
+        ("role_anchors", "role_anchors"),
+        ("long_term_goals", "long_term_goals"),
+    ] {
+        if let Some(value) = write.arguments.get(arg).filter(|v| !v.is_null()) {
+            core.insert(field.to_owned(), value.clone());
+        }
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "schema_version".to_owned(),
+        serde_json::json!(CARD_SCHEMA_VERSION),
+    );
+    body.insert("core".to_owned(), serde_json::Value::Object(core));
+
+    let mut cold = serde_json::Map::new();
+    for (arg, field) in [
+        ("cold_start_enabled", "enabled"),
+        ("relationship_premise", "relationship_premise"),
+        ("first_meeting_context", "first_meeting_context"),
+        ("initial_user_assumption", "initial_user_assumption"),
+        ("expiry_policy", "expiry_policy"),
+    ] {
+        if let Some(value) = write.arguments.get(arg).filter(|v| !v.is_null()) {
+            cold.insert(field.to_owned(), value.clone());
+        }
+    }
+    if !cold.is_empty() {
+        if !cold.contains_key("enabled") {
+            return Err(CardGenError::Validation(
+                "cold_start 字段出现时 cold_start_enabled 必填".to_owned(),
+            ));
+        }
+        if !cold.contains_key("expiry_policy") {
+            return Err(CardGenError::Validation(
+                "cold_start 字段出现时 expiry_policy 必填".to_owned(),
+            ));
+        }
+        body.insert("cold_start".to_owned(), serde_json::Value::Object(cold));
+    }
+
+    let mut adaptive = serde_json::Map::new();
+    for (arg, field) in [
+        ("default_relationship_state", "default_relationship_state"),
+        ("default_emotional_state", "default_emotional_state"),
+    ] {
+        if let Some(value) = write.arguments.get(arg).filter(|v| !v.is_null()) {
+            adaptive.insert(field.to_owned(), value.clone());
+        }
+    }
+    if !adaptive.is_empty() {
+        body.insert(
+            "adaptive_interface".to_owned(),
+            serde_json::Value::Object(adaptive),
+        );
+    }
+
+    Ok(serde_json::Value::Object(body))
+}
+
 /// Extract the terminal write's args, validate, strip any id, image, stage, return.
 fn complete(
     write: &ToolCallRequest,
@@ -406,33 +760,28 @@ fn complete(
     pending: &PendingStore,
     portrait: Option<&dyn PortraitProvider>,
 ) -> Result<CardProposal, CardGenError> {
-    let body = write
-        .arguments
-        .get("card")
-        .cloned()
-        .ok_or_else(|| CardGenError::Validation(format!("{WRITE_CARD_TOOL} 缺少 card 参数")))?;
-    if !body.is_object() {
-        return Err(CardGenError::Validation(
-            "card 参数必须是 JSON 对象".to_owned(),
-        ));
-    }
+    let mut body = card_body_from_arguments(write)?;
     let portrait_prompt = write
         .arguments
         .get("portrait_prompt")
         .and_then(|v| v.as_str())
         .map(str::to_owned);
-    validate_body(&body, m, portrait_prompt.as_deref())?;
+    validate_body(&mut body, m, portrait_prompt.as_deref())?;
 
     let mut card = body;
     if let Some(object) = card.as_object_mut() {
         object.remove("character_id");
     }
     let mut proposal = CardProposal {
+        // 走到这里说明模型已经把卡写完了 —— 手头这份是成品，不是草稿。
+        status: crate::card_gen::ProposalStatus::Generated,
         proposal_id: format!("prop_{:016x}", rand::random::<u64>()),
         session_id: request.session_id.as_ref().map(|s| s.as_str().to_owned()),
         caller: request.caller,
         importance: request.importance,
         intent: request.intent.clone(),
+        name_hint: request.name_hint.clone(),
+        species_hint: request.species_hint.clone(),
         created_at: request.created_at,
         source_turn_ids: request.source_turn_ids.clone(),
         card,
@@ -440,6 +789,7 @@ fn complete(
         portrait_crop: None,
         avatar_crop: None,
         raw: None,
+        position: request.position.clone(),
     };
     // Image last, right before staging: a failed call is "no image", never "no
     // card", and never a reason to skip or delay staging. An empty prompt is
@@ -650,6 +1000,29 @@ mod tests {
         ToolCallRequest::new("call_write", WRITE_CARD_TOOL, args)
     }
 
+    /// A flat write call: the shape the current prompt asks for.
+    fn flat_write_call() -> ToolCallRequest {
+        let mut args = serde_json::Map::new();
+        args.insert("name".to_owned(), serde_json::json!("林晚"));
+        args.insert("species".to_owned(), serde_json::json!("人类"));
+        args.insert(
+            "core_identity".to_owned(),
+            serde_json::json!("驿站的女驿丞"),
+        );
+        ToolCallRequest::new("call_write", WRITE_CARD_TOOL, args)
+    }
+
+    /// 同一份不合法卡体，重复到轮数用完：校验失败现在会退回模型重试，
+    /// 只给一次回复的桩会先撞上「空回复」，测不到原本那条校验错误。
+    fn repeated_calls(
+        body: serde_json::Value,
+        portrait: Option<&str>,
+    ) -> Vec<Result<ChatReply, ChatModelError>> {
+        (0..MAX_ROUNDS)
+            .map(|_| Ok(ChatReply::calls(vec![write_call(body.clone(), portrait)])))
+            .collect()
+    }
+
     /// A request with hints and a source turn, at the given tier and session.
     fn request(importance: Importance, session: Option<SessionId>) -> CardGenRequest {
         CardGenRequest {
@@ -661,6 +1034,7 @@ mod tests {
             created_at: 1_700_000_000_000,
             name_hint: Some("林晚".to_owned()),
             species_hint: Some("人类".to_owned()),
+            position: None,
         }
     }
 
@@ -731,6 +1105,131 @@ mod tests {
             ]
         );
         assert!(tool.calls.borrow().is_empty(), "no read call was made");
+    }
+
+    #[test]
+    fn a_string_wrapped_card_body_is_accepted() {
+        let (_dir, pending) = store();
+        let body = minimal_body();
+        let mut args = serde_json::Map::new();
+        args.insert(
+            "card".to_owned(),
+            serde_json::Value::String(serde_json::to_string(&body).expect("json text")),
+        );
+        let call = ToolCallRequest::new("call_write", WRITE_CARD_TOOL, args);
+        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![call]))]);
+
+        let proposal = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::OneShot, None),
+            None,
+        )
+        .expect("string-wrapped card is still a card");
+
+        assert_eq!(proposal.card, body);
+        assert!(pending.read(&proposal.proposal_id).is_ok());
+    }
+
+    #[test]
+    fn a_flat_write_is_assembled_and_staged() {
+        let (_dir, pending) = store();
+        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![flat_write_call()]))]);
+
+        let proposal = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::Minor, None),
+            None,
+        )
+        .expect("flat write is a card");
+
+        assert_eq!(proposal.card, minimal_body());
+        assert!(pending.read(&proposal.proposal_id).is_ok());
+    }
+
+    #[test]
+    fn a_flat_write_missing_a_required_field_is_rejected() {
+        let (_dir, pending) = store();
+        let mut call = flat_write_call();
+        call.arguments.remove("species");
+
+        let error = complete(
+            &call,
+            &manifest(Importance::Minor),
+            &request(Importance::Minor, None),
+            &pending,
+            None,
+        )
+        .expect_err("species is required");
+
+        assert!(error.to_string().contains("core.species"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_flat_argument_is_rejected() {
+        let (_dir, pending) = store();
+        let mut call = flat_write_call();
+        call.arguments
+            .insert("card_body".to_owned(), serde_json::json!("{}"));
+
+        let error = complete(
+            &call,
+            &manifest(Importance::Minor),
+            &request(Importance::Minor, None),
+            &pending,
+            None,
+        )
+        .expect_err("unknown argument");
+
+        assert!(error.to_string().contains("未知的写卡参数"), "{error}");
+    }
+
+    #[test]
+    fn cold_start_fields_without_expiry_are_rejected_clearly() {
+        let (_dir, pending) = store();
+        let mut call = flat_write_call();
+        call.arguments
+            .insert("cold_start_enabled".to_owned(), serde_json::json!(true));
+        call.arguments.insert(
+            "relationship_premise".to_owned(),
+            serde_json::json!("旧识"),
+        );
+
+        let error = complete(
+            &call,
+            &manifest(Importance::Minor),
+            &request(Importance::Minor, None),
+            &pending,
+            None,
+        )
+        .expect_err("expiry_policy is required");
+
+        assert!(error.to_string().contains("expiry_policy 必填"), "{error}");
+    }
+
+    #[test]
+    fn a_non_object_card_argument_is_still_rejected() {
+        let (_dir, pending) = store();
+        let mut args = serde_json::Map::new();
+        args.insert("card".to_owned(), serde_json::json!([]));
+        let call = ToolCallRequest::new("call_write", WRITE_CARD_TOOL, args);
+
+        let error = complete(
+            &call,
+            &manifest(Importance::OneShot),
+            &request(Importance::OneShot, None),
+            &pending,
+            None,
+        )
+        .expect_err("an array is not a card");
+
+        assert!(
+            error.to_string().contains("card 参数必须是 JSON 对象或对象的 JSON 文本"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
@@ -828,7 +1327,7 @@ mod tests {
         let (_dir, pending) = store();
         let mut body = minimal_body();
         body["core"]["core_personality"] = serde_json::json!(["沉静", "记性极好", "寡言"]);
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(body, None)]))]);
+        let model = StubModel::new(repeated_calls(body, None));
         let err = generate_card(
             &model,
             &StubTool::new(),
@@ -848,7 +1347,7 @@ mod tests {
         let (_dir, pending) = store();
         let mut body = minimal_body();
         body["core"]["role_anchors"] = serde_json::json!(["驿丞", "母亲", "旅人"]);
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(body, None)]))]);
+        let model = StubModel::new(repeated_calls(body, None));
         let err = generate_card(
             &model,
             &StubTool::new(),
@@ -870,7 +1369,7 @@ mod tests {
             .as_object_mut()
             .expect("core")
             .remove("species");
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(body, None)]))]);
+        let model = StubModel::new(repeated_calls(body, None));
         let err = generate_card(
             &model,
             &StubTool::new(),
@@ -888,7 +1387,7 @@ mod tests {
         let (_dir, pending) = store();
         let mut body = minimal_body();
         body["core"]["species"] = serde_json::json!("   ");
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(body, None)]))]);
+        let model = StubModel::new(repeated_calls(body, None));
         let err = generate_card(
             &model,
             &StubTool::new(),
@@ -905,10 +1404,7 @@ mod tests {
     #[test]
     fn a_protagonist_without_a_portrait_prompt_is_rejected() {
         let (_dir, pending) = store();
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(
-            full_body(),
-            None,
-        )]))]);
+        let model = StubModel::new(repeated_calls(full_body(), None));
         let err = generate_card(
             &model,
             &StubTool::new(),
@@ -989,6 +1485,23 @@ mod tests {
     }
 
     #[test]
+    fn a_prose_flat_tool_line_is_parsed_and_staged() {
+        let (_dir, pending) = store();
+        let text = "{\"tool\":\"write_new_character_card\",\"args\":{\"name\":\"林晚\",\"species\":\"人类\",\"core_identity\":\"驿站的女驿丞\"}}";
+        let model = StubModel::new(vec![Ok(ChatReply::new(text))]);
+        let proposal = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::Minor, None),
+            None,
+        )
+        .expect("flat text fallback ok");
+        assert_eq!(proposal.card, minimal_body());
+        assert!(pending.read(&proposal.proposal_id).is_ok());
+    }
+
+    #[test]
     fn a_prose_read_call_replays_under_a_synthesized_id() {
         let (_dir, pending) = store();
         let model = StubModel::new(vec![
@@ -1036,7 +1549,7 @@ mod tests {
         let (_dir, pending) = store();
         let mut body = minimal_body();
         body["character_id"] = serde_json::json!("char_00000001");
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(body, None)]))]);
+        let model = StubModel::new(repeated_calls(body, None));
         let proposal = generate_card(
             &model,
             &StubTool::new(),
@@ -1050,11 +1563,149 @@ mod tests {
         assert!(staged.card.get("character_id").is_none());
     }
 
+    /// 校验失败不是终局：原因退回模型，下一轮改正后仍然可以落草稿。
     #[test]
-    fn a_write_without_a_card_argument_is_rejected() {
+    fn a_bad_body_is_returned_to_the_model_and_a_corrected_one_is_staged() {
+        let (_dir, pending) = store();
+        let mut bad = minimal_body();
+        bad["core"]
+            .as_object_mut()
+            .expect("core")
+            .remove("species");
+        let model = StubModel::new(vec![
+            Ok(ChatReply::calls(vec![write_call(bad, None)])),
+            Ok(ChatReply::calls(vec![write_call(minimal_body(), None)])),
+        ]);
+        let proposal = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::Minor, None),
+            None,
+        )
+        .expect("second, corrected write is staged");
+
+        let seen = model.seen.borrow();
+        assert_eq!(seen.len(), 2, "invalid write must not end the generation");
+        assert_eq!(seen[1].calls.len(), 1, "the rejected call is replayed");
+        assert!(
+            seen[1]
+                .results
+                .iter()
+                .any(|r| !r.ok && r.content.contains("core.species")),
+            "the model must see which field is wrong"
+        );
+        assert!(pending.read(&proposal.proposal_id).is_ok());
+    }
+
+    /// 模型的字段词汇是 `manual`；卡体要 `Manual`。归一化后落盘的是合法卡。
+    #[test]
+    fn a_field_vocabulary_expiry_policy_is_normalized_before_staging() {
+        let (_dir, pending) = store();
+        let mut body = full_body();
+        body["cold_start"]["expiry_policy"] = serde_json::json!("manual");
+        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![write_call(
+            body,
+            Some("a quiet woman at a relay station"),
+        )]))]);
+        let proposal = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::Protagonist, None),
+            None,
+        )
+        .expect("normalized expiry policy is accepted");
+        assert_eq!(
+            proposal.card["cold_start"]["expiry_policy"],
+            serde_json::json!("Manual")
+        );
+    }
+
+    /// `gender` 有默认值，但「没写」和「写了 unspecified」不是同一件事。
+    #[test]
+    fn a_missing_gender_fails_even_though_the_struct_has_a_default() {
+        let (_dir, pending) = store();
+        let mut body = full_body();
+        body["core"].as_object_mut().expect("core").remove("gender");
+        let model = StubModel::new(repeated_calls(body, Some("portrait")));
+        let err = generate_card(
+            &model,
+            &StubTool::new(),
+            &pending,
+            request(Importance::Major, None),
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CardGenError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("core.gender"), "{err}");
+        assert!(pending.list().expect("list").is_empty());
+    }
+
+    /// 工具 schema 要把本档位的必填项、列表上下界与枚举写清楚 —— 旧工具只有一个
+    /// 自由 object，模型只能靠猜。
+    #[test]
+    fn the_write_schema_names_the_tier_requirements() {
+        let major = tool_definitions(&manifest(Importance::Major));
+        let write = major
+            .iter()
+            .find(|tool| tool.name == WRITE_CARD_TOOL)
+            .expect("write tool");
+        let required: Vec<&str> = write.parameters["required"]
+            .as_array()
+            .expect("required")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(required.contains(&"gender"), "{required:?}");
+        assert!(required.contains(&"core_personality"), "{required:?}");
+        assert!(required.contains(&"core_principles"), "{required:?}");
+        assert!(!required.contains(&"cold_start_enabled"), "{required:?}");
+        assert_eq!(
+            write.parameters["properties"]["gender"]["enum"],
+            serde_json::json!(["female", "male", "neutral", "unspecified"])
+        );
+        assert_eq!(
+            write.parameters["properties"]["core_personality"]["maxItems"],
+            16
+        );
+        assert_eq!(
+            write.parameters["additionalProperties"],
+            serde_json::json!(false)
+        );
+        assert!(write.parameters["properties"].get("card").is_none());
+
+        let protagonist = tool_definitions(&manifest(Importance::Protagonist));
+        let write = protagonist
+            .iter()
+            .find(|tool| tool.name == WRITE_CARD_TOOL)
+            .expect("write tool");
+        let required: Vec<&str> = write.parameters["required"]
+            .as_array()
+            .expect("required")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(required.contains(&"cold_start_enabled"), "{required:?}");
+        assert!(required.contains(&"relationship_premise"), "{required:?}");
+        assert!(required.contains(&"expiry_policy"), "{required:?}");
+        assert!(required.contains(&"portrait_prompt"), "{required:?}");
+        assert!(
+            write.parameters["properties"]["expiry_policy"]["oneOf"]
+                .as_array()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_write_without_any_card_fields_is_rejected() {
         let (_dir, pending) = store();
         let call = ToolCallRequest::new("c", WRITE_CARD_TOOL, serde_json::Map::new());
-        let model = StubModel::new(vec![Ok(ChatReply::calls(vec![call]))]);
+        let model = StubModel::new(
+            (0..MAX_ROUNDS)
+                .map(|_| Ok(ChatReply::calls(vec![call.clone()])))
+                .collect(),
+        );
         let err = generate_card(
             &model,
             &StubTool::new(),
@@ -1064,7 +1715,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, CardGenError::Validation(_)), "{err:?}");
-        assert!(err.to_string().contains("card"), "{err}");
+        assert!(err.to_string().contains("缺少卡体字段"), "{err}");
         assert!(pending.list().expect("list").is_empty());
     }
 

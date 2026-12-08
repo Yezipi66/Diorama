@@ -306,6 +306,113 @@ export async function sendMessage(message: string): Promise<string> {
 }
 
 /**
+ * 「帮我回复」：让对话那一路模型替玩家写一句，交给输入框。
+ *
+ * **不写库、不算一轮**：它读的是界面上看得见的历史，产物是一句建议 ——
+ * 用户可能改、可能删、也可能不发。所以这条命令不经过对话循环。
+ *
+ * 失败原样抛出（连不上、没配密钥），由调用方显示：编一句话顶上，用户会把它
+ * 当成模型给的建议发出去，而真正的问题一句都不会提。
+ */
+export async function draftUserReply(sessionId: string): Promise<string> {
+  return invoke<string>("draft_user_reply", { sessionId });
+}
+
+// ─── 图片 ───
+
+/** 落盘之后的一张图。 */
+export interface StagedImageDto {
+  path: string;
+  sha256: string;
+  media_type: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * 把一张图写进世界目录，返回它的路径与尺寸。
+ *
+ * `dataBase64` 是 data URL 里逗号之后那一段。**不传字节数组**：几 MB 的数组要
+ * 走一遍 JSON，而 base64 本来就是同一份数据的另一种写法。
+ */
+export async function stageImage(
+  sessionId: string,
+  dataBase64: string,
+  mediaType: string,
+  width: number,
+  height: number,
+): Promise<StagedImageDto> {
+  return invoke<StagedImageDto>("stage_image", {
+    sessionId,
+    dataBase64,
+    mediaType,
+    width,
+    height,
+  });
+}
+
+/**
+ * 读一张已落盘的图，返回 data URL（界面懒加载用）。
+ *
+ * 失败原样抛出：图被手工删掉时，界面上应该看到「这张图打不开」，而不是一片空白。
+ */
+export async function readImageDataUrl(sessionId: string, path: string): Promise<string> {
+  return invoke<string>("read_attachment_data_url", { sessionId, path });
+}
+
+/**
+ * 附件声明行：`\u{1}attach {json}`。
+ *
+ * 与后端 `chat::ATTACH_PREFIX` 同一字面值。控制字符用户打不出来，所以它不会与
+ * 正常发言或斜杠命令撞车。声明本身不是发言：不写库、不推进轮次。
+ */
+export function attachmentLine(image: StagedImageDto): string {
+  return `\u0001attach ${JSON.stringify({
+    path: image.path,
+    sha256: image.sha256,
+    media_type: image.media_type,
+    width: image.width,
+    height: image.height,
+  })}`;
+}
+
+// ─── 修改这句台词 ───
+
+/**
+ * 生成几句候选台词。
+ *
+ * `count` 为空时用设置里的条数（设置页「修改候选」）；后端拿到 `0` 会**直接返回
+ * 空数组**，一次请求都不发 —— 「不自动生成」是后端的判断，不是前端少调一次。
+ */
+export async function replyCandidates(
+  sessionId: string,
+  turnId: string,
+  count?: number,
+): Promise<string[]> {
+  return invoke<string[]>("reply_candidates", { sessionId, turnId, count: count ?? null });
+}
+
+/** 替换之后后台任务的下场：取消了几个还没开始的，几个已经开始所以没动。 */
+export interface ReplaceReplyReportDto {
+  cancelled: number;
+  kept: number;
+}
+
+/**
+ * 用选中的那句替换这条台词。
+ *
+ * 只换文案：轮次、位置、场景、这个角色的发言计数都不动。依赖这句台词、**还没
+ * 开始**的后台任务被取消；已经开始的不动。
+ */
+export async function replaceReplyText(
+  sessionId: string,
+  turnId: string,
+  text: string,
+): Promise<ReplaceReplyReportDto> {
+  return invoke<ReplaceReplyReportDto>("replace_reply_text", { sessionId, turnId, text });
+}
+
+/**
  * 后端 `ChatOutput` 的真实形状（src-tauri/src/lib.rs）。
  *
  * 后端返回 snake_case 且**没有** id / role / timestamp —— 直接 cast 成
@@ -314,6 +421,13 @@ export async function sendMessage(message: string): Promise<string> {
  */
 export interface ChatOutputDto {
   text: string;
+  /** 这句话附的图；只有路径与尺寸，内容按需读。 */
+  attachments?: {
+    path: string;
+    media_type: string;
+    width: number;
+    height: number;
+  }[];
   character_name: string | null;
   turn_id: string | null;
   speaker_id: string | null;
@@ -364,6 +478,8 @@ export function chatOutputToMessage(dto: ChatOutputDto, index: number): Message 
     characterName: dto.character_name ?? undefined,
     // 空串当没有：没有地点就不参与换场判断，不能拿「空」去比另一处。
     scene: dto.scene === "" ? undefined : dto.scene,
+    // 空数组合成 undefined：没有图与「查过、确实没有」在渲染上是一回事。
+    attachments: dto.attachments?.length ? dto.attachments : undefined,
     timestamp: 0,
   };
 }
@@ -704,6 +820,44 @@ export async function editMapChange(
   return invoke<string>("edit_map_change", { changeId, realm, zone, scene });
 }
 
+// ─── 状态提议审批 ───
+
+/** 后端 `PendingStateChange` 的真实形状（src-tauri/src/lib.rs）。 */
+export interface PendingStateChangeDto {
+  id: number;
+  target_id: string;
+  /** `health` 或 `position`。 */
+  field: string;
+  before_value: string;
+  after_value: string;
+  reason: string;
+  proposed_by: string;
+  proposed_at: string;
+}
+
+/** 待审核的跨角色状态提议。没进入世界时后端回 NO_ACTIVE_SESSION。 */
+export async function listPendingStateChanges(): Promise<PendingStateChangeDto[]> {
+  const rows = await invoke<PendingStateChangeDto[]>("list_pending_state_changes", {});
+  return rows ?? [];
+}
+
+/** 允许提议；带 editedAfter 时先改值再批准。 */
+export async function approveStateChange(
+  changeId: number,
+  editedAfter?: string,
+): Promise<string> {
+  return invoke<string>("approve_state_change", { changeId, editedAfter: editedAfter ?? null });
+}
+
+export async function rejectStateChange(changeId: number): Promise<string> {
+  return invoke<string>("reject_state_change", { changeId });
+}
+
+/** 交由状态模型按对话证据重新审理。 */
+export async function reviewStateChangeByStateLlm(changeId: number): Promise<string> {
+  return invoke<string>("review_state_change_by_state_llm", { changeId });
+}
+
 // ─── 心跳 lane（#71）───
 
 /**
@@ -932,6 +1086,19 @@ export interface AppSettingsDto {
   director_retry_delay_ms: number;
   state_retry_delay_ms: number;
   chat_thinking: boolean;
+  /**
+   * 「修改这句台词」一次给几条候选；`0` = 不自动生成。
+   *
+   * 条数与「自动生成」是两个开关，因为它们是两笔不同的账：条数决定**一次**
+   * 请求要几行，开关决定**点开面板时**要不要发这次请求。
+   */
+  reply_candidates: number;
+  /** 打开修改面板时是否立刻生成候选。缺键 = 开，只有写死的 `false` 才关。 */
+  reply_autogen: boolean;
+  /** 历史图片按哪种轮次重发：`user`（默认）或 `character`。 */
+  image_replay_mode: string;
+  /** 保留多少轮以内的图；`0` = 只带当前轮。 */
+  image_replay_rounds: number;
   /** 一个用户回合内无人发言时显示的提示。空串表示不显示，不是「没填」。 */
   no_reply_notice: string;
   /**
@@ -1005,25 +1172,102 @@ export async function getSettings(): Promise<AppSettingsDto> {
  * 保存设置（含四路密钥）。
  *
  * **密钥的规则在后端，不在这里**：空串与掩码都表示「保持原值」
- * （`resolve_submitted_key`）。所以界面上把表单原样交回来是安全的，
- * 而想**清空**一个密钥必须走 `clearApiKey` —— 没有任何一个输入值能表达
- * 「这次就是要删掉它」。
+ * （`resolve_submitted_key`）。所以界面上把表单原样交回来是安全的。
+ *
+ * 密钥本身已经不在这一页编辑：一条端点一条密钥，改的是端点卡片
+ * （`saveLlmRouting`）。这里的五个 `*_api_key` 只是整包回传时不丢字段。
  */
 export async function saveSettings(settings: AppSettingsDto): Promise<void> {
   await invoke<void>("save_settings", { settings });
 }
 
-/** 密钥的五路名字，与后端 `clear_api_key` 的 `role` 一致。 */
-export type ApiKeyRole = "chat" | "write" | "director" | "state" | "card";
+// ─── 端点：一条网关一条记录 ───
 
 /**
- * 清掉某一路密钥（`keys.toml` 里那一行整个删掉）。
+ * 后端 `EndpointCard`（`src-tauri/src/lib.rs`）的形状。
  *
- * 与「留空保存」是**两件不同的事**：留空 = 不改，这个 = 删掉。
- * 删掉的密钥找不回来，所以界面上必须先确认。
+ * `api_key` **只可能是空串或掩码**：真密钥不出后端。判断「有没有存过」看它是否
+ * 非空即可，不要拿它去请求。
  */
-export async function clearApiKey(role: ApiKeyRole): Promise<void> {
-  await invoke<void>("clear_api_key", { role });
+export interface EndpointCardDto {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  /**
+   * 上次探测到的模型清单，存在 `endpoints.json` 里。
+   *
+   * **是缓存不是承诺**：没点过探测时为空；端点连不上时保留上一次的结果，因为
+   * 让下拉框在断网时变空，比显示一份旧清单更没用。
+   */
+  models: string[];
+}
+
+/** 五路的机器名，与后端 `Lane::parse` 认的词一致。 */
+export type LaneId = "chat" | "write" | "director" | "state" | "card";
+
+/** 一路绑在哪条端点的哪个模型上。 */
+export interface LaneBindingDto {
+  lane: LaneId;
+  /** 空串 = 这一路不启用。 */
+  endpoint_id: string;
+  model: string;
+  /** `null` = 不写超时，用后端默认。 */
+  timeout_secs: number | null;
+}
+
+/** 「保存连接配置」交出去的一张端点卡片。 */
+export interface EndpointSubmissionDto {
+  id: string;
+  name: string;
+  base_url: string;
+  /** 空串或后端给回来的掩码；两者都会被后端读成「保持原值」。 */
+  api_key: string;
+  models: string[];
+}
+
+export interface RoutingPayloadDto {
+  /** 交上来的清单**就是**保存后的清单：没交的端点会被删掉。 */
+  endpoints: EndpointSubmissionDto[];
+  lanes: LaneBindingDto[];
+  chat_thinking: boolean;
+  /**
+   * 要清掉密钥的端点 id。
+   *
+   * 单独一个字段，因为空输入框已经被「保持原值」占用了：没有它，一个存错的
+   * 密钥只能被覆盖，不能被删掉。
+   */
+  clear_keys: string[];
+}
+
+/** 端点清单。第一次打开设置页时后端会把五路地址收成端点。 */
+export async function listEndpoints(): Promise<EndpointCardDto[]> {
+  return invoke<EndpointCardDto[]>("list_endpoints", {});
+}
+
+/**
+ * 保存端点清单与五路绑定（`endpoints.json` + `env.conf` + `keys.toml`）。
+ *
+ * 一个动作写三份文件，因为界面上就是一个保存按钮：分成三个命令会出现「端点存好
+ * 了、绑定没写进去」的半保存状态。
+ */
+export async function saveLlmRouting(payload: RoutingPayloadDto): Promise<void> {
+  await invoke<void>("save_llm_routing", { payload });
+}
+
+/**
+ * 问一个端点它有哪些模型。
+ *
+ * `apiKey` 留空（或给掩码）时用盘上这条端点的密钥 —— 界面上只有掩码，没法把真值
+ * 交回来。返回空数组表示这个服务没有实现模型列表路由（404/405），不是失败：那时
+ * 由用户手填模型名。连不上或密钥不对会抛错。
+ */
+export async function probeEndpointModels(
+  baseUrl: string,
+  endpointId: string | null,
+  apiKey: string,
+): Promise<string[]> {
+  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey });
 }
 
 // ─── 实验性功能：语义召回模型 ───
@@ -1087,6 +1331,8 @@ export interface PromptIssue {
 
 export interface PromptTemplate {
   id: string;
+  /** 所属模型通道：模板编辑框显示在该通道的设置页。 */
+  lane: "chat" | "director" | "state" | "write" | "card";
   title: string;
   /** 下次打开对话时生效的文本：有改写就是改写，否则是默认。 */
   active: string;
@@ -1409,19 +1655,50 @@ export type { BgJobOutcomeDto } from "../types/BgJobOutcomeDto";
 export interface CardProposalDto {
   proposal_id: string;
   session_id: string | null;
+  /**
+   * 草稿还是成品。
+   *
+   * 草稿：只有意图与参数，`card` 为空 —— 还没生成。成品：`card` 有内容，等着
+   * 保存或拒绝。旧数据没有这个字段，后端按 `generated` 读。
+   */
+  status?: "draft" | "generated";
   caller: "user" | "chat" | "director";
   importance: "one_shot" | "minor" | "major" | "protagonist";
   intent: string;
+  /**
+   * 提议者给的名字 / 物种提示。可以没有；用户在草稿上也能改。
+   *
+   * 它们是**给模型的提示**，不是卡上的字段 —— 卡上的名字在 `card.core.name`。
+   */
+  name_hint?: string | null;
+  species_hint?: string | null;
   created_at: number;
   source_turn_ids: string[];
   card: Omit<CharacterCardData, "character_id">;
+  /**
+   * 提案者提交时所在的位置：导入时新角色就出现在这里。
+   *
+   * `null` / 缺省 = 不知道。旧提案没有这一项；空串三段同样不是一个地点。
+   */
+  position?: {
+    realm: string;
+    zone: string;
+    scene: string;
+    detail?: string | null;
+  } | null;
   portrait_prompt: string | null;
   portrait_crop: unknown;
   avatar_crop: unknown;
   raw: number[] | null;
 }
 
-/** 按意图生成一条车卡提案（只暂存，不落盘；批准在 approve_card_proposal）。 */
+/**
+ * 按意图**直接生成**一张角色卡提案 —— 这一下就花钱。
+ *
+ * 软件用户那条路不走草稿：花钱的决定是他自己做的，没有谁需要批准。生成结果仍在
+ * `.pending/`，进角色库靠 `approve_card_proposal`。角色与导演提的请求走
+ * `stageCardDraft`（草稿，不花钱），差别就在这里。
+ */
 export async function requestCardGeneration(
   cardsDir: string,
   intent: string,
@@ -1432,9 +1709,96 @@ export async function requestCardGeneration(
   return invoke("request_card_generation", { cardsDir, intent, importance, nameHint, speciesHint });
 }
 
-/** 列当前所有待审批的车卡提案。 */
-export async function listCardProposals(cardsDir: string): Promise<CardProposalDto[]> {
-  return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir });
+/**
+ * 登记一张**草稿**：只记意图与参数，不调模型、不花钱。
+ *
+ * 角色提的请求与用户自己起草都走它。真正的生成要等用户在草稿上点「生成」。
+ */
+export async function stageCardDraft(
+  cardsDir: string,
+  intent: string,
+  importance: CardProposalDto["importance"],
+  nameHint?: string,
+  speciesHint?: string,
+  caller?: "user" | "chat" | "director",
+): Promise<CardProposalDto> {
+  return invoke("stage_card_draft", { cardsDir, intent, importance, nameHint, speciesHint, caller });
+}
+
+/**
+ * 把一张草稿变成成品 —— 两阶段里**唯一花钱且不可逆**的动作。
+ *
+ * 成功后草稿被消耗，返回新提案（id 会变）。失败时草稿原样保留：用户可以改完
+ * 意图再点一次。
+ */
+export async function fillCardDraft(
+  cardsDir: string,
+  proposalId: string,
+  /**
+   * 批准之前改过的输入。缺一项就是「这一项不变」——不是清空。
+   *
+   * 后端会先把它们写回草稿再生成：一次模型失败不该把用户改的那几行一起吞掉。
+   */
+  edits?: {
+    intent?: string;
+    importance?: CardProposalDto["importance"];
+    nameHint?: string;
+    speciesHint?: string;
+  },
+): Promise<CardProposalDto> {
+  return invoke("fill_card_draft", { cardsDir, proposalId, ...(edits ?? {}) });
+}
+
+/**
+ * 用 AI 生成一张**用户卡**：一步落盘，不进提案队列。
+ *
+ * 与角色卡同一套字段、同一条生成链，区别只有发号（`user_…`）与去向（直接入库）。
+ * 用户卡是软件用户自己的：没有第二个人会提，也没有谁需要批准。
+ */
+export async function generateUserCard(
+  cardsDir: string,
+  intent: string,
+  importance: CardProposalDto["importance"],
+  nameHint?: string,
+  speciesHint?: string,
+): Promise<string> {
+  return invoke<string>("generate_user_card", {
+    cardsDir,
+    intent,
+    importance,
+    nameHint,
+    speciesHint,
+  });
+}
+
+/**
+ * 列待处理的车卡提案（草稿与成品都在）。
+ *
+ * `sessionId` 是审批面板所在的世界：只返回这一世界的提案，外加没有世界的
+ * 那些（在角色管理页直接按「生成角色」时没有对话可占）。不传 = 不按世界过滤。
+ */
+export async function listCardProposals(
+  cardsDir: string,
+  sessionId?: string | null,
+): Promise<CardProposalDto[]> {
+  return invoke<CardProposalDto[]>("list_card_proposals", { cardsDir, sessionId });
+}
+
+/**
+ * 草稿箱里的卡：拒绝过、但没有销毁的那些。
+ *
+ * 同一个世界规则：只返回这一世界的卡与没有世界的卡；不传 = 不按世界过滤。
+ */
+export async function listCardDrafts(
+  cardsDir: string,
+  sessionId?: string | null,
+): Promise<CardProposalDto[]> {
+  return invoke<CardProposalDto[]>("list_card_drafts", { cardsDir, sessionId });
+}
+
+/** 把一张草稿箱里的卡放回审批。 */
+export async function restoreCardDraft(cardsDir: string, draftId: string): Promise<void> {
+  return invoke<void>("restore_card_draft", { cardsDir, draftId });
 }
 
 /**
@@ -1460,6 +1824,14 @@ export async function approveCardProposal(
   avatar?: string | null,
   portraitCrop?: unknown | null,
   avatarCrop?: unknown | null,
+  /**
+   * 预览里改过的字段，只带改过的：`[{ field, value }]`。
+   *
+   * 不传 = 按盘上那张卡落盘。传了 = 落盘的是用户看到的那一版 —— 与角色管理页
+   * 共用同一个校验器（`set_card_field_value`），两处能改同一个字段，就由同一段
+   * 代码判定什么算合法。
+   */
+  edits?: Array<{ field: string; value: string }>,
 ): Promise<string> {
   return invoke<string>("approve_card_proposal", {
     cardsDir,
@@ -1468,10 +1840,16 @@ export async function approveCardProposal(
     avatar,
     portraitCrop,
     avatarCrop,
+    edits,
   });
 }
 
-/** 拒绝提案：丢弃暂存。 */
+/**
+ * 拒绝提案：回答「这个人这次不进故事」。
+ *
+ * 已经生成过的那张卡**不销毁** —— 它被移进 `<cards>/.drafts/`（草稿箱），以后还能用。
+ * 「不落盘」不等于「不存在」。
+ */
 export async function rejectCardProposal(cardsDir: string, proposalId: string): Promise<void> {
   return invoke<void>("reject_card_proposal", { cardsDir, proposalId });
 }
@@ -1484,6 +1862,7 @@ export async function approveAndJoin(
   avatar?: string | null,
   portraitCrop?: unknown | null,
   avatarCrop?: unknown | null,
+  edits?: Array<{ field: string; value: string }>,
 ): Promise<string> {
   return invoke<string>("approve_and_join", {
     cardsDir,
@@ -1492,5 +1871,6 @@ export async function approveAndJoin(
     avatar,
     portraitCrop,
     avatarCrop,
+    edits,
   });
 }

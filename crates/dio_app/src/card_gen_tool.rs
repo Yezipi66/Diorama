@@ -1,10 +1,13 @@
 //! Stage 1d: the chat LLM's card-generation tool.
 //!
-//! A character may ask for somebody new. The request is submitted to the
-//! `card_gen` lane of the SQLite job queue and the turn continues immediately:
-//! generation is never part of the narrative path, and the proposal lands in
-//! the approval panel when it is ready. The tool itself does no model work —
-//! it validates the ask, checks the role is configured, and enqueues.
+//! A character may ask for somebody new. What it leaves behind is a **draft** ——
+//! an intention recorded in `.pending/`, not a generated card. Generation costs
+//! money and is irreversible, so it waits for the user to open the draft and ask
+//! for it; the tool itself never touches a model.
+//!
+//! 这一条是从「角色一提就入队生成」改过来的：那样钱在用户批准之前就花了，
+//! 而界面上用户看到的还是「待审批」。现在角色能做的只有登记，批准由点「生成」
+//! 那个动作表达。
 
 use dio_core::card_gen::Importance;
 
@@ -18,7 +21,7 @@ pub const TOOL_NAME: &str = "request_card_generation";
 pub fn spec() -> ToolSpec {
     ToolSpec::with_params(
         TOOL_NAME,
-        "请求生成一张新角色卡；提交后台生成，完成后在「车卡提案」面板等待用户审批，不阻塞对话",
+        "请求生成一张新角色卡；只登记为草稿，用户批准后才会真正生成，不阻塞对话",
         vec![
             ParamSpec {
                 name: "intent",
@@ -36,62 +39,62 @@ pub fn spec() -> ToolSpec {
     )
 }
 
-/// Enqueue a card-generation job. Shared by the chat tool and the director.
+/// Stage a **draft** on the director's behalf. Shared by the chat tool and the
+/// director, and deliberately the same door for both.
 ///
-/// Callers validate the ask first; this refuses only what the lane cannot
-/// honour (no configured card role) and hands the job to the queue. The caller
-/// supplies the source turn ids — the chat tool names the turn it answers; the
-/// director has none.
-pub fn submit(
-    settings: &crate::config::Settings,
+/// # Why this is not a submit
+///
+/// The director used to hand the ask straight to the queue, which meant the
+/// card was generated — and paid for — before the user had seen a proposal.
+/// That is the one thing the two-phase rule forbids, and it was the third
+/// entry point that could spend money without approval (the other two are the
+/// character tool and the manager's generate button, both of which already
+/// stop at a draft).
+///
+/// So the director registers an intention exactly as a character does. It does
+/// **not** check whether a card model is configured: staging a draft needs no
+/// model, and a refusal here would tell the user about a setting at the moment
+/// it matters least. The bill is rung when the user opens the draft and asks
+/// for it.
+///
+/// Returns the proposal id, because the caller has to be able to say which
+/// draft it just registered.
+pub fn stage(
     cards_dir: &str,
     session: &dio_core::session::SessionId,
-    queue: &mut dio_bg_queue::Queue,
     intent: String,
     importance: Importance,
-    source_turn_ids: Vec<String>,
-) -> Result<(), String> {
-    #[cfg(feature = "llm-http")]
-    {
-        // Refuse before the queue is touched: a job submitted with no card role
-        // configured can only ever fail on the lane, and a character told it is
-        // queued would wait for a proposal that will never be staged.
-        if settings.card_endpoint.is_none() || settings.card_model.is_none() {
-            return Err("车卡生成未配置：请先在设置里填好车卡模型的 endpoint 与 model".into());
-        }
-        let payload = serde_json::json!({
-            "intent": intent,
-            "importance": importance,
-            "session_id": session.as_str(),
-            "source_turn_ids": source_turn_ids,
-            "cards_dir": cards_dir,
-        });
-        queue
-            .submit(dio_bg_queue::JobKind::CardGen, payload, None)
-            .map(|_| ())
-            .map_err(|why| format!("车卡请求没能提交：{why}"))
-    }
-    #[cfg(not(feature = "llm-http"))]
-    {
-        let _ = (
-            settings,
-            cards_dir,
-            session,
-            queue,
-            intent,
-            importance,
-            source_turn_ids,
-        );
-        Err("车卡生成需要 llm-http 构建".into())
-    }
+    caller: crate::card_gen::ProposalCaller,
+    position: Option<&dio_core::session::position::CharacterPosition>,
+) -> Result<String, String> {
+    let pending = crate::card_pending::PendingStore::new(cards_dir);
+    let request = crate::card_gen_handler::CardGenRequest {
+        intent,
+        importance,
+        caller,
+        session_id: Some(session.clone()),
+        source_turn_ids: Vec::new(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+        name_hint: None,
+        species_hint: None,
+        position: position.cloned(),
+    };
+    crate::card_gen::stage_draft(&pending, &request)
+        .map(|p| p.proposal_id)
+        .map_err(|why| format!("登记草稿失败：{why}"))
 }
 
-/// Handle one call: validate, then submit to the card lane (llm-http only).
+/// Handle one call: validate, then stage a draft.
 ///
-/// No model work happens here. The job carries the ask, the tier, the session
-/// and the cards dir; the turn continues — a character that has to wait for a
-/// model loop to finish its sentence is a reply held hostage by a background task.
+/// No model work happens here, and no build gate either: staging a draft needs
+/// neither a model nor a queue, so a build without `llm-http` can register the
+/// same intention. The turn does **not** continue: the chat loop sees the new
+/// proposal and stops the round half-open until the user saves or rejects it.
 pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String) {
+    //  一个用户回合只有一次。广告也会把它收起来，但工具不依赖模型守规矩。
+    if !*ctx.card_request_available {
+        return (false, "本回合已经提过一张角色卡提案，不能再提。".into());
+    }
     let Some(intent) = call
         .arg_str("intent")
         .map(str::trim)
@@ -113,43 +116,32 @@ pub fn execute(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (bool, String)
             }
         };
     let intent = intent.to_owned();
+    //  新角色出现在提案者所在的地方 —— 这是结构上的事实，不让模型在参数里另说
+    //  一个地点。提案者自己没有位置时就是 `None`：空位置不等于一个地点。
+    let position = ctx
+        .roster
+        .iter()
+        .find(|(id, _, _, _)| id == ctx.self_id)
+        .map(|(_, _, position, _)| position.clone());
 
-    #[cfg(feature = "llm-http")]
-    {
-        // Same order as before the split: an unconfigured role reports itself
-        // ahead of a missing queue, so the model hears the real blocker.
-        if ctx.settings.card_endpoint.is_none() || ctx.settings.card_model.is_none() {
-            return (
-                false,
-                "车卡生成未配置：请先在设置里填好车卡模型的 endpoint 与 model".into(),
-            );
-        }
-        let Some(queue) = ctx.queue.as_deref_mut() else {
-            // A refusal, not a silent success — the same rule the role-world
-            // tool follows. Reporting a queue ticket that does not exist would
-            // leave the character waiting on nothing.
-            return (false, "车卡生成暂不可提交（后台队列不可用）".into());
-        };
-        match submit(
-            ctx.settings,
-            ctx.cards_dir,
-            ctx.session,
-            queue,
-            intent,
-            importance,
-            vec![ctx.current_seq.to_string()],
-        ) {
-            Ok(()) => (
-                true,
-                "已提交车卡请求，生成完成后会在「车卡提案」里等你审批。你可以继续对话。".into(),
-            ),
-            Err(why) => (false, why),
-        }
-    }
-    #[cfg(not(feature = "llm-http"))]
-    {
-        let _ = (ctx, intent, importance);
-        (false, "车卡生成需要 llm-http 构建".into())
+    //  只登记草稿，不调模型、不花钱。
+    //
+    //  这里**不检查车卡 role 是否配置**：登记一张草稿不需要模型。没配模型时角色
+    //  仍可以提请求，用户在编辑界面点了「生成」才会失败 —— 那时报错离原因最近，
+    //  而且用户可能只是先攒着草稿。
+    match stage(
+        ctx.cards_dir,
+        ctx.session,
+        intent,
+        importance,
+        crate::card_gen::ProposalCaller::Chat,
+        position.as_ref(),
+    ) {
+        Ok(_) => (
+            true,
+            "已登记一张新角色草稿，对话已暂停，等用户保存或拒绝提案。".into(),
+        ),
+        Err(why) => (false, why),
     }
 }
 
@@ -204,6 +196,7 @@ mod tests {
             queue: None,
             cards_dir: "",
             settings,
+            card_request_available: &true,
         }
     }
 
@@ -268,102 +261,196 @@ mod tests {
         assert!(text.contains("intent"), "{text}");
     }
 
-    /// Without `llm-http` the tool says so instead of pretending to have queued.
-    #[cfg(not(feature = "llm-http"))]
+    /// 没有后台队列也能登记：草稿只是几行 JSON，不需要队列。
+    ///
+    /// 旧行为是「没有队列就拒绝」——那是「入队生成」时代的规则，现在角色只登记，
+    /// 队列在批准那一步才用得上。
+    ///
+    /// 这条**不设构建门**：登记不需要模型，所以没有 `llm-http` 的构建也一样能登记。
+    /// 旧版本在这里断言「说一句 llm-http」，那条门已经跟着「入队」一起删了。
     #[test]
-    fn offline_the_tool_refuses_gracefully() {
-        let (repo, kernel, session, self_id, settings) = fixture();
-        let mut c = ctx(&repo, &kernel, &session, &self_id, &settings);
-        let (ok, text) = execute(
-            &mut c,
-            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
-        );
-        assert!(!ok);
-        assert!(text.contains("llm-http"), "{text}");
-    }
-
-    /// An unconfigured card role is refused before the queue is touched, so a
-    /// character is never told a request is queued when the lane could only fail.
-    #[cfg(feature = "llm-http")]
-    #[test]
-    fn an_unconfigured_card_role_refuses_before_the_queue() {
-        let (repo, kernel, session, self_id, settings) = fixture();
-        let mut c = ctx(&repo, &kernel, &session, &self_id, &settings);
-        let (ok, text) = execute(
-            &mut c,
-            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
-        );
-        assert!(!ok);
-        assert!(text.contains("未配置"), "{text}");
-    }
-
-    /// A configured request with no queue refuses in-character, exactly like
-    /// the role-world submit tool, rather than reporting a ticket that does not
-    /// exist.
-    #[cfg(feature = "llm-http")]
-    #[test]
-    fn a_configured_request_without_a_queue_refuses() {
-        let (repo, kernel, session, self_id, mut settings) = fixture();
-        settings.card_endpoint = Some("http://127.0.0.1:1/v1".into());
-        settings.card_model = Some("card-model".into());
-        let mut c = ctx(&repo, &kernel, &session, &self_id, &settings);
-        let (ok, text) = execute(
-            &mut c,
-            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
-        );
-        assert!(!ok);
-        assert!(text.contains("后台队列"), "{text}");
-    }
-
-    /// A configured request is submitted as a `card_gen` job whose payload
-    /// carries everything the lane needs — the tool does no model work itself.
-    #[cfg(feature = "llm-http")]
-    #[test]
-    fn a_configured_request_is_submitted_with_a_well_formed_payload() {
+    fn a_draft_needs_no_queue() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (repo, kernel, session, self_id, mut settings) = fixture();
-        settings.card_endpoint = Some("http://127.0.0.1:1/v1".into());
-        settings.card_model = Some("card-model".into());
+        let (repo, kernel, session, self_id, settings) = fixture();
         let cards = dir.path().join("cards");
         std::fs::create_dir_all(&cards).expect("cards dir");
         let cards_dir = cards.to_str().expect("utf8").to_owned();
-
-        let mut queue = dio_bg_queue::Queue::open(dio_bg_queue::QueueConfig {
-            db_path: dir.path().join("q.db"),
-            ..Default::default()
-        })
-        .expect("queue opens");
-        let (ok, text) = {
-            let mut c = ChatToolContext {
-                session: &session,
-                self_id: &self_id,
-                roster: &[],
-                kernel: &kernel,
-                repo: &repo,
-                current_seq: 7,
-                queue: Some(&mut queue),
-                cards_dir: &cards_dir,
-                settings: &settings,
-            };
-            execute(
-                &mut c,
-                &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
-            )
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &[],
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: &cards_dir,
+            settings: &settings,
+            card_request_available: &true,
         };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
         assert!(ok, "{text}");
-        assert!(text.contains("车卡提案"), "{text}");
+    }
 
-        let job = queue
-            .fetch_next_of(dio_bg_queue::JobKind::CardGen, false)
-            .expect("fetch")
-            .expect("the job is queued");
-        assert_eq!(job.kind, dio_bg_queue::JobKind::CardGen);
-        assert_eq!(job.payload["intent"], "一个信使");
-        assert_eq!(job.payload["importance"], "minor");
-        assert_eq!(job.payload["session_id"], "s1");
-        assert_eq!(job.payload["cards_dir"], cards_dir);
-        // The chat tool names the turn it answers (current_seq = 7 here); the
-        // director passes none.
-        assert_eq!(job.payload["source_turn_ids"], serde_json::json!(["7"]));
+    /// 登记的结果是**草稿**：`.pending/` 里有 `meta.json`，没有 `card.json`。
+    ///
+    /// 这一条是两阶段的地基：`card.json` 的缺席就是「还没花钱」这个事实。旧的
+    /// 断言看的是「队列里有没有 job」——那个动作已经不在这里了。
+    #[test]
+    fn a_request_lands_as_a_draft_without_a_card_body() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, kernel, session, self_id, settings) = fixture();
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).expect("cards dir");
+        let cards_dir = cards.to_str().expect("utf8").to_owned();
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &[],
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: &cards_dir,
+            settings: &settings,
+            card_request_available: &true,
+        };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
+        assert!(ok, "{text}");
+        assert!(text.contains("草稿"), "{text}");
+
+        let store = crate::card_pending::PendingStore::new(&cards_dir);
+        let listed = store.list().expect("list").len();
+        assert_eq!(listed, 1, "登记了一张");
+        let proposal = &store.list().expect("list")[0];
+        assert_eq!(
+            proposal.status,
+            crate::card_gen::ProposalStatus::Draft,
+            "角色提出的只能是草稿"
+        );
+        assert_eq!(proposal.intent, "一个信使");
+        assert_eq!(proposal.caller, crate::card_gen::ProposalCaller::Chat);
+        assert!(
+            !cards
+                .join(".pending")
+                .join(&proposal.proposal_id)
+                .join("card.json")
+                .exists(),
+            "还没有生成，就不该有卡体"
+        );
+    }
+
+    /// 提案带位置：新角色出现在提案者所在的地方，不是模型另说的一个地点。
+    #[test]
+    fn the_draft_records_where_the_proposer_stands() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, kernel, session, self_id, settings) = fixture();
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).expect("cards dir");
+        let cards_dir = cards.to_str().expect("utf8").to_owned();
+        let card: dio_core::character_card::CharacterCard = serde_json::from_value(
+            serde_json::json!({
+                "schema_version": dio_core::character_card::CARD_SCHEMA_VERSION,
+                "core": {
+                    "name": "苏晚",
+                    "species": "人类",
+                    "core_identity": "渡口等人的人"
+                }
+            }),
+        )
+        .expect("card");
+        let roster = vec![(
+            self_id.clone(),
+            card,
+            dio_core::session::position::CharacterPosition::new("冥界", "渡口", "石阶"),
+            dio_core::session::position::HealthStatus::Normal,
+        )];
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &roster,
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: &cards_dir,
+            settings: &settings,
+            card_request_available: &true,
+        };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
+        assert!(ok, "{text}");
+
+        let proposal = &crate::card_pending::PendingStore::new(&cards_dir)
+            .list()
+            .expect("list")[0];
+        assert_eq!(
+            proposal.position.as_ref().map(|p| p.scene_path()),
+            Some("冥界/渡口/石阶".to_owned()),
+            "提案要记住它在哪"
+        );
+    }
+
+    /// 一个用户回合只有一次：本回合已经提过，工具即使被调用也拒绝。
+    #[test]
+    fn a_second_request_in_the_same_turn_is_refused() {
+        let (repo, kernel, session, self_id, settings) = fixture();
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &[],
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: "",
+            settings: &settings,
+            card_request_available: &false,
+        };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
+        assert!(!ok);
+        assert!(text.contains("本回合"), "{text}");
+    }
+
+    /// 没配车卡模型也能登记草稿：登记不花模型的钱。
+    ///
+    /// 旧行为是「未配置就拒绝」。现在角色的请求可以先攒着，用户点开草稿点了
+    /// 「生成」时才需要模型 —— 那时报错离原因最近。
+    #[test]
+    fn an_unconfigured_card_role_still_accepts_a_draft() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, kernel, session, self_id, mut settings) = fixture();
+        settings.card_endpoint = None;
+        settings.card_model = None;
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).expect("cards dir");
+        let cards_dir = cards.to_str().expect("utf8").to_owned();
+        let mut c = ChatToolContext {
+            session: &session,
+            self_id: &self_id,
+            roster: &[],
+            kernel: &kernel,
+            repo: &repo,
+            current_seq: 7,
+            queue: None,
+            cards_dir: &cards_dir,
+            settings: &settings,
+            card_request_available: &true,
+        };
+        let (ok, text) = execute(
+            &mut c,
+            &call(serde_json::json!({"intent": "一个信使", "importance": "minor"})),
+        );
+        assert!(ok, "{text}");
     }
 }

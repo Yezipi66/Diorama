@@ -1219,3 +1219,120 @@ fn parked_session(f: &Fixture) -> (ChatSession, ChatEventStream) {
 fn io_err(error: std::io::Error) -> crate::AppError {
     crate::AppError::Io(error.to_string())
 }
+
+// ---------------------------------------------------------------------------
+// 车卡提案占住回合：暂停、恢复、不写新用户行
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_card_proposal_that_outlived_a_restart_is_announced_at_startup() {
+    use dio_core::card_gen::Importance;
+    use dio_core::session::SessionId;
+
+    let f = fixture();
+    reset_store(&f);
+    let held = crate::card_gen_tool::stage(
+        f.cards.to_str().expect("utf8"),
+        &SessionId::new("s1"),
+        "一个信使".to_owned(),
+        Importance::Minor,
+        crate::card_gen::ProposalCaller::Chat,
+        None,
+    )
+    .expect("stage a proposal");
+
+    // 提案在上一局就存在；新一局一开口就要说出来，宿主才知道要暂停。
+    let (session, mut stream) = scripted_session(&f, &[]);
+    let announced = loop {
+        match stream
+            .next_event_within(WAIT)
+            .unwrap_or_else(|| panic!("never saw the startup proposal line"))
+        {
+            ChatEvent::Line(line) if line.starts_with("@card-proposal ") => break line,
+            ChatEvent::Line(_) => continue,
+            ChatEvent::Ended(outcome) => panic!("对话提前结束：{outcome}"),
+        }
+    };
+    assert_eq!(announced, format!("@card-proposal {held} chat"));
+
+    // 提案占着回合，`/quit` 也会被挡回；用取消结束这一局。
+    let _ = session.cancel();
+}
+
+#[test]
+fn a_card_proposal_holds_the_turn_until_the_host_resolves_it() {
+    use dio_core::memory::SourceType;
+    use dio_core::session::SessionId;
+    use dio_core::transcript::TranscriptStore;
+
+    let f = fixture();
+    reset_store(&f);
+
+    // 角色在这一回合里用工具提一张草稿 —— 提案就是这样占住回合的。
+    let tool_call = r#"{"tool": "request_card_generation", "args": {"intent": "一个在渡口等人的人", "importance": "minor"}}"#;
+    let (session, mut stream) = scripted_session(&f, &[tool_call, "提案解决之后才说这句。"]);
+    session.send_line("先别说。").expect("the input is queued");
+
+    let held_id = loop {
+        let event = stream
+            .next_event_within(WAIT)
+            .unwrap_or_else(|| panic!("never saw @card-proposal"));
+        match event {
+            ChatEvent::Line(line) if line.starts_with("@card-proposal ") => {
+                break line
+                    .split_whitespace()
+                    .nth(1)
+                    .expect("协议行带提案 id")
+                    .to_owned();
+            }
+            ChatEvent::Line(_) => continue,
+            ChatEvent::Ended(outcome) => panic!("提案出现后对话不该结束：{outcome}"),
+        }
+    };
+    let pending = crate::card_pending::PendingStore::new(&f.cards);
+    assert!(pending.read(&held_id).is_ok(), "提案已经落进 .pending/");
+
+    // 提案没解决之前，一条角色发言都不该出现。暂停期间仍会有 `@busy 0` 这类
+    // 协议行，所以判据是「没有台词行」，不是「没有任何事件」。
+    let quiet_deadline = Instant::now() + Duration::from_millis(300);
+    loop {
+        let remaining = quiet_deadline.saturating_duration_since(Instant::now());
+        match stream.next_event_within(remaining) {
+            None => break,
+            Some(ChatEvent::Line(line)) => {
+                assert!(!line.starts_with('['), "提案待决时不该有角色发言：{line}");
+                assert!(!line.contains("提案解决之后才说这句。"), "{line}");
+            }
+            Some(ChatEvent::Ended(outcome)) => {
+                panic!("提案待决时对话不该结束：{outcome}")
+            }
+        }
+    }
+
+    // 暂停期间新输入被拒，而不是被当成下一回合。
+    session.send_line("还在吗？").expect("the input is queued");
+    wait_for(&mut stream, "角色卡提案待处理");
+
+    // 宿主侧的命令先把提案移走，再把恢复行交给引擎。
+    pending.remove(&held_id).expect("withdraw the proposal");
+    let resolve = crate::card_gate::Resolve {
+        id: held_id,
+        caller: crate::card_gen::ProposalCaller::Chat,
+        saved: false,
+        new_character_id: None,
+    };
+    session
+        .send_line(&resolve.to_line())
+        .expect("the resolve line is queued");
+    wait_for(&mut stream, "提案解决之后才说这句。");
+
+    let repo = dio_store::SqliteCharacterMemoryRepository::open(&f.store).expect("store");
+    let turns = repo
+        .recent_turns(&SessionId::new("s1"), 50)
+        .expect("recent turns");
+    let user_lines = turns
+        .iter()
+        .filter(|t| t.kind == SourceType::UserMessage)
+        .count();
+    assert_eq!(user_lines, 1, "恢复行不能写一条新的用户发言");
+}

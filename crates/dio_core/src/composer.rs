@@ -238,25 +238,7 @@ fn push_turn<T>(
 /// It is the whole vocabulary of the column: bold = the user, italics = the
 /// observer itself, plain = everyone else, `---` = a boundary. Nothing else is
 /// marked, so a reader who has this line needs no second key.
-const CONVERSATION_LEGEND: &str = "【对话记录】按时间顺序排列。**加粗**的是用户说的，*斜体*的是你自己说的，其余是别人说的。以 --- 开头的行表示这里换了场景或在场的人变了。";
-
-/// Render one line's speaker label + verbatim text.
-///
-/// The label is the id, not a name: a prompt is the one place an id is
-/// unambiguous, and the cast's names are a UI concern. Full-width `：` joins
-/// the label to the text with no space, matching how the current user input is
-/// presented.
-fn conversation_label(
-    speaker: &TurnSpeaker,
-    observer: &crate::session::ids::CharacterId,
-    text: &str,
-) -> String {
-    match speaker {
-        TurnSpeaker::User { id } => format!("**{id}**：{text}"),
-        TurnSpeaker::Character { id } if id == observer => format!("*{id}*：{text}"),
-        TurnSpeaker::Character { id } => format!("{id}：{text}"),
-    }
-}
+const CONVERSATION_LEGEND: &str = "【对话记录】按时间顺序排列，每条依次是用户或某个角色说的。以 --- 开头的行表示这里换了场景或在场的人变了。";
 
 /// Whether two adjacent turns came from different clusters.
 ///
@@ -558,38 +540,70 @@ pub fn flatten_with_positions(
             // 没有观察者就没有视角：那些调用方（composer 的 golden、读路径）
             // 拿到的是**原来的形状** —— 一列 `recent_context`，不带标签与
             // 换场行。标签是"我知道这是谁在说话"的产物，不知道就别假装知道。
-            if let Some(observer) = observer {
+            if observer.is_some() {
                 if !rc.node.is_empty() {
-                    let mut lines: Vec<String> = vec![CONVERSATION_LEGEND.to_string()];
-                    let mut previous: Option<&ConversationTurn> = None;
-                    for turn in rc.node.iter() {
-                        if let Some(prev) = previous {
-                            if conversation_boundary(prev, turn) {
-                                if let Some(line) = conversation_transition(prev, turn) {
-                                    lines.push(line);
-                                }
-                            }
-                        }
-                        lines.push(conversation_label(&turn.speaker, observer, &turn.text));
-                        previous = Some(turn);
-                    }
+                    // ── 一条发言一段，不再拼成一个整块 ────────────────────────
+                    //
+                    // 曾经是「图例 + 每行带归属标签」的一段 system 文本，理由写在
+                    // 2026-11 的注释里：相邻 System 段会被空行连接，而这一列是连续
+                    // 转录，不是段落。
+                    //
+                    // 现在改成分段，原因是**图片**：一条发言的图要挂在「它自己那条
+                    // message」上。拼成一个 system 块之后，历史里的发言根本不存在
+                    // 各自的 user / assistant 消息，图就没有位置 —— 只能发当前轮，
+                    // 或者塞进文本（那是骗模型）。
+                    //
+                    // 归属不再写进文本：`speaker` 跟着段走，`to_messages` 据此给出
+                    // User / Assistant，payload 层再按 speaker 加 `{{id:名}}：` 前缀。
+                    // 图例因此只剩换场行需要解释。
                     let (priority, compressibility) = static_annotation(110);
-                    // One node, not one per line: adjacent System segments are
-                    // joined with a blank line by `dio_llm::chat::to_messages`,
-                    // and the column's lines are one continuous transcript, not
-                    // paragraphs. The label is the segment's only identity, so
-                    // the text itself carries the per-line attribution.
                     nodes.push(RenderNode {
                         sort_key: SortKey {
                             slot: 110,
                             sub_index: 0,
                         },
-                        path: "conversation.recent_context".to_string(),
-                        text: lines.join("\n"),
+                        path: "conversation.legend".to_string(),
+                        text: CONVERSATION_LEGEND.to_string(),
                         priority,
                         compressibility,
                         speaker: None,
                     });
+
+                    let mut previous: Option<&ConversationTurn> = None;
+                    for (i, turn) in rc.node.iter().enumerate() {
+                        // 换场行插在两条发言之间，自己一段：它是结构，不属于任何
+                        // 一方说的话。（塞进下一条的开头会让「这句话说在哪」变成
+                        // 那句话的一部分。）
+                        if let Some(prev) = previous {
+                            if conversation_boundary(prev, turn) {
+                                if let Some(line) = conversation_transition(prev, turn) {
+                                    nodes.push(RenderNode {
+                                        sort_key: SortKey {
+                                            slot: 110,
+                                            sub_index: i * 2 + 1,
+                                        },
+                                        path: format!("conversation.transition[{i}]"),
+                                        text: line,
+                                        priority,
+                                        compressibility,
+                                        speaker: None,
+                                    });
+                                }
+                            }
+                        }
+                        nodes.push(RenderNode {
+                            sort_key: SortKey {
+                                slot: 110,
+                                sub_index: i * 2 + 2,
+                            },
+                            path: format!("conversation.recent_context[{i}]"),
+                            text: turn.text.clone(),
+                            priority,
+                            compressibility,
+                            speaker: Some(turn.speaker.clone()),
+                        });
+                        previous = Some(turn);
+                    }
                 }
             } else {
                 for (i, turn) in rc.node.iter().enumerate() {

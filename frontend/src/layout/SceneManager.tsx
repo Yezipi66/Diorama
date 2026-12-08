@@ -11,6 +11,8 @@ import {
   type SessionSummaryDto,
 } from "../api";
 import { SessionListColumn } from "./SessionListColumn";
+import { useBackGuard } from "./useBackGuard";
+import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 import type { SceneTreeDto, SceneTreeNodeDto } from "../types/SceneTreeDto";
 
 /**
@@ -163,6 +165,14 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
   const canSave =
     dirty && (!renameDirty || draftName.trim().length > 0) && !busy && !loading;
 
+  /**
+   * 页头状态。
+   *
+   * 空闲时给空串 —— 「没有未保存的修改」这件事由禁用的「保存」按钮已经
+   * 说明过一次；在 390px 的页头上再写一遍，挤掉的是标题和栏入口。
+   */
+  const status = busy ? "正在处理…" : loading ? "正在读取…" : dirty ? "未保存" : "";
+
   const guard = (action: () => void) => {
     if (dirty && !busy) {
       setPendingNav(() => action);
@@ -170,6 +180,17 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
     }
     action();
   };
+
+  // 返回键和顶栏那颗「← 返回」是同一条路：有未保存的改动先问一句。
+  // 手机上的世界列表抽屉在最上层，先收它 —— 与屏幕上的层序一致。
+  const listDrawer = usePhoneListDrawer();
+  useBackGuard(() => {
+    if (listDrawer.open) {
+      listDrawer.hide();
+      return;
+    }
+    guard(onClose);
+  });
 
   /** 保存：删除 → 改名 → 新建，逐条落盘；任何一步失败就停下并说明。 */
   const commitEdits = async (): Promise<boolean> => {
@@ -480,34 +501,44 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
       <style>{CSS_VARS}</style>
       <div className="sc-root relative flex h-full flex-col overflow-hidden" data-testid="scene-manager">
         <header
-          className="flex shrink-0 items-center gap-3 border-b px-4"
+          className="flex shrink-0 items-center gap-2 border-b px-4 sm:gap-3"
           style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
         >
           <button className="cm-btn-page" disabled={busy} onClick={() => guard(onClose)}>
             ← 返回
           </button>
           <span className="cm-page-title">场景</span>
-          <span
-            role="status"
-            style={{
-              marginLeft: "auto",
-              color: dirty ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-              fontSize: 11,
-            }}
-          >
-            {busy ? "正在处理…" : loading ? "正在读取…" : dirty ? "未保存" : tree ? "无未保存修改" : ""}
-          </span>
-          <button
-            className="cm-btn-page"
-            disabled={!dirty || busy || loading}
-            onClick={discardEdits}
-          >
-            放弃修改
-          </button>
-          <button className="cm-btn-page" data-testid="scene-save" disabled={!canSave} onClick={save}>
-            <Save className="size-3" />
-            保存
-          </button>
+          {listDrawer.phone && (
+            <ManagerListToggle label="世界栏" expanded={listDrawer.open} onClick={listDrawer.toggle} />
+          )}
+          {/* 状态只在有话要说时才占位置：「还没有未保存的修改」由禁用的
+              「保存」按钮已经说明过一次，页头在 390px 上放不下第二遍。
+              三个节点包成一组靠右，状态缺席时按钮仍在原位。 */}
+          <div className="flex items-center gap-2 sm:gap-3" style={{ marginLeft: "auto" }}>
+            {status ? (
+              <span
+                role="status"
+                style={{
+                  color: dirty ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                  fontSize: 11,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {status}
+              </span>
+            ) : null}
+            <button
+              className="cm-btn-page"
+              disabled={!dirty || busy || loading}
+              onClick={discardEdits}
+            >
+              放弃修改
+            </button>
+            <button className="cm-btn-page" data-testid="scene-save" disabled={!canSave} onClick={save}>
+              <Save className="size-3" />
+              保存
+            </button>
+          </div>
         </header>
 
         {error ? (
@@ -520,9 +551,11 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           </div>
         ) : null}
 
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
+        <div className="mgr-split min-h-0 flex-1 overflow-hidden" style={{ "--mgr-list-w": "220px" } as React.CSSProperties}>
           {/* 左：世界（会话）列表 —— 在给哪个世界改 */}
           <aside
+            data-slot="manager-list"
+            data-open={listDrawer.open}
             className="flex min-h-0 flex-col overflow-hidden border-r"
             style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
           >
@@ -538,7 +571,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
           </aside>
 
           {/* 右：横向的场景树 + 选中节点的改名条 */}
-          <section className="flex min-w-0 flex-col overflow-hidden">
+          <section data-slot="manager-detail" className="flex min-w-0 flex-col overflow-hidden">
             {/* 界可以有多个（仙界/人界/妖界），所以顶层也是一个能新建的层级。 */}
             <div
               className="flex shrink-0 items-center justify-between px-6 pt-4"
@@ -805,6 +838,13 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             </div>
           </div>
         ) : null}
+
+        {/* 世界列表抽屉的遮罩与「收起」：只在手机上、且抽屉开着时存在。 */}
+        <ManagerListChrome
+          phone={listDrawer.phone}
+          open={listDrawer.open}
+          onClose={listDrawer.hide}
+        />
       </div>
     </>
   );

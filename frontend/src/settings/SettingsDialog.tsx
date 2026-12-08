@@ -1,16 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "../components/ui/alert-dialog";
-import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -21,23 +11,23 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import {
-  clearApiKey,
   getSettings,
   getStartupInfo,
   listPromptTemplates,
   saveSettings,
-  type ApiKeyRole,
   type AppSettingsDto,
   type PromptTemplate,
 } from "../api";
 import { isAndroidPlatform } from "../layout/windowApi";
-import { ConnectionSection } from "./ConnectionSection";
+import { EndpointsSection } from "./EndpointsSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
-import { KeySection, KEY_ROLES } from "./KeySection";
 import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
+import { ReplyRewriteSection } from "./ReplyRewriteSection";
+import { ImageReplaySection } from "./ImageReplaySection";
 import { SemanticModelSection } from "./SemanticModelSection";
 import { SessionSection } from "./SessionSection";
+import { AppearanceSection } from "./AppearanceSection";
 import { APPLIES_NEXT_HINT, DELETE_MEMORIES_LABEL } from "./sessionLabels";
 
 /**
@@ -53,6 +43,7 @@ type SettingsPage =
   | "write"
   | "card"
   | "session"
+  | "appearance"
   | "experimental"
   | "semantic-model";
 
@@ -79,6 +70,9 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   { id: "write", label: "写入", child: true },
   { id: "card", label: "角色卡", child: true },
   { id: "session", label: "世界与数据" },
+  // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
+  // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
+  { id: "appearance", label: "外观" },
   { id: "experimental", label: "实验性功能", available: () => !isAndroidPlatform() },
   { id: "semantic-model", label: "语义召回模型", child: true, available: () => !isAndroidPlatform() },
 ];
@@ -89,10 +83,10 @@ function visiblePages(): ReadonlyArray<SettingsPageItem> {
 }
 
 /**
- * 设置页：密钥、上下文窗口、删除对话、Prompt 模板。
+ * 设置页：连接与模型、五个模型通道的调度参数与提示词、世界与数据、外观。
  *
- * 顶栏 ⚙️ 打开的就是它。**只有这四节** —— 端点、模型、超时那些设置还没做，
- * 这里不假装有（一个显示出来却存不下去的输入框比没有更糟）。
+ * 顶栏 ⚙️ 打开的就是它。提示词模板按模型通道拆开：对话的改写只在对话页，
+ * 导演的只在导演页，避免一个总列表把不同模型的指令混在一起。
  *
  * # 打开时才读盘
  *
@@ -122,28 +116,11 @@ export interface SettingsDialogProps {
   focusSection?: "session";
 }
 
-const EMPTY_DRAFTS: Record<ApiKeyRole, string> = {
-  chat: "",
-  write: "",
-  director: "",
-  state: "",
-  card: "",
-};
-
-/** 掩码之外的输入一律当作新密钥；掩码本身和空串都表示「没改」。 */
-function draftsFrom(settings: AppSettingsDto): Record<ApiKeyRole, string> {
-  const out: Record<ApiKeyRole, string> = { ...EMPTY_DRAFTS };
-  for (const { role, valueField } of KEY_ROLES) {
-    out[role] = settings[valueField];
-  }
-  return out;
-}
-
 /** 系统页顶部的只读引用：连接配置集中在「连接与模型」页，这里只指路，不重复画表单。 */
 function ConnectionRef({ label }: { label: string }) {
   return (
     <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-      <span>{label}使用独立的模型连接配置。</span>
+      <span>{label}的端点与模型在「连接与模型」里分配。</span>
       <button
         type="button"
         className="shrink-0 text-foreground underline-offset-2 hover:underline"
@@ -161,6 +138,39 @@ function ConnectionRef({ label }: { label: string }) {
         查看连接与模型
       </button>
     </div>
+  );
+}
+
+/**
+ * 某一模型通道自己的提示词模板。
+ *
+ * 模板必须在它实际影响的模型设置下面编辑：对话的改写不该出现在导演页，
+ * 导演的改写也不该淹在「连接与模型」里。模板列表由后端带 `lane` 分组，
+ * 这里只过滤，不复制文案。
+ */
+function LanePrompts({
+  lane,
+  configDir,
+  templates,
+  loading,
+  onReload,
+}: {
+  lane: PromptTemplate["lane"];
+  configDir?: string | null;
+  templates: PromptTemplate[];
+  loading: boolean;
+  onReload: () => Promise<void> | void;
+}) {
+  const laneTemplates = templates.filter((template) => template.lane === lane);
+  return (
+    <section className="border-t border-border/60 pt-5">
+      <PromptSection
+        configDir={configDir}
+        templates={laneTemplates}
+        loading={loading}
+        onReload={onReload}
+      />
+    </section>
   );
 }
 
@@ -462,19 +472,14 @@ const SEMANTIC_FIELDS: NumberField[] = [
 export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDialogProps) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [settings, setSettings] = useState<AppSettingsDto | null>(null);
-  const [drafts, setDrafts] = useState<Record<ApiKeyRole, string>>(EMPTY_DRAFTS);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   /** 配置根的真实路径。便携包与 Windows 与 Linux 各不相同，不写死。 */
   const [configDir, setConfigDir] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [savingKeys, setSavingKeys] = useState(false);
   const [savingSession, setSavingSession] = useState(false);
   const [savingContext, setSavingContext] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
-  const [keyError, setKeyError] = useState<string | null>(null);
-  /** 待确认的清除（点「清除」之后、真正调后端之前）。 */
-  const [pendingClear, setPendingClear] = useState<ApiKeyRole | null>(null);
   /** 当前导航页；从删除确认跳进来时直接落在「世界与数据」。 */
   const [activePage, setActivePage] = useState<SettingsPage>(focusSection === "session" ? "session" : "overview");
   /** 区分「刚打开」和「打开期间的重读」：草稿只在前者归零。 */
@@ -482,10 +487,9 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
 
   /**
    * 重新读盘。各页的草稿是**未提交**的编辑，不跟着这次读取重置 —— 保存一页
-   * 不该把别的页输入到一半的东西抹掉。只有密钥这一页自己保存/清除后才传
-   * `resetKeyDrafts`，让它回到掩码。
+   * 不该把别的页输入到一半的东西抹掉。
    */
-  const reload = useCallback(async (resetKeyDrafts = false) => {
+  const reload = useCallback(async () => {
     setLoading(true);
     try {
       const [nextSettings, nextTemplates, startup] = await Promise.all([
@@ -495,7 +499,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
         getStartupInfo().catch(() => null),
       ]);
       setSettings(nextSettings);
-      if (resetKeyDrafts) setDrafts(draftsFrom(nextSettings));
       setTemplates(nextTemplates);
       setConfigDir(startup?.config_dir ?? null);
     } catch (error) {
@@ -514,9 +517,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
     }
     if (!wasOpen.current) {
       wasOpen.current = true;
-      // 关闭时 Radix 卸载内容，各页本地草稿随之清空；弹窗本身一直挂着，
-      // 提到这一层的密钥草稿要在这里显式归零。
-      setDrafts(EMPTY_DRAFTS);
       setActivePage(focusSection === "session" ? "session" : "overview");
     }
     void reload();
@@ -534,44 +534,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
     target?.scrollIntoView({ block: "center" });
   }, [open, focusSection, loading]);
 
-  const handleSaveKeys = useCallback(async () => {
-    if (!settings) return;
-    setSavingKeys(true);
-    setKeyError(null);
-    try {
-      await saveSettings({
-        ...settings,
-        chat_api_key: drafts.chat,
-        write_api_key: drafts.write,
-        director_api_key: drafts.director,
-        state_api_key: drafts.state,
-        card_api_key: drafts.card,
-      });
-      toast.success(`密钥已保存，${APPLIES_NEXT_HINT}。`);
-      await reload(true);
-    } catch (error) {
-      // 原样显示后端的话 —— 「missing field `chat_model`」比「保存失败」有用得多。
-      setKeyError(String(error));
-    } finally {
-      setSavingKeys(false);
-    }
-  }, [drafts, reload, settings]);
-
-  const handleClear = useCallback(async () => {
-    const role = pendingClear;
-    setPendingClear(null);
-    if (!role) return;
-    setKeyError(null);
-    try {
-      await clearApiKey(role);
-      toast.success(`「${KEY_ROLES.find((entry) => entry.role === role)?.label ?? role}」密钥已清除，${APPLIES_NEXT_HINT}。`);
-      await reload(true);
-    } catch (error) {
-      setKeyError(String(error));
-    }
-  }, [pendingClear, reload]);
-
-  const clearingLabel = KEY_ROLES.find((entry) => entry.role === pendingClear)?.label ?? "";
 
   /**
    * 保存「删对话时是否连记忆一起删」这个开关。
@@ -637,205 +599,216 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   );
 
   return (
-    <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          ref={contentRef}
-          className="flex h-[min(860px,90vh)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:w-[min(1180px,94vw)] sm:max-w-none"
-        >
-          <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
-            <DialogTitle>设置</DialogTitle>
-            <DialogDescription>
-              设置保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
-            </DialogDescription>
-          </DialogHeader>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        ref={contentRef}
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]"
+      >
+        <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
+          <DialogTitle>设置</DialogTitle>
+          <DialogDescription>
+            模型连接、密钥、提示词与调度参数保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
+          </DialogDescription>
+        </DialogHeader>
 
-          <div className="grid min-h-0 flex-1 grid-cols-[200px_minmax(0,1fr)]">
-            <nav className="min-h-0 overflow-y-auto border-r border-border/60 px-3 py-4" aria-label="设置导航">
-              {visiblePages().map((page) => (
-                <button
-                  key={page.id}
-                  type="button"
-                  data-settings-page={page.id}
-                  aria-current={activePage === page.id ? "page" : undefined}
-                  onClick={() => setActivePage(page.id)}
-                  className={`mb-0.5 w-full rounded-md px-3 py-1.5 text-left text-xs transition-colors ${
-                    page.child ? "pl-7" : ""
-                  } ${
-                    activePage === page.id
-                      ? "bg-muted font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                  }`}
-                >
-                  {page.label}
-                </button>
-              ))}
-            </nav>
+        {/*
+          手机上导航不能占一列：390px 的屏幕放 200px 导航 + 190px 正文，
+          正文比输入框还窄。窄屏改成「导航横排在顶上、正文占满」。
+          `sm:` 之后恢复桌面那套，桌面一帧不变。
+          列宽用 `minmax(0,1fr)` 而不是 `grid-cols-1`（= `minmax(auto,1fr)`）：
+          后者会被一排不换行的页签撑宽到超出弹窗，横向滚动不生效、末尾页签被裁掉。
+        */}
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-[200px_minmax(0,1fr)] sm:grid-rows-1">
+          <nav
+            className="flex min-h-0 min-w-0 gap-1 overflow-x-auto border-b border-border/60 px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
+            aria-label="设置导航"
+          >
+            {visiblePages().map((page) => (
+              <button
+                key={page.id}
+                type="button"
+                data-settings-page={page.id}
+                aria-current={activePage === page.id ? "page" : undefined}
+                onClick={() => setActivePage(page.id)}
+                className={`mb-0 shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors sm:mb-0.5 sm:w-full sm:whitespace-normal sm:text-left ${
+                  page.child ? "sm:pl-7" : ""
+                } ${
+                  activePage === page.id
+                    ? "bg-muted font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                }`}
+              >
+                {page.label}
+              </button>
+            ))}
+          </nav>
 
-            <div className="min-h-0 overflow-y-auto px-6 py-5">
-              {/* 九页都挂着，只切换可见性：切页卸载会丢掉输入到一半的草稿。
-                  Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
-              <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
-                <KeySection
-                  configDir={configDir}
-                  settings={settings}
-                  drafts={drafts}
-                  onDraft={(role, value) => setDrafts((prev) => ({ ...prev, [role]: value }))}
-                  onClearRequest={setPendingClear}
-                  onSave={() => void handleSaveKeys()}
-                  saving={savingKeys}
-                  error={keyError}
+          <div className="min-h-0 overflow-y-auto px-6 py-5">
+            {/* 九页都挂着，只切换可见性：切页卸载会丢掉输入到一半的草稿。
+                Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
+            <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
+              <EndpointsSection settings={settings} onSaved={reload} />
+            </div>
+
+            <div data-testid={`settings-page-chat`} hidden={activePage !== "chat"} className="space-y-5">
+              <ConnectionRef label="对话" />
+              <section>
+                <h3 className="mb-3 text-sm font-medium">上下文窗口</h3>
+                <ContextSection
+                  value={
+                    settings
+                      ? {
+                          window: settings.history_window,
+                          multiplier: settings.history_records_per_turn,
+                        }
+                      : null
+                  }
+                  onSave={saveContext}
+                  saving={savingContext}
+                  error={contextError}
                 />
-                <section className="border-t border-border/60 pt-5">
-                  <ConnectionSection settings={settings} onSaved={reload} />
-                </section>
-                <section className="border-t border-border/60 pt-5">
-                  <h3 className="mb-3 text-sm font-medium">提示词模板</h3>
-                  <PromptSection configDir={configDir} templates={templates} loading={loading} onReload={reload} />
-                </section>
-              </div>
+              </section>
+              <section className="border-t border-border/60 pt-5">
+                <NoticeField settings={settings} onSaved={reload} />
+              </section>
+              <section className="border-t border-border/60 pt-5">
+                <ReplyRewriteSection settings={settings} onSaved={reload} />
+              </section>
+              <section className="border-t border-border/60 pt-5">
+                <ImageReplaySection settings={settings} onSaved={reload} />
+              </section>
+              <section className="border-t border-border/60 pt-5">
+                <NumberFieldSection
+                  title="工具预算"
+                  fields={CHAT_FIELDS}
+                  settings={settings}
+                  onSaved={reload}
+                />
+              </section>
+              <LanePrompts
+                lane="chat"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
+            </div>
 
-              <div data-testid={`settings-page-chat`} hidden={activePage !== "chat"} className="space-y-5">
-                <ConnectionRef label="对话" />
-                <section>
-                  <h3 className="mb-3 text-sm font-medium">上下文窗口</h3>
-                  <ContextSection
-                    value={
-                      settings
-                        ? {
-                            window: settings.history_window,
-                            multiplier: settings.history_records_per_turn,
-                          }
-                        : null
-                    }
-                    onSave={saveContext}
-                    saving={savingContext}
-                    error={contextError}
-                  />
-                </section>
-                <section className="border-t border-border/60 pt-5">
-                  <NoticeField settings={settings} onSaved={reload} />
-                </section>
-                <section className="border-t border-border/60 pt-5">
+            <div data-testid={`settings-page-director`} hidden={activePage !== "director"} className="space-y-5">
+              <ConnectionRef label="导演" />
+              <NumberFieldSection
+                title="调度参数"
+                fields={DIRECTOR_FIELDS}
+                settings={settings}
+                onSaved={reload}
+              />
+              <LanePrompts
+                lane="director"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
+            </div>
+
+            <div data-testid={`settings-page-state`} hidden={activePage !== "state"} className="space-y-5">
+              <ConnectionRef label="状态" />
+              <NumberFieldSection
+                title="结算重试"
+                fields={STATE_FIELDS}
+                settings={settings}
+                onSaved={reload}
+              />
+              <LanePrompts
+                lane="state"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
+            </div>
+
+            <div data-testid={`settings-page-write`} hidden={activePage !== "write"} className="space-y-5">
+              <ConnectionRef label="写入" />
+              <NumberFieldSection
+                title="写入节奏"
+                fields={WRITE_FIELDS}
+                settings={settings}
+                onSaved={reload}
+              />
+              <LanePrompts
+                lane="write"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
+            </div>
+
+            <div data-testid={`settings-page-card`} hidden={activePage !== "card"} className="space-y-5">
+              <ConnectionRef label="角色卡" />
+              <CardSettings settings={settings} onSaved={reload} />
+              <LanePrompts
+                lane="card"
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
+            </div>
+
+            <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>
+              <SessionSection
+                value={settings ? settings.delete_memories_with_session : null}
+                onSave={saveDeleteMemories}
+                saving={savingSession}
+                error={sessionError}
+              />
+            </div>
+
+            <div data-testid={`settings-page-appearance`} hidden={activePage !== "appearance"}>
+              <AppearanceSection />
+            </div>
+
+            {!isAndroidPlatform() ? (
+              <>
+                <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
+                  <section data-slot="settings-experimental" className="grid gap-2">
+                    <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
+                    <p className="text-xs text-muted-foreground">
+                      以下功能默认关闭，未安装时不影响现有行为。
+                    </p>
+                  </section>
+                </div>
+
+                <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
+                  <section data-slot="settings-semantic-recall" className="grid gap-2">
+                    <h3 className="font-serif text-sm font-semibold">记忆召回</h3>
+                    <p className="text-xs text-muted-foreground">
+                      查询与记忆分别编码为向量并做 L2 归一化，查询带 bge 指令前缀。两者用余弦相似度比较。
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      相似度达到门槛的记忆按相似度排序，最多 5 条进入对话。默认值 0.5 经五类角色扮演场景实测：正确召回 15 条，误召回 0 条。
+                    </p>
+                  </section>
+                  <SemanticModelSection active={activePage === "semantic-model"} />
                   <NumberFieldSection
-                    title="工具预算"
-                    fields={CHAT_FIELDS}
+                    title="召回门槛"
+                    fields={SEMANTIC_FIELDS}
                     settings={settings}
                     onSaved={reload}
                   />
-                </section>
-              </div>
-
-              <div data-testid={`settings-page-director`} hidden={activePage !== "director"} className="space-y-5">
-                <ConnectionRef label="导演" />
-                <NumberFieldSection
-                  title="调度参数"
-                  fields={DIRECTOR_FIELDS}
-                  settings={settings}
-                  onSaved={reload}
-                />
-              </div>
-
-              <div data-testid={`settings-page-state`} hidden={activePage !== "state"} className="space-y-5">
-                <ConnectionRef label="状态" />
-                <NumberFieldSection
-                  title="结算重试"
-                  fields={STATE_FIELDS}
-                  settings={settings}
-                  onSaved={reload}
-                />
-              </div>
-
-              <div data-testid={`settings-page-write`} hidden={activePage !== "write"} className="space-y-5">
-                <ConnectionRef label="写入" />
-                <NumberFieldSection
-                  title="写入节奏"
-                  fields={WRITE_FIELDS}
-                  settings={settings}
-                  onSaved={reload}
-                />
-              </div>
-
-              <div data-testid={`settings-page-card`} hidden={activePage !== "card"} className="space-y-5">
-                <ConnectionRef label="角色卡" />
-                <CardSettings settings={settings} onSaved={reload} />
-              </div>
-
-              <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>
-                <SessionSection
-                  value={settings ? settings.delete_memories_with_session : null}
-                  onSave={saveDeleteMemories}
-                  saving={savingSession}
-                  error={sessionError}
-                />
-              </div>
-
-              {!isAndroidPlatform() ? (
-                <>
-                  <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
-                    <section data-slot="settings-experimental" className="grid gap-2">
-                      <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
-                      <p className="text-xs text-muted-foreground">
-                        以下功能默认关闭，未安装时不影响现有行为。
-                      </p>
-                    </section>
-                  </div>
-
-                  <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
-                    <section data-slot="settings-semantic-recall" className="grid gap-2">
-                      <h3 className="font-serif text-sm font-semibold">记忆召回</h3>
-                      <p className="text-xs text-muted-foreground">
-                        查询与记忆分别编码为向量并做 L2 归一化，查询带 bge 指令前缀。两者用余弦相似度比较。
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        相似度达到门槛的记忆按相似度排序，最多 5 条进入对话。默认值 0.5 经五类角色扮演场景实测：正确召回 15 条，误召回 0 条。
-                      </p>
-                    </section>
-                    <SemanticModelSection active={activePage === "semantic-model"} />
-                    <NumberFieldSection
-                      title="召回门槛"
-                      fields={SEMANTIC_FIELDS}
-                      settings={settings}
-                      onSaved={reload}
-                    />
-                  </div>
-                </>
-              ) : null}
-            </div>
+                </div>
+              </>
+            ) : null}
           </div>
+        </div>
 
-          <div className="flex shrink-0 items-center gap-3 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
-            <span>各节分别保存。</span>
-          </div>
-        </DialogContent>
-      </Dialog>
+        <div className="flex shrink-0 items-center gap-3 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
+          <span>各节分别保存；外观改动立即生效。</span>
+        </div>
+      </DialogContent>
+    </Dialog>
 
-      {/*
-        清除的二次确认。住在 Dialog **外面**（兄弟节点而不是子节点）：
-        Radix 的 Dialog 会锁住背后的滚动与交互，把确认框塞在它里面，
-        就得指望两层 portal 的焦点管理刚刚好 —— 而它坏掉的方式是静默的
-        （按钮点了没反应）。
-      */}
-      <AlertDialog
-        open={pendingClear !== null}
-        onOpenChange={(next) => {
-          if (!next) setPendingClear(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>清除「{clearingLabel}」密钥</AlertDialogTitle>
-            <AlertDialogDescription>
-              此密钥将从本机删除，无法恢复。从下一次新建世界或切换世界起，
-              「{clearingLabel}」相关的模型调用会失败，直到重新填写。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void handleClear()}>清除</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
   );
 }

@@ -10,6 +10,19 @@ vi.mock("../api", () => ({
   listPromptTemplates: () => listPromptTemplates(),
   saveSettings: () => Promise.resolve(),
   clearApiKey: () => Promise.resolve(),
+  // 「连接与模型」页读端点清单；这里给一条，让卡片上的标签也进文案自检。
+  listEndpoints: () =>
+    Promise.resolve([
+      {
+        id: "ep1",
+        name: "A 网关",
+        base_url: "https://a.example/v1",
+        api_key: "••••••••",
+        models: ["gpt-4.1", "gpt-4.1-mini"],
+      },
+    ]),
+  saveLlmRouting: () => Promise.resolve(),
+  probeEndpointModels: () => Promise.resolve([]),
   getStartupInfo: () =>
     Promise.resolve({
       cards_dir: "/cards",
@@ -81,5 +94,19 @@ describe("设置页分区定位", () => {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
     expect(screen.queryByRole("button", { name: "UI 体验" })).toBeNull();
+  });
+
+  it("窄屏导航横向滚动：列宽可收缩到 0，页签不换行不收缩", async () => {
+    render(<SettingsDialog open onOpenChange={() => {}} />);
+    const nav = await screen.findByRole("navigation", { name: "设置导航" });
+    expect(nav.className).toContain("overflow-x-auto");
+    expect(nav.className).toContain("min-w-0");
+    // grid-cols-1 即 minmax(auto,1fr)，会被页签撑宽而让横向滚动失效。
+    const grid = nav.parentElement as HTMLElement;
+    expect(grid.className.split(/\s+/)).toContain("grid-cols-[minmax(0,1fr)]");
+    expect(grid.className.split(/\s+/)).not.toContain("grid-cols-1");
+    const tab = screen.getByRole("button", { name: "角色卡" });
+    expect(tab.className).toContain("shrink-0");
+    expect(tab.className).toContain("whitespace-nowrap");
   });
 });

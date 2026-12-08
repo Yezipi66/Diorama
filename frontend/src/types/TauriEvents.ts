@@ -60,6 +60,20 @@ export interface SpeakerChangeEvent {
 }
 
 /**
+ * `speaker-phase` 事件：说话人回答到哪一步（后端 `@phase` 行）。
+ *
+ * kind：`start` / `recall` / `tool`（detail = 工具名）/ `compose` /
+ * `retry`（detail = `n/max 等待毫秒 原因`）/ `error`（detail = 原因）。
+ * gender：`female` / `male` / `neutral` / `unspecified`。
+ */
+export interface SpeakerPhaseEvent {
+    character_id: string;
+    gender: string;
+    kind: string;
+    detail: string | null;
+}
+
+/**
  * `chat-busy` 事件：模型正在回答这一回合，还是回到了等输入（#47）。
  *
  * 为什么要这个事件、而不是用 `speaker-change` 推：那个是按**角色**设和清
@@ -93,4 +107,15 @@ export interface ChatExitEvent {
  */
 export interface ChatNoteEvent {
     text: string;
+}
+
+/**
+ * `card-proposal` 事件：这一回合被一张角色卡提案占住。
+ *
+ * 它是状态事件，不是一条消息；叙事流据此暂停输入并提供查看入口。提案本身
+ * 仍以 `.pending/{id}` 为正本，这里只带定位所需的 id 与来源。
+ */
+export interface CardProposalEvent {
+    id: string;
+    caller: 'chat' | 'director' | 'user';
 }

@@ -343,6 +343,44 @@ impl TurnRecord {
     }
 }
 
+/// 一条发言附带的图片。
+///
+/// 附件不是独立实体：它没有自己的场景、簇或轮次，可见性完全继承所属的那条发言。
+/// 这样「这条消息能不能被这个角色看到」只有一处判定，不会出现「文字被挡住、图
+/// 却漏过去」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnAttachment {
+    /// 所属发言。
+    pub turn: TurnId,
+    /// 同一发言内第几张，从 0 开始 —— 用户贴图的先后有意义。
+    pub ordinal: u32,
+    /// 相对世界目录的路径。绝对路径在便携包搬移后失效，所以只存相对路径。
+    pub path: String,
+    /// 内容哈希，用于去重与校验。
+    pub sha256: String,
+    /// MIME 类型，如 `image/png`。
+    pub media_type: String,
+    /// 像素宽；未知为 0。
+    pub width: u32,
+    /// 像素高；未知为 0。
+    pub height: u32,
+}
+
+/// 一张待写入的图：还没有归属，由写入方指定挂在哪条发言上。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAttachment {
+    /// 相对世界目录的路径。
+    pub path: String,
+    /// 内容哈希。
+    pub sha256: String,
+    /// MIME 类型。
+    pub media_type: String,
+    /// 像素宽；未知为 0。
+    pub width: u32,
+    /// 像素高；未知为 0。
+    pub height: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

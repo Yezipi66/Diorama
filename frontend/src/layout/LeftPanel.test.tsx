@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { LeftPanel } from "./LeftPanel";
-import { getWorldLorebook, type SessionRosterEntryDto } from "../api";
+import { getCharacterAvatarSquare, getWorldLorebook, type SessionRosterEntryDto } from "../api";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, getWorldLorebook: vi.fn() };
+  return { ...actual, getWorldLorebook: vi.fn(), getCharacterAvatarSquare: vi.fn() };
 });
 
 beforeEach(() => {
+  vi.mocked(getCharacterAvatarSquare).mockResolvedValue("");
   vi.mocked(getWorldLorebook).mockResolvedValue({
     present: true,
     chapters: [
@@ -57,6 +58,30 @@ describe("在场 strip 的归属", () => {
     expect(
       strip!.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("在场头像用截好的头像（圆形），没截过的回落首字", async () => {
+    vi.mocked(getCharacterAvatarSquare).mockImplementation(async (id: string) =>
+      id === "char_has_avatar" ? "data:image/png;base64,AAAA" : "",
+    );
+    const { container } = render(
+      <LeftPanel
+        placements={[
+          row("user_1", "人间", "荒野", "荒废古宅"),
+          { ...row("char_has_avatar", "人间", "荒野", "荒废古宅"), name: "米迦勒" },
+          { ...row("char_no_avatar", "人间", "荒野", "荒废古宅"), name: "路西法" },
+        ]}
+      />,
+    );
+    const strip = container.querySelector('[data-slot="presence-strip"]')!;
+    await waitFor(() => {
+      const img = strip.querySelector('img[alt="米迦勒"]');
+      expect(img).not.toBeNull();
+      expect(img!.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+      expect(img!.className).toContain("rounded-full");
+    });
+    expect(strip.querySelector('img[alt="路西法"]')).toBeNull();
+    expect(strip.textContent).toContain("路");
   });
 
   it("名册行两行：第一行名字（id），第二行所在场景", () => {

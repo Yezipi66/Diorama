@@ -92,12 +92,20 @@ const LEVEL_LABEL: Record<number, string> = { 1: "界", 2: "域", 3: "场", 4: "
  * max-w-none 在大屏会被它压回窄版。同变体相遇时由 cn 保留这里的值。
  */
 const WIZARD_SHELL = {
+  // 高度在手机上要减去系统栏：`90vh` 让对话框压在状态栏和手势条底下，
+  // 而这个对话框**没有关闭按钮**（`showCloseButton={false}`），顶部一旦被
+  // 盖住就只能靠返回键 —— 桌面没有返回键，手机有，但也不该逼用户去猜。
+  //
+  // 还减去键盘高度、并把手机上的位置改成顶端对齐（`top-*` / `translate-y-0`）：
+  // 只减高度而不改锚点的话，矮下来的框会在窗口里重新居中，下半截照样被
+  // 键盘盖住。桌面恢复居中那一套。
   content:
-    "flex h-[min(860px,90vh)] sm:w-[min(1180px,94vw)] sm:max-w-none flex-col gap-0 overflow-hidden p-0",
-  header: "shrink-0 px-8 pt-7 pb-4",
-  steps: "shrink-0 border-b border-border/60 px-8 pb-5",
-  body: "min-h-0 flex-1 overflow-y-auto px-8 py-6",
-  footer: "shrink-0 border-t border-border/60 px-8 py-5",
+    "top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]",
+  // 手机上左右各 32px 内边距会吃掉近六分之一的宽度，窄屏收到 20px，`sm:` 起不变。
+  header: "shrink-0 px-5 pt-7 pb-4 sm:px-8",
+  steps: "shrink-0 border-b border-border/60 px-5 pb-5 sm:px-8",
+  body: "min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8",
+  footer: "shrink-0 border-t border-border/60 px-5 py-5 sm:px-8",
 } as const;
 
 /** 步骤条：已完成节点可点击回退；当前与未完成节点不可点。 */
@@ -143,7 +151,7 @@ function Stepper({ step, onGoto }: { step: Step; onGoto: (step: Step) => void })
               type="button"
               disabled={!done}
               onClick={() => onGoto(n)}
-              className={`mt-1 rounded px-2 py-0.5 text-xs ${
+              className={`mt-1 whitespace-nowrap rounded px-1 py-0.5 text-[11px] sm:px-2 sm:text-xs ${
                 done
                   ? "bg-muted text-foreground hover:bg-border"
                   : active
@@ -183,16 +191,18 @@ function CastRow({
         size="sm"
         variant={selected ? "default" : "outline"}
         onClick={onToggle}
-        className="h-8 min-w-0 flex-1 justify-start"
+        className="h-8 min-w-0 flex-1 shrink justify-start overflow-hidden"
       >
-        {/* 按钮保持垂直居中；内层按基线排布，让小字贴角色名底部。 */}
+        {/* 按钮保持垂直居中；内层按基线排布，让小字贴角色名底部。
+            名字与 id 都可截断（id 收缩得更快）：长 id 不再把名字挤没、撑出行外。 */}
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className="truncate">{name}</span>
-          <span className="shrink-0 text-[10px] opacity-60">{id}</span>
+          <span className="min-w-0 truncate">{name}</span>
+          <span className="min-w-0 shrink-[3] truncate text-[10px] opacity-60">{id}</span>
           <span className="ml-auto shrink-0 self-center text-[10px] opacity-60">{species}</span>
         </span>
       </Button>
-      <Button type="button" size="sm" variant="ghost" onClick={onEdit} aria-label={`编辑 ${name}`}>
+      {/* 铅笔按钮固定宽度，不参与收缩，避免压到左侧文字上。 */}
+      <Button type="button" size="sm" variant="ghost" onClick={onEdit} aria-label={`编辑 ${name}`} className="shrink-0">
         <Pencil className="size-3" />
       </Button>
     </div>
@@ -403,7 +413,8 @@ export function WorldCreationWizard({
           <p className="text-xs text-muted-foreground">
             玩家角色必选一名；出场角色可以暂不选择，进入世界后可以补充。
           </p>
-          <div className="grid grid-cols-2 gap-8 pt-2">
+          {/* 手机竖屏两列会把角色行挤到名字看不见：窄屏上下叠放，`sm:` 起恢复两列。 */}
+          <div className="grid grid-cols-1 gap-6 pt-2 sm:grid-cols-2 sm:gap-8">
             <section className="min-w-0 space-y-3">
               <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
                 我扮演
@@ -425,11 +436,11 @@ export function WorldCreationWizard({
                           prev ? { ...prev, playerId: character.character_id } : prev,
                         )
                       }
-                      className="h-8 min-w-0 flex-1 justify-start"
+                      className="h-8 min-w-0 flex-1 shrink justify-start overflow-hidden"
                     >
                       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                        <span className="truncate">{character.name}</span>
-                        <span className="shrink-0 text-[10px] opacity-60">
+                        <span className="min-w-0 truncate">{character.name}</span>
+                        <span className="min-w-0 shrink-[3] truncate text-[10px] opacity-60">
                           {character.character_id}
                         </span>
                         <span className="ml-auto shrink-0 self-center text-[10px] opacity-60">
@@ -477,8 +488,9 @@ export function WorldCreationWizard({
           <p className="text-xs text-muted-foreground">
             设定至少填写一条；场景可以留空。两项都可以在进入世界后修改。
           </p>
-          <div className="grid grid-cols-2 gap-5 pt-1">
-            <div className="flex flex-col gap-5 rounded-lg border border-border/60 p-6">
+          {/* 窄屏两张卡并排时正文一字一行、按钮溢出卡外：上下叠放，`sm:` 起恢复并排。 */}
+          <div className="grid grid-cols-1 gap-5 pt-1 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-5 rounded-lg border border-border/60 p-4 sm:p-6">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm">世界设定</h3>
@@ -491,7 +503,7 @@ export function WorldCreationWizard({
                 </p>
                 <p className="mt-2 text-xs text-muted-foreground">{loreStatus(draft)}</p>
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" size="sm" variant="ghost" onClick={() => {
                   setDraft((prev) =>
                     prev ? { ...prev, lore: { ...prev.lore, skipped: true, written: false } } : prev,
@@ -504,7 +516,7 @@ export function WorldCreationWizard({
                 </Button>
               </div>
             </div>
-            <div className="flex flex-col gap-5 rounded-lg border border-border/60 p-6">
+            <div className="flex min-w-0 flex-col gap-5 rounded-lg border border-border/60 p-4 sm:p-6">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm">场景</h3>
@@ -517,7 +529,7 @@ export function WorldCreationWizard({
                 </p>
                 <p className="mt-2 text-xs text-muted-foreground">{sceneStatus(draft)}</p>
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" size="sm" variant="ghost" onClick={() => {
                   setDraft((prev) =>
                     prev ? { ...prev, scene: { nodes: [], skipped: true } } : prev,
@@ -695,13 +707,16 @@ function LoreEditor({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="flex h-[min(680px,90vh)] sm:max-w-4xl flex-col gap-0 p-0" showCloseButton={false}>
+      <DialogContent
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(680px,calc(90dvh-var(--ime-bottom)))] sm:max-w-4xl sm:translate-y-[-50%]"
+        showCloseButton={false}
+      >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">
           <DialogTitle>编辑世界设定</DialogTitle>
           <DialogDescription>按章与条目组织；至少填写一条内容。</DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[240px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
+        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden border-y border-border/60" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
           <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border/60">
             <div className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] text-muted-foreground">
               章节
@@ -1074,7 +1089,10 @@ function SceneEditor({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="flex h-[min(680px,90vh)] sm:max-w-4xl flex-col gap-0 p-0" showCloseButton={false}>
+      <DialogContent
+        className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(680px,calc(90dvh-var(--ime-bottom)))] sm:max-w-4xl sm:translate-y-[-50%]"
+        showCloseButton={false}
+      >
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">
           <DialogTitle>编辑场景</DialogTitle>
           <DialogDescription>
@@ -1082,7 +1100,7 @@ function SceneEditor({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
+        <div data-split="two-col" className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
           <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border/60">
             <div className="shrink-0 px-3 py-2 text-[11px] text-muted-foreground">
               出场角色 · 拖到地点上

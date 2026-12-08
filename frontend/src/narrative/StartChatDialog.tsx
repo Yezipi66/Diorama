@@ -145,14 +145,16 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
           新建世界
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="flex max-w-lg flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>新建世界</DialogTitle>
           <DialogDescription>
             选一个玩家角色，再勾选要出场的角色。位置可以不填。
           </DialogDescription>
         </DialogHeader>
-
+        {/* 角色多时（每个勾选后还展开四个位置输入框）只让正文滚：
+            滚 DialogContent 本身会把右上角的关闭按钮一起滚走。 */}
+        <div className="-mx-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6">
         {loading ? (
           <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -228,6 +230,7 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
           </div>
         )}
 
+        </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={starting}>
             取消

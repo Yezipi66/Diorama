@@ -1,0 +1,716 @@
+import { Eye, EyeOff } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
+import {
+  listEndpoints,
+  probeEndpointModels,
+  saveLlmRouting,
+  type AppSettingsDto,
+  type EndpointCardDto,
+  type LaneId,
+} from "../api";
+import { APPLIES_NEXT_HINT } from "./sessionLabels";
+
+/**
+ * 「连接与模型」的编辑区：上面是端点清单，下面是五路各自的端点与模型。
+ *
+ * # 为什么端点是一个列表
+ *
+ * 引擎要的是五份「地址 + 模型 + 密钥」。同一条网关服务五个角色时，那五份是同一
+ * 个地址抄五遍，换网关要改五个框，而且改到第四个时没人会发现漏了一个。所以编辑
+ * 的形状换成「先登记网关，再让每一路选一个」：地址只出现一次，模型从该网关自己
+ * 报出来的清单里选。
+ *
+ * 保存仍然落回五份（`env.conf` 的五路地址模型 + `keys.toml` 的五路密钥），这样
+ * 运行时那条读取路径一个字都不用改。端点清单只是编辑层的正本。
+ *
+ * # 为什么只有一个保存按钮
+ *
+ * 端点、绑定、对话思考在同一张表单上，分成三个按钮会出现「端点存好了、绑定没写
+ * 进去」这种半保存状态 —— 界面上的下拉框和实际生效的连接会指向两个网关。后端
+ * `save_llm_routing` 因此是一个整包命令。
+ *
+ * # 探测不落盘
+ *
+ * 「获取模型列表」只改这一页的草稿（`models` 会随保存写进 `endpoints.json` 当
+ * 缓存）。没有端点也能点：先填地址、探测、看见模型，再保存，比「先保存再探测」
+ * 少一个来回。
+ */
+
+type ProbeState =
+  | { kind: "idle" }
+  | { kind: "running" }
+  | { kind: "ok"; count: number }
+  | { kind: "empty" }
+  | { kind: "failed"; message: string };
+
+interface EndpointDraft {
+  id: string;
+  name: string;
+  base_url: string;
+  /** 用户这次新敲进来的密钥；已保存的密钥留空，不把真值带回界面。 */
+  api_key: string;
+  /** 盘上已经有一条密钥。空输入框不能兼任「有」与「没有」。 */
+  key_set: boolean;
+  /** 密钥输入框是否暂时显示明文；默认遮住。 */
+  reveal_key: boolean;
+  /** 卡片是否展开。保存成功后收起，清单回到可扫读的状态。 */
+  expanded: boolean;
+  models: string[];
+  probe: ProbeState;
+  /** 保存时清掉这条端点的密钥。空输入框已经被「不改」占用了。 */
+  clearKey: boolean;
+}
+
+interface LaneMeta {
+  id: LaneId;
+  label: string;
+  endpoint: keyof AppSettingsDto;
+  model: keyof AppSettingsDto;
+  timeout: keyof AppSettingsDto;
+  thinking?: boolean;
+}
+
+/** 五路的名字与它们各自的设置项。顺序就是这一页的行序。 */
+const LANES: ReadonlyArray<LaneMeta> = [
+  {
+    id: "chat",
+    label: "对话",
+    endpoint: "chat_endpoint",
+    model: "chat_model",
+    timeout: "chat_timeout_secs",
+    thinking: true,
+  },
+  {
+    id: "write",
+    label: "写入",
+    endpoint: "write_endpoint",
+    model: "write_model",
+    timeout: "write_timeout_secs",
+  },
+  {
+    id: "director",
+    label: "导演",
+    endpoint: "director_endpoint",
+    model: "director_model",
+    timeout: "director_timeout_secs",
+  },
+  {
+    id: "state",
+    label: "状态",
+    endpoint: "state_endpoint",
+    model: "state_model",
+    timeout: "state_timeout_secs",
+  },
+  {
+    id: "card",
+    label: "角色卡",
+    endpoint: "card_endpoint",
+    model: "card_model",
+    timeout: "card_timeout_secs",
+  },
+];
+
+interface LaneDraft {
+  endpointId: string;
+  model: string;
+  timeout: string;
+}
+
+const trimUrl = (url: string): string => url.trim().replace(/\/+$/, "");
+
+/**
+ * 刚新建、还没保存的端点的本地 id。
+ *
+ * 不能留空串 —— 那一串在「端点」下拉框里已经表示「不使用」，两行会撞成同一个
+ * 值，新端点根本选不中。保存时整串换回空串，后端按接口地址认回已有记录或发号。
+ */
+const isNewId = (id: string): boolean => id.startsWith("new-");
+
+function toDraft(card: EndpointCardDto, expanded = true): EndpointDraft {
+  return {
+    id: card.id,
+    name: card.name,
+    base_url: card.base_url,
+    // 后端给的是掩码；界面不回填它。空输入框 + `key_set` 才说得清
+    // 「已保存一条密钥，但这次不改」。
+    api_key: "",
+    key_set: card.api_key !== "",
+    reveal_key: false,
+    expanded,
+    models: card.models,
+    probe: { kind: "idle" },
+    clearKey: false,
+  };
+}
+
+/**
+ * 把盘上的五路地址对回端点。
+ *
+ * 按地址对而不是按名字：地址是运行时真正读的东西，名字是给人看的标签。对不上
+ * （端点被删掉、地址改了）就是这一路没有绑定 —— 界面显示「不使用」，与实际一致。
+ */
+function lanesFrom(
+  settings: AppSettingsDto,
+  cards: EndpointDraft[],
+): Record<LaneId, LaneDraft> {
+  const out = {} as Record<LaneId, LaneDraft>;
+  for (const lane of LANES) {
+    const url = trimUrl(String(settings[lane.endpoint] ?? ""));
+    const match = url === "" ? undefined : cards.find((c) => trimUrl(c.base_url) === url);
+    const timeout = settings[lane.timeout] as number | null | undefined;
+    out[lane.id] = {
+      endpointId: match?.id ?? "",
+      model: String(settings[lane.model] ?? ""),
+      timeout: timeout === null || timeout === undefined ? "" : String(timeout),
+    };
+  }
+  return out;
+}
+
+function parseTimeout(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const value = Number.parseInt(trimmed, 10);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+const timeoutInvalid = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (trimmed === "") return false;
+  const value = Number.parseInt(trimmed, 10);
+  return !Number.isFinite(value) || value <= 0;
+};
+
+function probeSummary(draft: EndpointDraft): string {
+  switch (draft.probe.kind) {
+    case "running":
+      return "正在获取模型列表。";
+    case "ok":
+      return `${draft.probe.count} 个模型。`;
+    case "empty":
+      return "该服务没有提供模型列表，模型名可直接填写。";
+    case "failed":
+      return draft.probe.message;
+    default:
+      return draft.models.length > 0
+        ? `已存 ${draft.models.length} 个模型。`
+        : "尚未获取模型列表，模型名可直接填写。";
+  }
+}
+
+export interface EndpointsSectionProps {
+  settings: AppSettingsDto | null;
+  onSaved: () => void;
+}
+
+export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
+  const [cards, setCards] = useState<EndpointDraft[] | null>(null);
+  const [lanes, setLanes] = useState<Record<LaneId, LaneDraft> | null>(null);
+  const [thinking, setThinking] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  /** 本地临时 id 的序号，只在这张表单里有意义。 */
+  const newSeq = useRef(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // 端点清单：打开这一页时读一次。后端在清单为空时会把五路地址收成端点，
+  // 所以第一次进来看到的是现有配置，而不是一张白纸。
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await listEndpoints();
+        if (!cancelled) setCards(list.map((card) => toDraft(card)));
+      } catch (e) {
+        if (!cancelled) {
+          setError(String(e));
+          setCards([]);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!settings || cards === null) return;
+    // 保存后的重读只刷新盘上值；未提交的编辑不跟着重置（与连接配置同一规则）。
+    setLanes((prev) => prev ?? lanesFrom(settings, cards));
+    setThinking((prev) => (dirty ? prev : settings.chat_thinking));
+  }, [settings, cards, dirty]);
+
+  const change = (index: number, patch: Partial<EndpointDraft>) => {
+    setCards((prev) =>
+      (prev ?? []).map((card, i) => (i === index ? { ...card, ...patch } : card)),
+    );
+    setDirty(true);
+  };
+
+  /** 展开/收起与显示密钥只是这一页的视图状态，不算未保存的配置。 */
+  const toggleView = (
+    index: number,
+    patch: Partial<Pick<EndpointDraft, "expanded" | "reveal_key">>,
+  ) => {
+    setCards((prev) =>
+      (prev ?? []).map((card, i) => (i === index ? { ...card, ...patch } : card)),
+    );
+  };
+
+  const changeLane = (id: LaneId, patch: Partial<LaneDraft>) => {
+    setLanes((prev) => (prev ? { ...prev, [id]: { ...prev[id], ...patch } } : prev));
+    setDirty(true);
+  };
+
+  const addCard = () => {
+    newSeq.current += 1;
+    setCards((prev) => [
+      ...(prev ?? []),
+      {
+        id: `new-${newSeq.current}`,
+        name: "",
+        base_url: "",
+        api_key: "",
+        key_set: false,
+        reveal_key: false,
+        expanded: true,
+        models: [],
+        probe: { kind: "idle" },
+        clearKey: false,
+      },
+    ]);
+    setDirty(true);
+  };
+
+  const removeCard = (index: number) => {
+    // 绑在这条端点上的路跟着回到「不使用」：保存时后端会把它们的地址与密钥删掉，
+    // 界面上先如实显示，不留一个指向已删除端点的下拉框。
+    const gone = (cards ?? [])[index];
+    setCards((prev) => (prev ?? []).filter((_, i) => i !== index));
+    if (gone) {
+      setLanes((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        for (const lane of LANES) {
+          if (next[lane.id].endpointId === gone.id) {
+            next[lane.id] = { ...next[lane.id], endpointId: "" };
+          }
+        }
+        return next;
+      });
+    }
+    setDirty(true);
+  };
+
+  const probe = async (index: number) => {
+    const card = (cards ?? [])[index];
+    if (!card) return;
+    if (trimUrl(card.base_url) === "") {
+      change(index, { probe: { kind: "failed", message: "未填接口地址。" } });
+      return;
+    }
+    change(index, { probe: { kind: "running" } });
+    try {
+      const models = await probeEndpointModels(
+        card.base_url,
+        isNewId(card.id) ? null : card.id,
+        card.api_key,
+      );
+      change(index, {
+        models,
+        probe: models.length === 0 ? { kind: "empty" } : { kind: "ok", count: models.length },
+      });
+    } catch (e) {
+      change(index, { probe: { kind: "failed", message: String(e) } });
+    }
+  };
+
+  const save = async () => {
+    if (!settings || !cards || !lanes) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await saveLlmRouting({
+        endpoints: cards.map((card) => ({
+          id: isNewId(card.id) ? "" : card.id,
+          name: card.name,
+          base_url: card.base_url,
+          api_key: card.clearKey ? "" : card.api_key,
+          models: card.models,
+        })),
+        lanes: LANES.map((lane) => ({
+          lane: lane.id,
+          endpoint_id: lanes[lane.id].endpointId,
+          model: lanes[lane.id].model,
+          timeout_secs: parseTimeout(lanes[lane.id].timeout),
+        })),
+        chat_thinking: thinking,
+        clear_keys: cards
+          .filter((card) => card.clearKey && !isNewId(card.id))
+          .map((card) => card.id),
+      });
+      setDirty(false);
+      // 重读：新端点这次才拿到 id，密钥也变成了后端的掩码。
+      const list = await listEndpoints();
+      // 保存成功后收起：清单先给「存了什么」的摘要，下次编辑再展开。
+      const fresh = list.map((card) => toDraft(card, false));
+      setCards(fresh);
+      // 刚加进来的端点提交时 id 是空的，只有重读之后才知道它叫什么；绑定按
+      // 地址对回去，否则「新建端点 + 同一帧里把它绑给对话」保存完会显示成
+      // 「不使用」，而盘上已经绑好了。
+      setLanes((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        for (const lane of LANES) {
+          const bound = (cards ?? []).find((card) => card.id === prev[lane.id].endpointId);
+          if (!bound) continue;
+          const saved = fresh.find((card) => trimUrl(card.base_url) === trimUrl(bound.base_url));
+          if (saved) next[lane.id] = { ...next[lane.id], endpointId: saved.id };
+        }
+        return next;
+      });
+      onSaved();
+      toast.success("连接配置已保存。");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addressMissing = (cards ?? []).some((card) => trimUrl(card.base_url) === "");
+  const modelMissing = (cards ?? []).length > 0 && !!lanes &&
+    LANES.some(
+      (lane) => lanes[lane.id].endpointId !== "" && lanes[lane.id].model.trim() === "",
+    );
+  const timeoutBad = !!lanes && LANES.some((lane) => timeoutInvalid(lanes[lane.id].timeout));
+  const invalid = addressMissing || modelMissing || timeoutBad;
+
+  return (
+    <section data-slot="settings-connections" className="space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-medium">端点</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            每条端点保存一台网关的接口地址与密钥。模型清单由端点提供；未提供清单时，模型名可直接填写。
+          </p>
+        </div>
+        <Button type="button" size="sm" variant="outline" onClick={addCard}>
+          新建端点
+        </Button>
+      </div>
+
+      {cards === null ? (
+        <p className="text-xs text-muted-foreground">正在读取端点清单。</p>
+      ) : cards.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="endpoints-empty">
+          还没有端点。新建端点并填入接口地址后，五路模型分配出现可选项。
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {cards.map((card, index) => {
+            const models = card.models;
+            const bound = lanes
+              ? LANES.filter((lane) => lanes[lane.id].endpointId === card.id).map(
+                  (lane) => lane.label,
+                )
+              : [];
+            const keyText = card.clearKey
+              ? "保存后清除密钥"
+              : card.key_set
+                ? "密钥已保存"
+                : card.api_key !== ""
+                  ? "密钥待保存"
+                  : "未设置密钥";
+            return (
+              <div
+                key={card.id}
+                data-testid={`endpoint-card-${index}`}
+                className="space-y-2 rounded-lg border border-border/60 p-3"
+              >
+                {card.expanded ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted-foreground">端点 {index + 1}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`收起端点 ${index + 1}`}
+                      onClick={() => toggleView(index, { expanded: false })}
+                    >
+                      收起
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium">
+                        {card.name || "未命名端点"}
+                        <span className="ml-2 text-[10px] font-normal text-muted-foreground">
+                          {card.base_url || "未填接口地址"}
+                        </span>
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-muted-foreground">
+                        {keyText}
+                        {bound.length > 0 ? ` · 已绑定：${bound.join("、")}` : " · 未绑定通道"}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`展开端点 ${index + 1}`}
+                      onClick={() => toggleView(index, { expanded: true })}
+                    >
+                      编辑
+                    </Button>
+                  </div>
+                )}
+
+                {card.expanded ? (
+                  <>
+                    <div className="flex items-end gap-2">
+                      <div className="w-40 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">名称</Label>
+                        <Input
+                          aria-label={`端点 ${index + 1} 名称`}
+                          value={card.name}
+                          onChange={(e) => change(index, { name: e.target.value })}
+                          placeholder="OpenAI 官方"
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">接口地址</Label>
+                        <Input
+                          aria-label={`端点 ${index + 1} 接口地址`}
+                          value={card.base_url}
+                          onChange={(e) => change(index, { base_url: e.target.value })}
+                          placeholder="https://…/v1"
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-end gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">密钥</Label>
+                        <div className="flex items-center gap-1">
+                          <Input
+                            aria-label={`端点 ${index + 1} 密钥`}
+                            type={card.reveal_key ? "text" : "password"}
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={card.api_key}
+                            onChange={(e) =>
+                              change(index, { api_key: e.target.value, clearKey: false })
+                            }
+                            disabled={card.clearKey}
+                            placeholder={
+                              card.clearKey
+                                ? "保存后清除"
+                                : card.key_set
+                                  ? "已保存密钥，留空表示不改"
+                                  : "本地服务可留空"
+                            }
+                            className="h-8 text-xs"
+                          />
+                          {card.api_key !== "" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="size-8 shrink-0 p-0"
+                              aria-label={`${card.reveal_key ? "隐藏" : "显示"}端点 ${index + 1} 密钥`}
+                              onClick={() => toggleView(index, { reveal_key: !card.reveal_key })}
+                            >
+                              {card.reveal_key ? (
+                                <EyeOff className="size-3.5" />
+                              ) : (
+                                <Eye className="size-3.5" />
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void probe(index)}
+                        disabled={card.probe.kind === "running"}
+                      >
+                        {card.probe.kind === "running" ? "获取中…" : "获取模型列表"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => removeCard(index)}
+                      >
+                        删除端点
+                      </Button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[11px] text-muted-foreground" role="status">
+                        {probeSummary(card)}
+                      </p>
+                      {card.key_set || card.api_key !== "" || card.clearKey ? (
+                        <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <input
+                            type="checkbox"
+                            aria-label={`端点 ${index + 1} 清除密钥`}
+                            checked={card.clearKey}
+                            onChange={(e) => change(index, { clearKey: e.target.checked })}
+                            className="size-3 accent-primary"
+                          />
+                          清除已保存的密钥
+                        </label>
+                      ) : null}
+                    </div>
+
+                    {models.length > 0 ? (
+                      <p className="text-[11px] text-muted-foreground">{models.join("、")}</p>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="space-y-3 border-t border-border/60 pt-4">
+        <div>
+          <h3 className="text-sm font-medium">五路模型分配</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。
+          </p>
+        </div>
+
+        {lanes === null ? null : (
+          <div className="space-y-2">
+            {LANES.map((lane) => {
+              const draft = lanes[lane.id];
+              const bound = (cards ?? []).find((card) => card.id === draft.endpointId);
+              const options = bound?.models ?? [];
+              // 手机竖屏放不下一行五格：端点被截成半个字、模型名缩成小方块。
+              // 窄屏改成「路名独占一行做标题，字段两两一行」；`sm:` 起恢复单行网格。
+              const rowClass = lane.thinking
+                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border/60 p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]"
+                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border/60 p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]";
+              return (
+                <div key={lane.id} className={rowClass}>
+                  <div className="col-span-2 pb-1 text-xs text-muted-foreground sm:col-span-1">{lane.label}</div>
+                  <div className="min-w-0 space-y-1">
+                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">端点</Label>
+                    <select
+                      aria-label={`${lane.label}端点`}
+                      value={draft.endpointId}
+                      onChange={(e) =>
+                        // 换端点时清空模型：上一个网关的模型名在新网关里没有意义，
+                        // 留着会绑定一个不存在的模型。
+                        changeLane(lane.id, { endpointId: e.target.value, model: "" })
+                      }
+                      className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                    >
+                      <option value="">不使用</option>
+                      {(cards ?? []).map((card) => (
+                        <option key={card.id || card.base_url} value={card.id}>
+                          {card.name || card.base_url || "未命名端点"}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">模型名</Label>
+                    <Input
+                      aria-label={`${lane.label}模型名`}
+                      list={`lane-models-${lane.id}`}
+                      value={draft.model}
+                      onChange={(e) => changeLane(lane.id, { model: e.target.value })}
+                      disabled={draft.endpointId === ""}
+                      className="h-8 text-xs"
+                    />
+                    <datalist id={`lane-models-${lane.id}`}>
+                      {options.map((model) => (
+                        <option key={model} value={model} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">超时（秒）</Label>
+                    <Input
+                      aria-label={`${lane.label}超时`}
+                      value={draft.timeout}
+                      onChange={(e) => changeLane(lane.id, { timeout: e.target.value })}
+                      inputMode="numeric"
+                      placeholder="默认"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  {lane.thinking ? (
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor="routing-chat-thinking" className="whitespace-nowrap text-[10px] text-muted-foreground">
+                        对话思考
+                      </Label>
+                      <input
+                        id="routing-chat-thinking"
+                        type="checkbox"
+                        checked={thinking}
+                        onChange={(e) => {
+                          setThinking(e.target.checked);
+                          setDirty(true);
+                        }}
+                        className="h-8 w-4 accent-primary"
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <p className="text-[11px] text-muted-foreground">对话思考关闭时禁用；开启时由服务端决定。</p>
+      </div>
+
+      {addressMissing ? (
+        <p role="alert" className="text-xs text-destructive">
+          有端点未填接口地址。
+        </p>
+      ) : null}
+      {modelMissing ? (
+        <p role="alert" className="text-xs text-destructive">
+          有一路已绑定端点但未填模型名。
+        </p>
+      ) : null}
+      {timeoutBad ? (
+        <p role="alert" className="text-xs text-destructive">
+          超时须为正整数（秒）。
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="flex items-center gap-3">
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => void save()}
+          disabled={!dirty || saving || invalid || cards === null}
+        >
+          {saving ? "保存中…" : "保存连接配置"}
+        </Button>
+        <span className="text-[11px] text-muted-foreground">{APPLIES_NEXT_HINT}</span>
+      </div>
+    </section>
+  );
+}

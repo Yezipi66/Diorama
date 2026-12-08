@@ -4,6 +4,8 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
+import { dispatchEscape } from "@/layout/overlayStack"
+import { useBackGuard } from "@/layout/useBackGuard"
 
 function Dialog({
   ...props
@@ -53,17 +55,24 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  // 对话框就是「盖住当前页面的一层」：开着的时候，返回键先关它。
+  // 注册在这里而不是每个调用点，是因为漏一个就是「按返回直接退出应用」。
+  useBackGuard(dispatchEscape)
+
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+          "fixed top-[calc(var(--safe-top)+0.75rem)] left-[50%] z-50 grid max-h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-0 gap-4 overflow-y-auto rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:max-h-[calc(100dvh-var(--ime-bottom)-2rem)] sm:translate-y-[-50%] sm:max-w-lg",
           className
         )}
         {...props}
       >
+        {/* 根上的 `overflow-y-auto` 只是兜底（小屏 + 键盘把短表单挤出可视区时还能滚到）。
+            长内容的弹窗要让正文区自己滚（见 HeartbeatLanes / RetryPanel）：根一滚，
+            下面这个 absolute 的关闭按钮就跟着内容滚走了。 */}
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close

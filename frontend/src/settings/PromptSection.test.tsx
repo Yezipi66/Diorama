@@ -21,6 +21,7 @@ const builtin = "最多 {%max%} 个。\n封闭表：{%vocab%}\n只输出 JSON。
 function template(overrides: Partial<PromptTemplate> = {}): PromptTemplate {
   return {
     id: "write_judge",
+    lane: "write",
     title: "记忆写入判定",
     active: builtin,
     source: "builtin",

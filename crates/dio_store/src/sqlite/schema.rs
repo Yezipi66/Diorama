@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 42;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1656,6 +1656,104 @@ fn apply_v39(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v40：状态变更事件与 StateLLM 的静默触发计数。
+///
+/// # 为什么是一张新表而不是数 state_history
+///
+/// 状态变更不只写 `state_history`：情绪、关系、内在字段、记忆都改状态，
+/// 却不在那张表里；而「开场位置」种子行在表里却不是变更。拿行数当事件
+/// 会既漏又多，所以事件必须显式记。
+///
+/// 表按世界（session）存一个静默轮数：每个用户回合结束若无任何状态变更
+/// 就 +1；发生了变更就清零；StateLLM 因静默满阈值被触发时也清零 —— 后者
+/// 是「触发即算变更」，避免一次都没判出东西却每轮重复触发。
+fn apply_v40(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS state_llm_quiet_rounds (
+             session      TEXT    NOT NULL PRIMARY KEY,
+             quiet_rounds INTEGER NOT NULL DEFAULT 0,
+             updated_at   INTEGER NOT NULL
+         ) STRICT;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v41：角色对他人状态的提议，等主人审核后才落地。
+///
+/// 提议自带 before / after：主人点「允许」就把 after 写进客观状态层，
+/// 不必再让 StateLLM 猜一遍；点「交由状态模型」则把提议塞进 job payload
+/// 交给 StateLLM 重新审理。提议本身不是状态变更，所以不碰静默计数 ——
+/// 只有审核真正落地时才由审批路径调用 note_state_change。
+fn apply_v41(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_state_changes (
+             id           INTEGER PRIMARY KEY AUTOINCREMENT,
+             session      TEXT    NOT NULL,
+             target_id    TEXT    NOT NULL,
+             field        TEXT    NOT NULL CHECK (field IN ('health','position')),
+             before_value TEXT    NOT NULL,
+             after_value  TEXT    NOT NULL,
+             reason       TEXT    NOT NULL DEFAULT '',
+             proposed_by  TEXT    NOT NULL,
+             proposed_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_pending_state_changes_session
+             ON pending_state_changes(session);",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v41 快路径守卫：user_version 已是 41，但表被外力删掉时仍需重建。
+fn v41_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pending_state_changes'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
+/// v42：图片附件。
+///
+/// 图片是**一条发言的附件**，不是独立实体 —— 表里只有「哪条发言带了哪张图」，
+/// 没有自己的场景与簇。可见性因此只有一份判定源（发言那份），不需要第二套规则。
+///
+/// `path` 是相对世界目录的路径，不是绝对路径：世界目录可以整体搬走（便携包、
+/// 换机器），绝对路径搬完就失效。`sha256` 用来去重与校验，`ordinal` 保住同一
+/// 条发言里多张图的顺序 —— 用户贴图的先后有意义，靠主键排序而不是插入顺序。
+fn apply_v42(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS turn_attachments (
+             turn       TEXT    NOT NULL,
+             ordinal    INTEGER NOT NULL,
+             path       TEXT    NOT NULL,
+             sha256     TEXT    NOT NULL,
+             media_type TEXT    NOT NULL,
+             width      INTEGER NOT NULL DEFAULT 0,
+             height     INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (turn, ordinal)
+         ) STRICT;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v42 快路径守卫：user_version 已是 42，但表被外力删掉时仍需重建。
+fn v42_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='turn_attachments'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n > 0)
+}
+
 /// 最早建的世界，没有就 `None`。迁移用它决定旧链的归属。
 fn earliest_session(tx: &rusqlite::Transaction<'_>) -> Result<Option<String>, StoreError> {
     if !table_exists(tx, "sessions")? {
@@ -2483,7 +2581,12 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
         // its own reader. That surfaced as `database is locked` on open rather
         // than on the write that was blocked in the first place, which points
         // at the wrong line entirely.
-        v if v == SCHEMA_VERSION && v18_objects_present(conn)? && v39_objects_present(conn)? => {
+        v if v == SCHEMA_VERSION
+            && v18_objects_present(conn)?
+            && v39_objects_present(conn)?
+            && v41_objects_present(conn)?
+            && v42_objects_present(conn)? =>
+        {
             Ok(())
         }
         v if (0..SCHEMA_VERSION).contains(&v) || v == SCHEMA_VERSION => {
@@ -2598,6 +2701,9 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v37(&tx)?;
                     apply_v38(&tx)?;
                     apply_v39(&tx)?;
+                    apply_v40(&tx)?;
+                    apply_v41(&tx)?;
+                    apply_v42(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

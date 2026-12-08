@@ -1,4 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronsRight, RotateCcw } from "lucide-react";
+import { RetryPanel, type RetryTarget } from "./RetryPanel";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { TurnGroup } from "./TurnGroup";
@@ -9,7 +11,7 @@ import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
 import { exitNotice } from "./exitNotice";
-import type { ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, WorldStateEvent } from "../types/TauriEvents";
+import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -30,6 +32,8 @@ export interface NarrativeStreamProps {
   positions?: Record<string, string>;
   /** 后端说没有对话在跑时调用（send 被拒），让上层重新问一次状态。 */
   onSessionLost?: () => void;
+  /** 打开角色卡提案面板。提案占住回合时，叙事流只给这个出口。 */
+  onOpenProposals?: () => void;
 }
 
 export function NarrativeStream({
@@ -39,12 +43,16 @@ export function NarrativeStream({
   avatars,
   positions,
   onSessionLost,
+  onOpenProposals,
 }: NarrativeStreamProps) {
   const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // 提案出现时这一回合停在半空；只有引擎重新报告回合开始才解除暂停。
+  // 事件里的 id 只用于定位，面板始终从 `.pending/` 读正本。
+  const [heldProposal, setHeldProposal] = useState<CardProposalEvent | null>(null);
 
   // 事件接线：新消息、轮到谁、世界状态。
   useTauriEvent<ChatOutputEvent>("chat-output", (event) => {
@@ -59,9 +67,18 @@ export function NarrativeStream({
   useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
     stream.setSpeaker(event.character_id);
   });
+  // 回答进度：开场、回想、环顾、限流重试、失败。
+  useTauriEvent<SpeakerPhaseEvent>("speaker-phase", (event) => {
+    stream.setPhase(event);
+  });
   // 这一回合在不在被回答（#47）。后端的 `@busy` 行，不是从前端事件推的。
   useTauriEvent<ChatBusyEvent>("chat-busy", (event) => {
     stream.setBusy(event.busy);
+    // 引擎重新报忙，说明提案已解决、这一回合重新开始；此时恢复输入。
+    if (event.busy) setHeldProposal(null);
+  });
+  useTauriEvent<CardProposalEvent>("card-proposal", (event) => {
+    setHeldProposal(event);
   });
   useTauriEvent<WorldStateEvent>("world-state", (event) => {
     worldNotes.observe(event as unknown as { characters?: { name: string; health?: string; location?: string }[] });
@@ -85,13 +102,51 @@ export function NarrativeStream({
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [stream.messages.length, worldNotes.notes.length]);
 
-  const disabled = stream.noSession;
+  const [retryTarget, setRetryTarget] = useState<RetryTarget | null>(null);
+
+  // 修改面板只针对**角色说过的最后一句**：那是用户刚看完、最想改的那句。
+  // 一轮里可能有两个角色说过话，指向哪一句是用户点那颗按钮时看到的那一句。
+  const lastReply = useMemo(() => {
+    for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
+      const message = stream.messages[i];
+      if (message.role === "character" && message.turn_id) return message;
+    }
+    return null;
+  }, [stream.messages]);
+
+  const disabled = stream.noSession || heldProposal !== null;
+  const disabledReason = stream.noSession
+    ? "还没有进入世界。新建或进入一个世界后再发送。"
+    : heldProposal !== null
+      ? "角色卡提案待处理，保存或拒绝提案后恢复对话。"
+      : null;
+  // 两个「再说一次」的入口：**说完整轮之后**才有意义。回答中不显示 ——
+  // 轮次还没结束，`/retry` 会去重发一个正在进行中的回合。
+  const canReplay =
+    !disabled && !stream.generating && !stream.commanding && stream.messages.length > 0;
+  // 没有角色台词时那颗按钮没有对象可改 —— 藏起来，而不是点下去什么都不发生。
+  const canRewrite = canReplay && lastReply !== null;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {stream.error ? (
-        <div className="mx-6 mt-3 rounded-md border border-destructive bg-destructive/15 px-3 py-2 text-sm text-destructive">
-          {stream.error}
+        <div
+          role="alert"
+          className="mx-6 mt-3 flex items-start gap-3 rounded-md border border-destructive bg-destructive/15 px-3 py-2 text-sm text-destructive"
+        >
+          <span className="min-w-0 flex-1 break-words">{stream.error}</span>
+          {/*
+            报错必须给出口。此前这条横幅只能等下一次发送成功才消失 ——
+            真机上的表现是「报错了，没地方点掉」，用户只能退出应用。
+          */}
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={() => stream.setError(null)}
+            className="shrink-0 rounded-md border border-destructive/40 px-2 py-0.5 text-xs"
+          >
+            关闭
+          </button>
         </div>
       ) : null}
 
@@ -119,6 +174,7 @@ export function NarrativeStream({
               activeSpeakerId={stream.typingCharacterId}
               avatars={avatars}
               positions={positions}
+              sessionId={sessionId}
             />
           ))}
 
@@ -158,6 +214,22 @@ export function NarrativeStream({
               position={
                 stream.typingCharacterId ? positions?.[stream.typingCharacterId] ?? null : null
               }
+              phase={stream.typingPhase}
+            />
+          ) : null}
+
+          {canReplay ? (
+            <ReplayActions
+              onContinue={() => void stream.runCommand("/continue")}
+              onRewrite={() => {
+                if (!lastReply?.turn_id) return;
+                setRetryTarget({
+                  turnId: lastReply.turn_id,
+                  speaker: lastReply.characterName ?? "角色",
+                  text: lastReply.text,
+                });
+              }}
+              rewriteEnabled={canRewrite}
             />
           ) : null}
 
@@ -165,12 +237,93 @@ export function NarrativeStream({
         </div>
       </ScrollArea>
 
+      {retryTarget && sessionId ? (
+        <RetryPanel
+          sessionId={sessionId}
+          target={retryTarget}
+          onClose={() => setRetryTarget(null)}
+          onReplaced={() => {
+            // 历史变了：旧的那一行不再是当前版本，界面必须重读，否则屏幕上还是
+            // 那句已经被换掉的话。
+            void stream.reload();
+          }}
+        />
+      ) : null}
+
+      {heldProposal && onOpenProposals ? (
+        <div
+          data-slot="card-proposal-pause"
+          className="flex items-center justify-end border-t border-border px-6 py-2"
+        >
+          {/* 原因写在输入框下方，这里只给出口：同一句不出现两遍。 */}
+          <button
+            type="button"
+            className="rounded-md border border-border px-2 py-1 text-xs"
+            onClick={onOpenProposals}
+          >
+            查看提案
+          </button>
+        </div>
+      ) : null}
+
       <Composer
         onSend={stream.send}
         disabled={disabled}
-        disabledReason={disabled ? "还没有进入世界。新建或进入一个世界后再发送。" : null}
+        disabledReason={disabledReason}
         generating={stream.generating}
+        onDraft={disabled ? undefined : stream.requestDraft}
+        onStageImage={disabled ? undefined : stream.stagePicture}
       />
+    </div>
+  );
+}
+
+/**
+ * 整轮说完之后的两个动作。
+ *
+ * 单独一个组件而不是内联两段 JSX：它要能被单独渲染出来看（这台机器上截图核对
+ * 图标形状与间距就是这么做的），而叙事流整块挂上去需要会话、事件、历史三样都齐。
+ *
+ * 两个都是**图标按钮**，不放文字：它们出现在每一轮回复的正下方，带字会让叙事流
+ * 末尾长出两个按钮条；名字在 `aria-label` 与 `title` 里。
+ */
+export function ReplayActions({
+  onContinue,
+  onRewrite,
+  rewriteEnabled = true,
+}: {
+  onContinue: () => void;
+  onRewrite: () => void;
+  /** 没有可改的台词时那颗按钮只是摆着，点下去不会有反应 —— 那时置灰。 */
+  rewriteEnabled?: boolean;
+}) {
+  // 与正文同一列：叙事流那列的每一项都是 `max-w-[680px] w-full`，这里跟上才
+  // 靠左对齐到正文。父容器是 `items-center`，少了 w-full 就会缩成内容宽度、
+  // 被居中 —— 居左是 owner 明确要求的（2026-12-02）。
+  return (
+    <div
+      data-slot="replay-actions"
+      className="flex w-full max-w-[680px] items-center gap-0.5 text-foreground/70"
+    >
+      <button
+        type="button"
+        aria-label="继续回复"
+        title="继续回复：不新增发言，让角色接着往下说"
+        onClick={onContinue}
+        className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground"
+      >
+        <ChevronsRight className="h-4 w-4" data-testid="continue-icon" />
+      </button>
+      <button
+        type="button"
+        aria-label="修改这句台词"
+        title="修改这句台词：生成几句候选，选一句替换（用户回合不变）"
+        onClick={onRewrite}
+        disabled={!rewriteEnabled}
+        className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+      >
+        <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
+      </button>
     </div>
   );
 }

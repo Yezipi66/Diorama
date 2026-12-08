@@ -6,24 +6,36 @@
 
 use dio_core::card_gen::Importance;
 use dio_core::character_card::CharacterCard;
-use dio_core::session::position::HealthStatus;
+use dio_core::session::position::{CharacterPosition, HealthStatus};
 use dio_core::session::{CharacterId, SessionId};
 use dio_llm::{ChatModel, ChatRequest};
 
-/// What the director needs in order to submit a card-generation request.
+use crate::prompt_templates::{template, DIRECTOR_SYSTEM};
+
+/// What the director needs in order to register a card-generation draft.
 ///
 /// The director is a scheduler, not a speaker: it has no turn of its own, so
-/// it borrows the session, the cards directory, the settings and the queue
-/// from the caller for the one tool that enqueues rather than answers.
+/// it borrows the session and the cards directory from the caller for the one
+/// tool that records an intention rather than answering.
+///
+/// It borrows **nothing else on purpose**. There is no queue and no model route
+/// here, because the director does not generate anything: it stages a draft, and
+/// the draft becomes a card only when a user opens it and asks for one.
 pub struct CardGenSubmitter<'a> {
-    /// Generation settings; the submitter reads the model route from here.
-    pub settings: &'a crate::config::Settings,
-    /// Directory the generated card is written into.
+    /// Directory the draft is written into.
     pub cards_dir: &'a str,
-    /// Session the generated character is meant to join.
+    /// Session the proposed character is meant to join.
     pub session: &'a SessionId,
-    /// Queue the generation job is pushed into.
-    pub queue: &'a mut dio_bg_queue::Queue,
+    /// 本回合还能不能提。
+    ///
+    /// owner 定：**一个用户回合里只有一次**。提过一张草稿就置成 `false`，同一个
+    /// 回合里导演再被叫起来（比如提案被拒之后重新选人）时，工具不再出现在它的
+    /// 候选里 —— 否则它会一直提，"这一场缺人"就成了绕过选人的后门。
+    pub available: &'a mut bool,
+    /// 用户当前所在的位置：导演提的新角色就出现在这里。
+    ///
+    /// `None` = 不知道。空位置不等于一个地点，导入时不能拿它当「在某某处」。
+    pub position: Option<&'a CharacterPosition>,
 }
 
 /// A director LLM decides which character responds next.
@@ -54,6 +66,20 @@ pub trait DirectorLlm: Send + Sync {
         user_input: &str,
         card_gen: Option<CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError>;
+
+    /// 提案被拒之后，同一回合重新选人。
+    ///
+    /// 默认沿用普通决策，让测试替身与无状态实现不必各写一遍； HTTP 导演覆盖它，
+    /// 换一套明确说出「刚才想加的人被否了」的提示词。调用方仍然不给它创建工具。
+    fn decide_after_rejection(
+        &self,
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        recent_turns: &[String],
+        user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
+    ) -> Result<CharacterId, DirectorError> {
+        self.decide(candidates, recent_turns, user_input, card_gen)
+    }
 }
 
 /// Errors that can occur during the director's decision process.
@@ -114,12 +140,8 @@ fn build_director_prompt(
     recent_turns: &[String],
     user_input: &str,
     card_tool: bool,
+    rejected_proposal: bool,
 ) -> (String, String) {
-    let mut system = String::new();
-
-    // Role — character setup, defines the task boundary
-    system.push_str("你是一个桌面 RPG 导演。你的任务是决定下一个由谁发言。\n\n");
-
     // Character roster — candidate information, the sole basis for the decision
     //
     // debt-2 phase 5: the fourth field is the *reply tally* — how many
@@ -129,7 +151,6 @@ fn build_director_prompt(
     // has chattered most. The director gets no relationship information at
     // all — relationships are subjective and owned by each character, so the
     // only truthful thing it can be told about them is nothing.
-    system.push_str("## 场景中的角色\n");
     //
     // debt-2 phase 11: a name, a health, and a reply tally. That is the whole
     // roster.
@@ -147,8 +168,9 @@ fn build_director_prompt(
     // `CharacterCard` stays in the candidate tuple because a roster needs the
     // name. What may be read *out* of it is the boundary, and it is now one
     // field wide.
+    let mut roster = String::new();
     for (id, card, health, replies) in candidates {
-        system.push_str(&format!(
+        roster.push_str(&format!(
             "- {} ({}): health={}, replies={}\n",
             id.as_str(),
             card.core.name,
@@ -156,34 +178,12 @@ fn build_director_prompt(
             replies,
         ));
     }
-    //  健康的行动语义（#45 的 OOC：断了两只手的角色被点名后说「我来拉一下」）。
-    //  候选在结构上已经排除了昏迷与死亡（can_speak），这行是给 LLM 的**理由**，
-    //  让它不把受伤的角色当成完好的人来点名。
-    system.push_str(
-        "\n## 健康状态的行动语义\n\
-         - Normal：状态完好，可正常行动与说话。\n\
-         - Injured：受伤了——**仍能行动与说话**，但伤势必须体现在它的言行里。\
-           用户要求做某件受伤者做不到的事时，不要选它，或预期它会拒绝/失败。\n\
-         - Unconscious / Dead：无法说话、无法行动，不会出现在候选里。\n\n",
-    );
 
-    // Response Guidelines — the most critical constraint
-    // 1. The final output must be a character ID, not a tool call, not JSON, not an explanation
-    // 2. Tools may be used to query information first, but an ID must be output after
-    // 3. If still uncertain after all tools are exhausted, pick one based on available information
-    system.push_str(
-        "\n## Response Guidelines\n\
-         - 优先直接输出角色 ID（如 char_00000001），不要调用工具。\n\
-         - 只有难以确定时，才可调用工具辅助判断。\n\
-         - 最终回答必须只是角色 ID，不要输出工具调用、JSON、解释或混合文本。\n\n",
+    let tools = crate::tool_call::render_tools_section(&director_tool_specs(card_tool));
+    let system = template::render(
+        &DIRECTOR_SYSTEM,
+        &[("roster", roster.as_str()), ("tools", tools.as_str())],
     );
-
-    // Tools — tool descriptions, placed last, clearly marked as "optional aids"
-    system.push_str(&format!(
-        "## Available tools (optional, for reference only)\n\
-         {}\n",
-        crate::tool_call::render_tools_section(&director_tool_specs(card_tool))
-    ));
 
     // The user half: the concrete situation and the question.
     let mut user = String::new();
@@ -194,6 +194,11 @@ fn build_director_prompt(
         }
     }
     user.push_str(&format!("## 用户输入\n\"{}\"\n", user_input));
+    if rejected_proposal {
+        user.push_str(
+            "\n刚才申请加入的那张角色卡已被拒绝。这一回合必须只从上面列出的在场角色里选一个，不能再次申请新角色。\n",
+        );
+    }
     user.push_str("\n请直接输出下一个发言的角色ID。实在无法判断时才可调用工具。\n");
 
     (system, user)
@@ -299,8 +304,8 @@ fn execute_director_tool(
     }
 }
 
-/// Handle the director's card-generation call, submitting through the shared
-/// lane. The result is fed back to the model like any other tool answer.
+/// Handle the director's card-generation call: register a draft, spend nothing.
+/// The result is fed back to the model like any other tool answer.
 fn submit_card_request(
     call: &crate::tool_call::ToolCall,
     card_gen: Option<&mut CardGenSubmitter<'_>>,
@@ -329,19 +334,22 @@ fn submit_card_request(
                 )
             }
         };
-    match crate::card_gen_tool::submit(
-        submitter.settings,
+    match crate::card_gen_tool::stage(
         submitter.cards_dir,
         submitter.session,
-        submitter.queue,
         intent.to_owned(),
         importance,
-        Vec::new(),
+        crate::card_gen::ProposalCaller::Director,
+        submitter.position,
     ) {
-        Ok(()) => (
-            true,
-            "已提交车卡请求，生成完成后会在「车卡提案」里等你审批。你可以继续对话。".into(),
-        ),
+        Ok(id) => {
+            // 一次就收走：本回合剩下的决策里不再有这个工具。
+            *submitter.available = false;
+            (
+                true,
+                format!("已登记一张新角色草稿（{id}），对话已暂停，等用户保存或拒绝提案。"),
+            )
+        }
         Err(why) => (false, why),
     }
 }
@@ -358,22 +366,22 @@ impl<M: ChatModel> HttpDirectorLlm<M> {
     }
 }
 
-impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
-    fn decide(
-        &self,
-        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
-        recent_turns: &[String],
-        user_input: &str,
-        mut card_gen: Option<CardGenSubmitter<'_>>,
-    ) -> Result<CharacterId, DirectorError> {
-        if candidates.is_empty() {
-            return Err(DirectorError::NoCandidates);
-        }
+fn decide_with<M: ChatModel>(
+    model: &M,
+    candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+    recent_turns: &[String],
+    user_input: &str,
+    mut card_gen: Option<CardGenSubmitter<'_>>,
+    rejected_proposal: bool,
+) -> Result<CharacterId, DirectorError> {
+    if candidates.is_empty() {
+        return Err(DirectorError::NoCandidates);
+    }
 
-        // The tool is advertised only when it can actually be performed.
-        let card_tool = card_gen.is_some();
-        let (base_system, base_user) =
-            build_director_prompt(candidates, recent_turns, user_input, card_tool);
+    // The tool is advertised only when it can actually be performed.
+    let card_tool = card_gen.is_some();
+    let (base_system, base_user) =
+        build_director_prompt(candidates, recent_turns, user_input, card_tool, rejected_proposal);
 
         // feat/llm-tools Phase 5: the tool loop. The director may query
         // (participants / summary / stats) before deciding. `submit_interaction`
@@ -409,8 +417,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             };
             let request = ChatRequest::new(&rendered);
 
-            let reply = self
-                .model
+            let reply = model
                 .reply(&request)
                 .map_err(|e| DirectorError::LlmFailed(e.to_string()))?;
             let text = reply.text.trim();
@@ -473,7 +480,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
                         },
                     ],
                 };
-                let final_reply = self.model.reply(&ChatRequest::new(&final_rendered));
+                let final_reply = model.reply(&ChatRequest::new(&final_rendered));
                 if let Ok(reply) = final_reply {
                     let text = reply.text.trim();
                     // Try parsing as a bare ID
@@ -541,9 +548,44 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             }
         }
 
-        Err(DirectorError::InvalidResponse(
-            "tool budget exhausted without a decision".into(),
-        ))
+    Err(DirectorError::InvalidResponse(
+        "tool budget exhausted without a decision".into(),
+    ))
+}
+
+impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
+    fn decide(
+        &self,
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        recent_turns: &[String],
+        user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
+    ) -> Result<CharacterId, DirectorError> {
+        decide_with(
+            &self.model,
+            candidates,
+            recent_turns,
+            user_input,
+            card_gen,
+            false,
+        )
+    }
+
+    fn decide_after_rejection(
+        &self,
+        candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        recent_turns: &[String],
+        user_input: &str,
+        card_gen: Option<CardGenSubmitter<'_>>,
+    ) -> Result<CharacterId, DirectorError> {
+        decide_with(
+            &self.model,
+            candidates,
+            recent_turns,
+            user_input,
+            card_gen,
+            true,
+        )
     }
 }
 
@@ -601,7 +643,7 @@ mod tests {
             2,
         )];
 
-        let (system, user) = build_director_prompt(&candidates, &[], "hello", false);
+        let (system, user) = build_director_prompt(&candidates, &[], "hello", false, false);
         assert!(system.contains("画师"));
         assert!(system.contains("char_00000001"));
         assert!(user.contains("hello"));
@@ -861,7 +903,7 @@ mod tests {
 
     #[test]
     fn director_prompt_carries_the_tools_section() {
-        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello", false);
+        let (system, _user) = build_director_prompt(&one_candidate(), &[], "hello", false, false);
         assert!(system.contains("get_participants"));
         assert!(system.contains("get_dialog_summary"));
         assert!(system.contains("get_interaction_stats"));
@@ -909,10 +951,22 @@ mod tests {
 
     #[test]
     fn the_card_tool_is_advertised_only_when_a_submitter_exists() {
-        let (with, _) = build_director_prompt(&one_candidate(), &[], "你好", true);
+        let (with, _) = build_director_prompt(&one_candidate(), &[], "你好", true, false);
         assert!(with.contains(crate::card_gen_tool::TOOL_NAME));
-        let (without, _) = build_director_prompt(&one_candidate(), &[], "你好", false);
+        let (without, _) = build_director_prompt(&one_candidate(), &[], "你好", false, false);
         assert!(!without.contains(crate::card_gen_tool::TOOL_NAME));
+    }
+
+    /// 被拒之后的第二次决策要说清两件事：提案被否、必须从在场的人里选。
+    /// 工具是否广告仍只看子提交器，提示词不能替它把创建权还回来。
+    #[test]
+    fn a_rejected_proposal_changes_the_prompt_but_not_the_tool_gate() {
+        let (_, normal) = build_director_prompt(&one_candidate(), &[], "你好", false, false);
+        let (system, retry) = build_director_prompt(&one_candidate(), &[], "你好", false, true);
+        assert!(!normal.contains("已被拒绝"));
+        assert!(retry.contains("已被拒绝"), "{retry}");
+        assert!(retry.contains("在场角色"), "{retry}");
+        assert!(!system.contains(crate::card_gen_tool::TOOL_NAME));
     }
 
     /// A model that records every prompt and answers with a fixed reply.
@@ -960,10 +1014,14 @@ mod tests {
         );
     }
 
-    /// The card tool arm enqueues a real `card_gen` job through the shared lane.
+    /// The card tool arm stages a **draft** and enqueues nothing.
+    ///
+    /// 这条是「批准前不许花钱」的门：导演点名要一个人，落下来的只是一张草稿
+    /// （`.pending/{id}/meta.json`），队列里一条 job 都不该有。旧版本断言的是
+    /// 「队列里躺着一个 card_gen job」——那正是用户在提案出现之前就被扣费的路径。
     #[cfg(feature = "llm-http")]
     #[test]
-    fn the_director_submits_a_card_request_through_the_shared_lane() {
+    fn the_director_stages_a_draft_and_enqueues_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cards = dir.path().join("cards");
         std::fs::create_dir_all(&cards).expect("cards dir");
@@ -975,9 +1033,6 @@ mod tests {
         })
         .expect("queue opens");
 
-        let mut settings = crate::config::Settings::default();
-        settings.card_endpoint = Some("http://127.0.0.1:1/v1".into());
-        settings.card_model = Some("card-model".into());
         let session = SessionId::new("s1");
 
         let model = ScriptedModel::new(vec![
@@ -985,27 +1040,41 @@ mod tests {
             "char_00000001",
         ]);
         let director = HttpDirectorLlm::new(model);
+        let mut available = true;
         let result = director.decide(
             &one_candidate(),
             &[],
             "你好",
             Some(CardGenSubmitter {
-                settings: &settings,
                 cards_dir: &cards_dir,
                 session: &session,
-                queue: &mut queue,
+                available: &mut available,
+                position: None,
             }),
         );
         assert!(result.is_ok(), "{result:?}");
 
-        let job = queue
-            .fetch_next_of(dio_bg_queue::JobKind::CardGen, false)
-            .expect("fetch")
-            .expect("the job is queued");
-        assert_eq!(job.kind, dio_bg_queue::JobKind::CardGen);
-        assert_eq!(job.payload["intent"], "一个信使");
-        assert_eq!(job.payload["importance"], "minor");
-        assert_eq!(job.payload["session_id"], "s1");
-        assert_eq!(job.payload["cards_dir"], cards_dir);
+        // 队列里什么都没有。
+        assert!(
+            queue
+                .fetch_next_of(dio_bg_queue::JobKind::CardGen, false)
+                .expect("fetch")
+                .is_none(),
+            "导演不该把生成塞进队列"
+        );
+
+        // `.pending/` 里多了一张草稿，来源记的是 director，没有卡体。
+        let pending = crate::card_pending::PendingStore::new(&cards_dir);
+        let drafts = pending.list().expect("list drafts");
+        assert_eq!(drafts.len(), 1, "应当正好落一张草稿");
+        let draft = &drafts[0];
+        assert_eq!(draft.intent, "一个信使");
+        assert_eq!(draft.caller, crate::card_gen::ProposalCaller::Director);
+        assert_eq!(
+            draft.status,
+            crate::card_gen::ProposalStatus::Draft,
+            "导演只登记，不生成"
+        );
+        assert!(!available, "提过一次就收走：本回合不再给这个工具");
     }
 }

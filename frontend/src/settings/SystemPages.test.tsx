@@ -23,6 +23,19 @@ vi.mock("../api", () => ({
   listPromptTemplates: () => listPromptTemplates(),
   saveSettings: (value: unknown) => saveSettings(value),
   clearApiKey: () => Promise.resolve(),
+  // 「连接与模型」页：一条端点，供草稿存活用例在它上面敲字。
+  listEndpoints: () =>
+    Promise.resolve([
+      {
+        id: "ep1",
+        name: "A 网关",
+        base_url: "https://a.example/v1",
+        api_key: "",
+        models: ["gpt-4.1"],
+      },
+    ]),
+  saveLlmRouting: () => Promise.resolve(),
+  probeEndpointModels: () => Promise.resolve([]),
   // 设置页用它的 config_dir 显示「设置保存在哪」。
   getStartupInfo: () =>
     Promise.resolve({
@@ -97,12 +110,46 @@ describe("系统页数值控件接线", () => {
   it("生效时机只在标题下说一次，底部只说各节分别保存", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    expect(screen.getByText("各节分别保存。")).toBeTruthy();
+    // 外观是唯一不写配置文件、不需要保存按钮的一节，底部那句话把例外点出来。
+    expect(screen.getByText("各节分别保存；外观改动立即生效。")).toBeTruthy();
     // 路径来自后端 config_dir，不是写死的 ~/.config/diorama：
     // 便携包在 <exe>/data，Windows 在 %LOCALAPPDATA%，写死哪一个都会说错。
-    const description = screen.getByText(/设置保存在/).textContent ?? "";
+    const description = screen.getByText(/模型连接、密钥、提示词与调度参数保存在/).textContent ?? "";
     expect(description).toContain("/home/surfacepro7/.config/diorama");
     expect(description).toContain("从下一次新建世界或切换世界起生效");
+  });
+
+  it("提示词模板只出现在所属模型的设置页", async () => {
+    listPromptTemplates.mockResolvedValue([
+      {
+        id: "chat_role_contract",
+        lane: "chat",
+        title: "对话角色约束",
+        active: "对话默认",
+        source: "builtin",
+        builtin: "对话默认",
+        issues: [],
+      },
+      {
+        id: "director_system",
+        lane: "director",
+        title: "导演选角",
+        active: "导演默认",
+        source: "builtin",
+        builtin: "导演默认",
+        issues: [],
+      },
+    ]);
+
+    await openPage("对话");
+    const chatPage = screen.getByTestId("settings-page-chat");
+    expect(within(chatPage).getByLabelText("编辑「对话角色约束」的提示词")).toBeTruthy();
+    expect(within(chatPage).queryByLabelText("编辑「导演选角」的提示词")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "导演" }));
+    const directorPage = screen.getByTestId("settings-page-director");
+    expect(within(directorPage).getByLabelText("编辑「导演选角」的提示词")).toBeTruthy();
+    expect(within(directorPage).queryByLabelText("编辑「对话角色约束」的提示词")).toBeNull();
   });
 
   it("导演页展示已生效的重试与调度旋钮", async () => {
@@ -282,7 +329,7 @@ describe("设置页草稿的生命周期", () => {
 
   it("导航往返后，各页输入到一半的值仍在", async () => {
     await openDialog();
-    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     fireEvent.change(screen.getByTestId("field-director-retries"), {
       target: { value: "9" },
@@ -293,7 +340,7 @@ describe("设置页草稿的生命周期", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "连接与模型" }));
-    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("sk-half");
+    expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("改过的名字");
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     expect((screen.getByTestId("field-director-retries") as HTMLInputElement).value).toBe("9");
     fireEvent.click(screen.getByRole("button", { name: "对话" }));
@@ -302,7 +349,7 @@ describe("设置页草稿的生命周期", () => {
 
   it("一页保存后，其它页未提交的草稿不被重置", async () => {
     await openDialog();
-    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     fireEvent.change(screen.getByTestId("field-director-retries"), {
       target: { value: "9" },
@@ -320,7 +367,7 @@ describe("设置页草稿的生命周期", () => {
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole("button", { name: "连接与模型" }));
-    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("sk-half");
+    expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("改过的名字");
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     expect((screen.getByTestId("field-director-retries") as HTMLInputElement).value).toBe("9");
     fireEvent.click(screen.getByRole("button", { name: "写入" }));
@@ -331,12 +378,12 @@ describe("设置页草稿的生命周期", () => {
     const onOpenChange = vi.fn();
     const view = render(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    fireEvent.change(screen.getByLabelText("对话"), { target: { value: "sk-half" } });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
 
     view.rerender(<SettingsDialog open={false} onOpenChange={onOpenChange} />);
     view.rerender(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    expect((screen.getByLabelText("对话") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("A 网关");
   });
 });
 

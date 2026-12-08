@@ -5,6 +5,7 @@
  * --color-*，供 bg-background / text-foreground 等 utility 使用。 */
 
 :root {
+  color-scheme: light;
   --background: hsl(0 0% 100%);
   --foreground: hsl(240 10% 3.9%);
   --card: hsl(0 0% 100%);
@@ -40,6 +41,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: hsl(240 10% 3.9%);
   --foreground: hsl(0 0% 98%);
   --card: hsl(240 10% 3.9%);
@@ -102,6 +104,24 @@
 }
 
 @layer base {
+  /* 系统栏留白。
+   *
+   * 安卓 WebView **不认** `env(safe-area-inset-*)`（那是 iOS Safari 的机制），
+   * 且界面是 edge-to-edge 画的 —— 直接用 `env()` 的话，量出来恒为 0，
+   * 状态栏会压住标题栏、手势条会盖住底部入口，而样式表看起来完全正确。
+   *
+   * 所以真实值由原生量（`MainActivity.kt` 的 insets 监听）后写进这四个变量，
+   * 组件一律读 `var(--safe-*)`。`env()` 留作兜底：iOS 与桌面浏览器上原生
+   * 不给值时它仍然是对的。 */
+  :root {
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    /* 软键盘高度。edge-to-edge 之后系统不替应用缩窗口，键盘盖在界面上，
+     * 所以停在底部的输入区要按这个值往上让。没有键盘时是 0。 */
+    --ime-bottom: 0px;
+  }
   * {
     border-color: var(--border);
   }
@@ -109,14 +129,124 @@
     background: var(--background);
     color: var(--foreground);
     margin: 0;
+    /* `100dvh` 而不是 `100vh`：手机浏览器/安卓 webview 里 `vh` 取的是
+     * **最大**视口高度（地址栏、软键盘都算不进去），用它会让整屏比可见区
+     * 高一截，底部的输入框被顶出去。`dvh` 跟着可见区变。
+     * 先写 `100vh` 一行旧浏览器兜底，再写 `100dvh` 覆盖。 */
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
+    /* 触摸端去掉点击高亮方块；滚到底不带着页面回弹。 */
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
   }
   #root {
     height: 100vh;
+    height: 100dvh;
     display: flex;
     flex-direction: column;
   }
+  /* 手机上输入框字号必须 ≥16px：低于这个值时，安卓 webview 会在聚焦那一刻
+   * 把整页放大，输入完不会缩回去 —— 界面从此卡在放大状态。
+   * 只在小屏生效，桌面保持原来的 14px。 */
+  @media (max-width: 639px) {
+    textarea,
+    input {
+      font-size: 16px;
+    }
+  }
+  /* 管理页（角色库 / 世界设定 / 场景）的列表栏。
+   *
+   * 宽屏：左列固定（宽度由 `--mgr-list-w` 给，缺省 220px），正文自适应。
+   * 手机：列表变成从左边滑出的抽屉，正文占满整屏。
+   *
+   * 为什么不是「上下分栏」：这几页的正文是「立绘 + 字段」的排版，立绘按
+   * `contain` 铺满详情区。上下分栏只给详情一半屏高，立绘看上去被腰斩；
+   * 而且 390px 宽的屏上，那道「左实右透」的渐变正好把立绘吃掉一半。
+   * 抽屉把这个矛盾整个消掉：详情拿到全屏，列表按需滑出。
+   *
+   * 列表靠 `position: fixed` 就位而不是让 React 把它挪到另一个容器里 ——
+   * 挪动会重新挂载，列表的滚动位置和选中态每次展开都归零。
+   */
+  .mgr-split {
+    display: grid;
+    grid-template-columns: var(--mgr-list-w, 220px) minmax(0, 1fr);
+  }
+  @media (max-width: 639px) {
+    .mgr-split {
+      display: flex;
+    }
+    .mgr-split > [data-slot="manager-list"] {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 30;
+      width: min(86vw, 320px);
+      max-width: none;
+      padding-top: var(--safe-top);
+      /* 让出底部那颗「收起」：它压在列表下沿，盖住最后一行就白做了。 */
+      padding-bottom: calc(2.75rem + var(--safe-bottom));
+      background: var(--background);
+      transform: translateX(-100%);
+      transition: transform 180ms ease-out;
+      box-shadow: 0 12px 48px rgb(0 0 0 / 0.5);
+    }
+    .mgr-split > [data-slot="manager-list"][data-open="true"] {
+      transform: none;
+    }
+    .mgr-split > [data-slot="manager-detail"] {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+  }
+  /* 弹窗里的两栏（新建世界向导的「编辑世界设定」「编辑场景」）：390px 上
+   * 220px 列表只给正文留 170px，改成上下两段。这两处是「树 + 表单」，没有
+   * 立绘那类按比例铺满的东西，上下分栏够用。
+   * `!important` 是必须的：列宽写在那两处的 inline style 上。 */
+  @media (max-width: 639px) {
+    [data-split="two-col"] {
+      grid-template-columns: minmax(0, 1fr) !important;
+      grid-template-rows: 42% minmax(0, 1fr);
+    }
+  }
+
+  /* 抽屉底部那颗「收起」。手机上没有悬停移出、也没有 Esc 键，只剩「点遮罩」
+   * 就等于**一个看不见的出口** —— 与三栏那套抽屉同一条立场：出口必须看得见。 */
+  [data-slot="manager-list-close"] {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    z-index: 31;
+    width: min(86vw, 320px);
+    padding: 0.5rem 0.875rem calc(0.5rem + var(--safe-bottom));
+    border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    background: var(--background);
+    color: var(--muted-foreground);
+    font-size: 12px;
+    text-align: right;
+  }
+
+}
+
+/* ── 车卡生成的不确定进度条 ────────────────────────────────────────
+ * 模型不报真实进度；一条来回滑动的小条表示“还在等”，配已用秒数。 */
+@keyframes cm-progress-slide {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(320%); }
+}
+.cm-progress-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+}
+.cm-progress-bar {
+  width: 32%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  animation: cm-progress-slide 1.3s ease-in-out infinite;
 }
 
 /* ── 脉象（#71）──────────────────────────────────────────────────────

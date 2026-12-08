@@ -103,6 +103,18 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// `on` leaves the provider's own behaviour alone; anything else, including
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
+/// 「重写回复」一次给几条候选。`0` 表示不自动生成。
+pub const ENV_REPLY_CANDIDATES: &str = "DIORAMA_REPLY_CANDIDATES";
+/// 打开重写面板时是否立刻生成候选。
+pub const ENV_REPLY_AUTOGEN: &str = "DIORAMA_REPLY_AUTOGEN";
+/// 出厂条数：三个选择，够看出方向上的差别，又不至于让人挑花眼。
+pub const DEFAULT_REPLY_CANDIDATES: usize = 3;
+/// 历史图片按哪种轮次重发。
+pub const ENV_IMAGE_REPLAY_MODE: &str = "DIORAMA_IMAGE_REPLAY_MODE";
+/// 保留多少轮以内的图；`0` 表示只发当前轮。
+pub const ENV_IMAGE_REPLAY_ROUNDS: &str = "DIORAMA_IMAGE_REPLAY_ROUNDS";
+/// 出厂轮数：5 轮的下限式过滤。
+pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 
 /// Environment variable overriding [`Settings::card_tool_enabled`].
 ///
@@ -261,6 +273,17 @@ pub const ENV_STATE_TIMEOUT_SECS: &str = "DIORAMA_STATE_TIMEOUT_SECS";
 /// reason they set [`ENV_DIRECTOR_MAX_RETRIES`]: a retry costs the bill and
 /// costs the wait, and giving up is lossless.
 pub const ENV_STATE_MAX_RETRIES: &str = "DIORAMA_STATE_MAX_RETRIES";
+
+/// How many user rounds with no state change may pass before StateLLM runs.
+///
+/// StateLLM used to run after *every* round. It is now a quiet-world backstop:
+/// as long as someone is changing state (a character about itself, the user,
+/// or an approved proposal about someone else) the objective fact layer is
+/// already being maintained and a model call is unnecessary. Five is the
+/// owner's number; it is a deliberate design constant, not a settings knob —
+/// a knob that can only be justified by "maybe someone wants it different"
+/// is exactly what the design review forbids.
+pub const STATE_LLM_QUIET_ROUNDS: u32 = 5;
 
 /// Environment variable overriding [`Settings::state_retry_base_delay`], in
 /// milliseconds.
@@ -426,6 +449,37 @@ pub const DEFAULT_NO_REPLY_NOTICE: &str = "此刻没有可回应的角色。";
 /// pretending otherwise would be a `bool` that lies. Nothing keys a map or
 /// deduplicates on a `Settings`; the equality that exists is for tests that
 /// compare a resolved configuration against an expected one.
+/// 历史图片的边界按什么算。
+///
+/// 两种都实现、都露在设置里、默认用户轮 —— 选择权归用户，不替他挑一个「更优」的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageReplayMode {
+    /// 用户回合：与角色说不说话无关，群聊里沉默的角色不会放大范围。
+    UserRounds,
+    /// 角色回合：这个角色自己最近 N 次开口之间。沉默久了范围会变宽，这是定义。
+    CharacterRounds,
+}
+
+impl ImageReplayMode {
+    /// 稳定标识，写进 `env.conf`。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserRounds => "user",
+            Self::CharacterRounds => "character",
+        }
+    }
+
+    /// 从配置值读；不认识的一律按默认（用户轮）。
+    #[must_use]
+    pub fn from_str(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "character" => Self::CharacterRounds,
+            _ => Self::UserRounds,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// OpenAI-compatible base URL for the write role.
@@ -489,6 +543,21 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// 「重写这条回复」一次给几条候选。
+    ///
+    /// owner 的口径：条数放在设置里，因为它是**按次收费**的开关 —— 一次要五条
+    /// 就是一次请求五句，而不是五次请求。`0` 与 [`Self::reply_autogen`] 为
+    /// `false` 表示同一件事的两种说法（打开面板先不花钱），两者都会被尊重。
+    pub reply_candidates: usize,
+    /// 打开「重写这条回复」面板时是否立刻生成候选。
+    ///
+    /// 默认 `true`：点开就想看到几个选择。关掉之后面板只有一个「生成」按钮 ——
+    /// 给那些只想改一两个字、不想为此付一次模型调用的人。
+    pub reply_autogen: bool,
+    /// 历史图片按哪种轮次重发。默认用户轮。
+    pub image_replay_mode: ImageReplayMode,
+    /// 保留多少轮以内的图；`0` 表示只发当前轮。**不设上限**：上限就是上下文窗口。
+    pub image_replay_rounds: usize,
     /// Whether the chat LLM is offered `request_card_generation`.
     ///
     /// `true` by default. When `false` the tool is absent from both the text
@@ -702,6 +771,10 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            reply_candidates: DEFAULT_REPLY_CANDIDATES,
+            reply_autogen: true,
+            image_replay_mode: ImageReplayMode::UserRounds,
+            image_replay_rounds: DEFAULT_IMAGE_REPLAY_ROUNDS,
             card_tool_enabled: true,
             director_endpoint: None,
             director_model: None,
@@ -802,6 +875,24 @@ impl Settings {
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            // 越界收进 0..=6 而不是报错：这个数是用户手填的，6 以上一次请求就会
+            // 长到模型开始交半句（见 `reply_rewrite::MAX_CANDIDATES`）。
+            reply_candidates: var(ENV_REPLY_CANDIDATES)
+                .and_then(|s| s.parse::<usize>().ok())
+                .map_or(DEFAULT_REPLY_CANDIDATES, |n| {
+                    n.min(crate::reply_rewrite::MAX_CANDIDATES)
+                }),
+            // 只有明确的 `false` 才关：缺键与写错都按「开」处理，与
+            // `card_tool_enabled` 同一条理由 —— 一个打错的词不该悄悄关掉功能。
+            reply_autogen: var(ENV_REPLY_AUTOGEN)
+                .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
+            // 不设上限：更早的发言已经被窗口裁掉，再写一个上限等于把窗口大小
+            // 抄一份到图片设置里，两份迟早对不上（owner 明确过）。
+            image_replay_mode: var(ENV_IMAGE_REPLAY_MODE)
+                .map_or(ImageReplayMode::UserRounds, |v| ImageReplayMode::from_str(&v)),
+            image_replay_rounds: var(ENV_IMAGE_REPLAY_ROUNDS)
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(DEFAULT_IMAGE_REPLAY_ROUNDS),
             // Default true: unset means the tool is offered. Only the exact
             // word `true` (any case) enables it; `false` — and anything else,
             // which is treated as a typo'd `false` — withholds it.

@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
 import {
   closeWindow,
+  isAndroidPlatform,
   isWindowMaximized,
   minimizeWindow,
   showSnapLayout,
@@ -79,6 +80,16 @@ export function TitleBar({
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  /**
+   * 安卓上不画最小化 / 最大化 / 关闭。
+   *
+   * 这三个动作在安卓上都不由窗口承担：最小化是系统的返回手势（退到后台），
+   * 屏幕大小固定所以没有「最大化」，关闭由系统的任务切换器完成。画出来
+   * 就是一排按不动的按钮 —— 与「按了没用就别给」同一条规矩。
+   *
+   * 设置按钮两边都有：它开的是页内对话框，与窗口无关。
+   */
+  const touchPlatform = isAndroidPlatform();
   // 最大化按钮的悬停计时器（Win11 贴靠布局）。离开、点击、卸载都要清。
   const snapTimer = useRef<number | null>(null);
   const cancelSnap = () => {
@@ -128,25 +139,36 @@ export function TitleBar({
       // 「可点击」，遇到它们直接 return false。所以世界名按钮点得开、
       // 也不会把窗口拖走。
       data-tauri-drag-region="deep"
-      className="flex h-9 shrink-0 items-center gap-3 border-b bg-background px-3 select-none"
+      /*
+        高度写成 `calc(2.25rem + 顶部安全区)` 并同时留出同样的 padding-top：
+        `viewport-fit=cover` 下，手机的状态栏压在网页上面，不留这段，世界名
+        和设置按钮会被状态栏的时间、信号图标盖住。桌面上 `env()` 是 0，
+        这一串等于原来的 `h-9`，一像素不差。
+      */
+      className="flex h-[calc(2.25rem+var(--safe-top))] shrink-0 items-center gap-3 border-b bg-background px-3 pt-[var(--safe-top)] select-none"
     >
       <span className="font-serif text-xs font-semibold tracking-[0.14em]">
         DIORAMA
       </span>
 
-      {/* 世界名：点开 = 会话列表。这是按钮而不是 div —— 按钮在 Tauri 的
-          拖动脚本里是「可点击」，所以点它不会误触发拖窗口。 */}
+      {/* 世界名：点开 = 世界列表。这是按钮而不是 div —— 按钮在 Tauri 的
+          拖动脚本里是「可点击」，所以点它不会误触发拖窗口。
+
+          画成**描边按钮**而不是幽灵按钮：幽灵态的文字加一个小箭头，看上去
+          就是一行标题，用过的反馈是「不知道有这个菜单」。它开的是一个下拉
+          （切换 / 新建 / 删除世界），长得就得像个能点的东西。 */}
       {worldMenu ? (
         <Popover open={menuOpen} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>
             <Button
-              variant="ghost"
+              variant="outline"
               size="xs"
-              className="h-6 gap-1 px-1.5 font-serif text-xs font-normal"
+              className="h-6 shrink-0 gap-1 px-1.5 font-serif text-xs font-normal"
               aria-label="切换世界"
+              title="世界列表：切换世界、新建世界、删除世界"
             >
-              <span className="max-w-[16rem] truncate">{worldName ?? "未进入世界"}</span>
-              <ChevronDown className="size-3 opacity-60" />
+              <span className="max-w-[9rem] truncate sm:max-w-[16rem]">{worldName ?? "未进入世界"}</span>
+              <ChevronDown className="size-3 opacity-70" />
             </Button>
           </PopoverTrigger>
           <PopoverContent align="start" className="w-80 p-0">
@@ -165,8 +187,10 @@ export function TitleBar({
         </span>
       ) : null}
 
+      {/* 会话 id 只在宽屏显示：手机标题栏一行要放世界名、场景路径和设置入口，
+          一串 uuid 在 390px 上谁也读不出信息，却会把别的挤成省略号。 */}
       {sessionId ? (
-        <span className="truncate text-[10px] text-muted-foreground/60">
+        <span className="hidden truncate text-[10px] text-muted-foreground/60 sm:inline">
           {sessionId}
         </span>
       ) : null}
@@ -189,51 +213,55 @@ export function TitleBar({
           <Settings className="size-3.5" />
         </Button>
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="最小化"
-          title="最小化"
-          onClick={() => void minimizeWindow()}
-        >
-          <Minus className="size-3.5" />
-        </Button>
+        {touchPlatform ? null : (
+          <>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="最小化"
+              title="最小化"
+              onClick={() => void minimizeWindow()}
+            >
+              <Minus className="size-3.5" />
+            </Button>
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={maximized ? "还原" : "最大化"}
-          title={maximized ? "还原" : "最大化"}
-          // Win11：悬停一会儿弹贴靠布局（非 Windows 时 showSnapLayout 是空操作）。
-          onPointerEnter={() => {
-            cancelSnap();
-            snapTimer.current = window.setTimeout(() => {
-              snapTimer.current = null;
-              void showSnapLayout();
-            }, SNAP_LAYOUT_HOVER_MS);
-          }}
-          onPointerLeave={cancelSnap}
-          onClick={() => {
-            cancelSnap();
-            void toggleMaximizeWindow();
-          }}
-        >
-          {maximized ? (
-            <Copy className="size-3" />
-          ) : (
-            <Square className="size-3" />
-          )}
-        </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={maximized ? "还原" : "最大化"}
+              title={maximized ? "还原" : "最大化"}
+              // Win11：悬停一会儿弹贴靠布局（非 Windows 时 showSnapLayout 是空操作）。
+              onPointerEnter={() => {
+                cancelSnap();
+                snapTimer.current = window.setTimeout(() => {
+                  snapTimer.current = null;
+                  void showSnapLayout();
+                }, SNAP_LAYOUT_HOVER_MS);
+              }}
+              onPointerLeave={cancelSnap}
+              onClick={() => {
+                cancelSnap();
+                void toggleMaximizeWindow();
+              }}
+            >
+              {maximized ? (
+                <Copy className="size-3" />
+              ) : (
+                <Square className="size-3" />
+              )}
+            </Button>
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="关闭"
-          title="关闭"
-          onClick={() => void closeWindow()}
-        >
-          <X className="size-3.5" />
-        </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="关闭"
+              title="关闭"
+              onClick={() => void closeWindow()}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </>
+        )}
       </div>
     </header>
   );

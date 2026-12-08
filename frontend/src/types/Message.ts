@@ -19,4 +19,21 @@ export interface Message {
    */
   scene?: string;
   timestamp: number;
+  /**
+   * 这条消息附带的图片。**只有路径**，内容按需读（`readImageDataUrl`）。
+   *
+   * 一屏十几张图不该在历史 JSON 里跟着十几份 base64；缩略图渲染时再读。
+   * 实时消息没有这个字段 —— 那一帧后端还没查过库，重读历史后才有。
+   */
+  attachments?: MessageAttachment[];
+}
+
+/** 一条消息附带的一张图。 */
+export interface MessageAttachment {
+  /** 相对世界目录的路径，由后端 `stage_image` 给出。 */
+  path: string;
+  media_type: string;
+  /** 像素宽；0 表示不知道（前端用占位比例）。 */
+  width: number;
+  height: number;
 }

@@ -7,7 +7,7 @@
  * 字段卡片带半透明底（立绘在后面看得见）。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MANAGER_TOKENS_CSS } from "./managerTokens";
 import { Edit2, ImagePlus, Palette, Save, Settings, Sparkles, Upload, User, Download } from "lucide-react";
 import { CharExchange } from "./CharExchange";
@@ -27,14 +27,19 @@ import {
   deleteCharacterRelationship,
   updateCharacterInterior,
   createCharacter,
+  fillCardDraft,
+  generateUserCard,
   requestCardGeneration,
   saveCharacterPortrait,
   getRoleWorld,
+  type CardProposalDto,
   type RuntimeStateDto,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
 import { CARD_FIELDS, DASH } from "../character/types";
+import { AutoTextarea, CardFieldRow } from "../character/CardFieldRow";
+import { explainGenerationError, GeneratingProgress } from "../character/generationFeedback";
 import {
   bakePortraitCrop,
   DEFAULT_AVATAR_CROP,
@@ -51,6 +56,10 @@ import { CardProposalPanel } from "../character/CardProposalPanel";
 import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareAvatar";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
 import { healthLampClass, positionText } from "./rosterLibrary";
+import { useBackGuard } from "./useBackGuard";
+import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
+import { detailPortraitMask, useAppearancePrefs } from "./appearancePrefs";
+import { toast } from "sonner";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -89,12 +98,16 @@ export interface CharacterManagerProps {
    */
   selectedId: string | null;
   onSelect: (id: string | null) => void;
+  /** 从叙事流的提案横幅进来时直接打开提案面板。 */
+  initialProposalsOpen?: boolean;
 }
 
 // ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
 const CSS_VARS = `
 ${MANAGER_TOKENS_CSS}
-/* 一块面板装一组字段；面板本身很淡，靠纯色把立绘压住（不用 backdrop-filter，跨平台稳） */
+/* 一块面板装一组字段；面板本身透明，编辑时加一点底色让输入框看得清。
+   字段区有立绘时另有一条规则补底（见下方 [data-has-portrait="true"] 那条），
+   面板自己的默认值保持透明，没有立绘的角色不用多铺一层颜色。 */
 .cm-panel {
   background: transparent;
   border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
@@ -105,6 +118,11 @@ ${MANAGER_TOKENS_CSS}
 /* 编辑态：稍实一点，输入框才看得清 */
 .cm-panel.is-editing {
   background: color-mix(in srgb, var(--background) 50%, transparent);
+}
+/* 详情区有立绘时，面板补一层薄底：字压在图上，靠纯色把对比度拉回来。
+   编辑态那条更实，不覆盖它。 */
+[data-has-portrait="true"] .cm-panel:not(.is-editing) {
+  background: color-mix(in srgb, var(--background) 72%, transparent);
 }
 /* 面板里的一行：没有自己的底色，只有一条极淡的分隔线 */
 .cm-row {
@@ -210,7 +228,7 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
   return field.read(card);
 }
 
-export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: CharacterManagerProps) {
+export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false }: CharacterManagerProps) {
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
   const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
@@ -224,6 +242,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     [exchangeTab, selectedId],
   );
   const [activeTab, setActiveTab] = useState<"state" | "card">("state");
+  /**
+   * 当前选中的是用户卡。
+   *
+   * 判据是 id 前缀：角色与用户卡共用一个计数器、两套命名空间（`char_` / `user_`），
+   * 前缀就是身份，不需要再查一次库。
+   */
+  const selectedIsUser = selectedId?.startsWith("user_") ?? false;
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
   const [roster, setRoster] = useState<SessionRosterEntryDto[]>([]);
@@ -238,10 +263,28 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     importance: (typeof GEN_IMPORTANCE_OPTIONS)[number]["value"];
     nameHint: string;
     speciesHint: string;
-  }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "" });
+    /**
+     * 生成的是角色还是用户卡。
+     *
+     * 同一套表单、同一条生成链：字段完全一样，差别只有发号（`char_` / `user_`）
+     * 与去向（角色进提案、用户卡直接落盘）。所以它是一个选择，不是第二张表单。
+     */
+    kind: "character" | "user";
+    /**
+     * 非空时这个对话框是在**审阅一张草稿**，不是新提一个请求。
+     *
+     * 同一个对话框承担两件事，因为它们要填的是同一套四行输入：从面板点「审阅」
+     * 进来时预填提案里的值、提交调 `fillCardDraft`（批准 = 花钱）；从「生成角色」
+     * 按钮进来时字段是空的、提交调 `requestCardGeneration` 或 `generateUserCard`。
+     */
+    proposalId?: string;
+  }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
-  const [proposalPanelOpen, setProposalPanelOpen] = useState(false);
-
+  /** 生成失败的原因贴在对话框里；写进全局 `error` 会被模态挡在背后。 */
+  const [genError, setGenError] = useState<string | null>(null);
+  const [proposalPanelOpen, setProposalPanelOpen] = useState(initialProposalsOpen);
+  // 面板挂载时读一次清单。改了清单的入口（审阅草稿点了生成）改这个数让它重挂。
+  const [proposalKey, setProposalKey] = useState(0);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [diff, setDiff] = useState<Array<{ field: string; label: string; before: string; after: string }>>([]);
   const [editing, setEditing] = useState(false);
@@ -302,6 +345,27 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     },
     [hasUnsavedWork, view],
   );
+
+  /*
+   * 返回键：和顶栏那颗「← 返回」走同一条路，但手机上的列表抽屉在最上层。
+   *
+   * 顺序就是屏幕上的层序：抽屉开着先收抽屉，角色包视图退回角色列表，最后
+   * 才关整页。走 `requestView` / `requestClose` 而不是直接 setState：那两处
+   * 带着「未保存改动」的守卫，直接改状态会把正在编辑的卡静默丢掉。
+   */
+  const listDrawer = usePhoneListDrawer();
+  useBackGuard(() => {
+    if (listDrawer.open) {
+      listDrawer.hide();
+      return;
+    }
+    if (view === "exchange") {
+      requestView("library");
+      return;
+    }
+    requestClose();
+  });
+
   const [saving, setSaving] = useState(false);
 
   // 刷新角色列表（导入 .char 后重新拉一遍 cast）。
@@ -327,30 +391,96 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
       return;
     }
     setGenBusy(true);
+    setGenError(null);
     setError(null);
     try {
-      const proposal = await requestCardGeneration(
-        cardsDir,
-        intent,
-        genForm.importance,
-        genForm.nameHint.trim() || undefined,
-        genForm.speciesHint.trim() || undefined,
-      );
-      setNotice(`已生成提案：${proposal.card?.core?.name ?? proposal.proposal_id}，请在「角色卡提案」中审批`);
-      setGenFormOpen(false);
-      setProposalPanelOpen(true);
+      if (genForm.proposalId) {
+        // 审阅草稿的出口：批准 = 生成 = 花钱。改过的四行随 `fill_draft` 存回草稿再生成。
+        await fillCardDraft(cardsDir, genForm.proposalId, {
+          intent,
+          importance: genForm.importance,
+          nameHint: genForm.nameHint.trim() || undefined,
+          speciesHint: genForm.speciesHint.trim() || undefined,
+        });
+        setNotice("角色卡已生成，可以在「角色卡提案」里查看后保存");
+        toast.success("角色卡已生成，可在「角色卡提案」里查看后保存。");
+        setGenFormOpen(false);
+        // 面板挂载时读一次清单；用 key 重挂让它看到新生成的那一条。
+        setProposalKey((k) => k + 1);
+        setProposalPanelOpen(true);
+        return;
+      }
+      if (genForm.kind === "user") {
+        // 用户卡直接落盘：它不进世界名册、没有谁需要批准。生成即入库，不合意再改。
+        const id = await generateUserCard(
+          cardsDir,
+          intent,
+          genForm.importance,
+          genForm.nameHint.trim() || undefined,
+          genForm.speciesHint.trim() || undefined,
+        );
+        setNotice(`已创建用户卡：${id}`);
+        toast.success(`已创建用户卡：${id}`);
+        setGenFormOpen(false);
+        refreshCast();
+      } else {
+        const proposal = await requestCardGeneration(
+          cardsDir,
+          intent,
+          genForm.importance,
+          genForm.nameHint.trim() || undefined,
+          genForm.speciesHint.trim() || undefined,
+        );
+        const name = proposal.card?.core?.name;
+        setNotice(
+          name
+            ? `已生成提案：${name}，可在「角色卡提案」中审批`
+            : "已提交生成请求，在「角色卡提案」中点「生成」后开始",
+        );
+        toast.success(
+          name
+            ? `已生成角色卡提案：${name}，可在「角色卡提案」里审批。`
+            : "已提交生成请求，在「角色卡提案」里点「生成」后开始。",
+        );
+        setGenFormOpen(false);
+        setProposalPanelOpen(true);
+      }
     } catch (e) {
-      setError(`生成角色失败：${e}`);
+      // 错误贴在当前对话框里。以前写进管理器顶部的 `error`，模态盖在上面，
+      // 用户只看到按钮停住、然后什么都没有。
+      setGenError(explainGenerationError(String(e)));
     } finally {
       setGenBusy(false);
     }
   }, [cardsDir, genForm]);
 
+  /**
+   * 审阅一张草稿：把四行输入预填进「生成角色」对话框。
+   *
+   * 面板不自己画那四行，所以这里是草稿唯一的审阅入口。生成对象固定为「角色」：
+   * 草稿是角色或导演提的，用户卡那条路没有草稿（自己花钱、自己决定，不用批准）。
+   */
+  const reviewDraft = useCallback((p: CardProposalDto) => {
+    setGenForm({
+      intent: p.intent,
+      importance: p.importance,
+      nameHint: p.name_hint ?? "",
+      speciesHint: p.species_hint ?? "",
+      kind: "character",
+      proposalId: p.proposal_id,
+    });
+    setError(null);
+    setGenError(null);
+    setNotice(null);
+    setGenFormOpen(true);
+  }, []);
+
   // 立绘 / 主题色
-  // 背景层读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
-  // 弹窗的内存里，没保存就放弃，所以页面背景不反映暂存。
+  // 立绘读 `portraitDataUrl` —— 它永远是**已落盘**的那一张。上传 / 裁剪攒在齿轮
+  // 弹窗的内存里，没保存就放弃，所以左栏不反映暂存。
   // 取景好的方形头像（卡目录）：头部圆框用它，和列表 / 聊天读的是同一张。
   const squareAvatar = useSquareAvatar(selectedId ?? null);
+  const { prefs: appearance } = useAppearancePrefs();
   const [themeColor, setThemeColor] = useState<string | null>(null);
   // [废案] 白底抠图（阈值算法误伤率高，浅色人物 50%+ 像素被误抠）。
   // 后续改用 flood-fill 版本，写新代码时去掉这些注释。
@@ -551,9 +681,6 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     // 草稿：先落盘再初始化版本链
     if (isDraft) {
       if (!cardsDir) return false;
-      setSaving(true);
-      setError(null);
-      setNotice(null);
       let created = false;
       try {
         const result = await createCharacter({
@@ -751,55 +878,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
     }
   }, [selectedId, sessionId, cardsDir, loadRuntime]);
 
-  // ── 立绘取景框（现场测量）─────────────────────────────────────────────
-  // 立绘按 `contain` 贴右显示，盖在它上面那层 canvas 渐变要「长宽等于这张立绘」，
-  // 就得知道 contain 之后实际占的那块矩形。这块矩形只能现场量：它同时取决于容器
-  // 当前尺寸和图片自然尺寸，窗口一变就得重算 —— 所以它不是存进卡片的一个数。
-  // 量不到（首帧之前、图片解不出）时退回整栏。
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [portraitBox, setPortraitBox] = useState<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!portraitDataUrl) {
-      setPortraitBox(null);
-      return;
-    }
-    const panel = panelRef.current;
-    if (!panel) return;
-
-    const dims = { w: 0, h: 0 };
-    const measure = () => {
-      const cw = panel.clientWidth;
-      const ch = panel.clientHeight;
-      if (cw === 0 || ch === 0 || dims.w === 0 || dims.h === 0) return;
-      const scale = Math.min(cw / dims.w, ch / dims.h);
-      const width = dims.w * scale;
-      const height = dims.h * scale;
-      // 和 `backgroundPosition: "right center"` 同一条对齐规则。
-      setPortraitBox({ left: cw - width, top: (ch - height) / 2, width, height });
-    };
-
-    const img = new Image();
-    let observer: ResizeObserver | null = null;
-    img.onload = () => {
-      dims.w = img.naturalWidth;
-      dims.h = img.naturalHeight;
-      measure();
-      observer = new ResizeObserver(measure);
-      observer.observe(panel);
-    };
-    img.src = portraitDataUrl;
-
-    return () => {
-      img.onload = null;
-      observer?.disconnect();
-    };
-  }, [portraitDataUrl]);
+  // ── 详情区立绘 ────────────────────────────────────────────────────────
+  // 立绘属于角色，不属于列表：选中谁是画谁，没有立绘的人什么都不画。
+  // 它铺在详情区最底层（见 `data-slot="detail-portrait"`），字段面板压在上面，
+  // 靠一层横向遮罩让右边看得到人、左边读得清字。
+  //
+  // 显示与否、浓度、渐隐起点读设置页「外观」那一节（`useAppearancePrefs`）。
+  // 没有立绘的角色、或偏好关掉时，这一层压根不渲染 —— 不留一块空底色。
+  const detailPortraitUrl = appearance.detailPortrait ? portraitDataUrl : null;
 
   // ── 主题色 ────────────────────────────────────────────────────────────
   const chooseTheme = useCallback((hex: string | null) => {
@@ -855,7 +941,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
         style={{ background: "var(--background)", color: "var(--foreground)" }}
       >
         {/* ── 顶栏 ── */}
-        <header className="flex items-center gap-3 px-4 border-b" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
+        <header className="flex items-center gap-2 px-4 border-b sm:gap-3" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
           <button
             onClick={() => (view === "exchange" ? requestView("library") : requestClose())}
             className="rounded-md transition-colors"
@@ -866,7 +952,14 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
           <span className="cm-page-title">
             {view === "exchange" ? "角色包管理" : "角色管理"}
           </span>
-          {notice && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
+          {listDrawer.phone && view === "library" && (
+            <ManagerListToggle
+              label="角色栏"
+              expanded={listDrawer.open}
+              onClick={listDrawer.toggle}
+            />
+          )}
+          {notice && <span className="truncate" style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
         </header>
 
         {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}
@@ -886,9 +979,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             preSelectedIds={preSelectedIds}
           />
         ) : (
-        <div className="grid flex-1 min-h-0 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
-          {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。 */}
-          <aside className="flex flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}>
+        <div className="mgr-split flex-1 min-h-0 overflow-hidden" style={{ "--mgr-list-w": "220px" } as React.CSSProperties}>
+          {/* 左栏：角色列表。宽度与场景、世界设定共用同一个 token。
+              手机上它变成滑出的抽屉（见 `.mgr-split`），所以带 `data-open`。 */}
+          <aside
+            data-slot="manager-list"
+            data-open={listDrawer.open}
+            className="flex flex-col overflow-hidden border-r"
+            style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)", flexShrink: 0 }}
+          >
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", padding: "12px 14px 8px" }}>
               角色
             </div>
@@ -1028,6 +1127,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => {
+                  // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
+                  if (listDrawer.phone) {
+                    listDrawer.hide();
+                    toast.success("已新建角色，填写后点保存。");
+                  }
                   // 创建内存草稿，不落盘。
                   // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
                   // 绝不写盘；点「保存」时才调 create_character 由后端 mint 真实 id。
@@ -1067,7 +1171,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
-                onClick={() => setGenFormOpen(true)}
+                onClick={() => {
+                  setGenError(null);
+                  setGenFormOpen(true);
+                }}
                 title="按意图自动生成一张角色卡提案（先暂存，批准后写入角色卡）"
               >
                 <Sparkles style={{ width: 12, height: 12 }} /> 生成角色
@@ -1078,48 +1185,23 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
                 onClick={() => setProposalPanelOpen(true)}
-                title="查看待审批的角色卡提案（批准后写入角色卡，拒绝即丢弃）"
+                title="查看待审批的角色卡提案（保存后写入角色卡，拒绝后退出审批）"
               >
                 角色卡提案
               </button>
             </div>
           </aside>
 
-          {/* 右栏：详情。两层背景夹一层 —— 底色（本容器 backgroundColor）→ 立绘
-              （自带 50% 遮罩）→ 与立绘同框的 canvas 渐变（最左完全不透明，向右
-              透明度一路升到 100% 全透，人物就露出来）。内容层压在最上。 */}
+          {/* 右栏：详情。顶上是头像 / 名字 / 导出按钮那一行，接着是 tab，再往下
+              是字段区 —— 立绘铺在字段区的最底层（见 `data-slot="detail-portrait"`），
+              不压按钮和 tab。没有立绘的角色什么都不铺，不留空底色。 */}
           <div
-            ref={panelRef}
+            data-slot="manager-detail"
+            data-has-portrait={detailPortraitUrl ? "true" : undefined}
             className="relative flex flex-col overflow-hidden h-full"
             style={{ backgroundColor: "var(--background)" }}
           >
-            {portraitDataUrl && (
-              <div className="absolute inset-0 z-0 pointer-events-none">
-                {/* 立绘：contain 贴右。遮罩 70% —— 落在 CSS 上就是图片自身只剩
-                    0.3 不透明度（遮罩越强 = 图越暗 = 字越清楚）。省掉一层独立阴影。 */}
-                <div
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    backgroundImage: `url("${portraitDataUrl}")`,
-                    backgroundSize: "contain",
-                    backgroundPosition: "right center",
-                    backgroundRepeat: "no-repeat",
-                    opacity: 0.3,
-                  }}
-                />
-                {/* 上面一层 bg：canvas 平色，长宽 = 现场量出的立绘框；透明度 最左 0 → 最右 100%。 */}
-                <div
-                  style={{
-                    position: "absolute",
-                    ...(portraitBox ?? { inset: 0 }),
-                    background: "linear-gradient(90deg, var(--background) 0%, transparent 100%)",
-                  }}
-                />
-              </div>
-            )}
-            {/* 内容层：压在立绘之上 */}
-            <div className="relative z-10 flex flex-col h-full">
+            <div className="flex flex-col h-full">
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
                 <User className="mb-3 size-16" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", opacity: 0.3 }} />
@@ -1183,43 +1265,67 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                   ))}
                 </div>
 
-                {/* 字段区：立绘展示块在上方，下方 tab + 字段滚动 */}
-                <div className="flex-1 overflow-y-auto" style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}>
-                  {activeTab === "state" ? (
-                    <StateTab
-                      entry={rosterEntry}
-                      hasSession={!!sessionId}
-                      rosterError={rosterError}
-                      runtime={runtime}
-                      runtimeError={runtimeError}
-                      roster={roster}
-                      onSaveHealth={saveHealth}
-                      onSavePosition={savePosition}
-                      onSaveEmotional={saveEmotional}
-                      onSaveRelationship={saveRelationship}
-                      onDeleteRelationship={removeRelationship}
-                      onSaveInterior={saveInterior}
-                      onRetireCold={retireCold}
+                {/* 字段区：立绘铺在这一块的底层，字段面板压在上面。
+                    贴右下角、整幅显示；横向遮罩让右边看得到人、左边读得清字。
+                    立绘层内容为空、`aria-hidden`，它只是一张背景图。 */}
+                <div className="relative flex-1 min-h-0">
+                  {detailPortraitUrl ? (
+                    <div
+                      data-slot="detail-portrait"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        backgroundImage: `url("${detailPortraitUrl}")`,
+                        backgroundSize: "contain",
+                        backgroundPosition: "right bottom",
+                        backgroundRepeat: "no-repeat",
+                        opacity: appearance.detailPortraitOpacity / 100,
+                        maskImage: detailPortraitMask(appearance.detailPortraitFade),
+                        WebkitMaskImage: detailPortraitMask(appearance.detailPortraitFade),
+                      }}
                     />
-                  ) : (
-                    <CardTab
-                      card={cardData}
-                      characterId={isDraft ? "草稿（未保存）" : (selectedId ?? "")}
-                      editing={editing}
-                      fieldValues={fieldValues}
-                      diff={diff}
-                      onFieldChange={onFieldChange}
-                      onStartEdit={startEdit}
-                      onCancelEdit={cancelEdit}
-                      onSaveEdit={saveEdit}
-                      saving={saving}
-                      portraitUrl={portraitDataUrl}
-                      portraitDirty={portraitDirty}
-                      onOpenPortrait={() => setPortraitManagerOpen(true)}
-                      themeColor={themeColor}
-                      onChooseTheme={chooseTheme}
-                    />
-                  )}
+                  ) : null}
+                  <div
+                    className="absolute inset-0 overflow-y-auto"
+                    style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}
+                  >
+                    {activeTab === "state" ? (
+                      <StateTab
+                        entry={rosterEntry}
+                        hasSession={!!sessionId}
+                        isUser={selectedIsUser}
+                        rosterError={rosterError}
+                        runtime={runtime}
+                        runtimeError={runtimeError}
+                        roster={roster}
+                        onSaveHealth={saveHealth}
+                        onSavePosition={savePosition}
+                        onSaveEmotional={saveEmotional}
+                        onSaveRelationship={saveRelationship}
+                        onDeleteRelationship={removeRelationship}
+                        onSaveInterior={saveInterior}
+                        onRetireCold={retireCold}
+                      />
+                    ) : (
+                      <CardTab
+                        card={cardData}
+                        characterId={isDraft ? "草稿（未保存）" : (selectedId ?? "")}
+                        editing={editing}
+                        fieldValues={fieldValues}
+                        diff={diff}
+                        onFieldChange={onFieldChange}
+                        onStartEdit={startEdit}
+                        onCancelEdit={cancelEdit}
+                        onSaveEdit={saveEdit}
+                        saving={saving}
+                        portraitUrl={portraitDataUrl}
+                        portraitDirty={portraitDirty}
+                        onOpenPortrait={() => setPortraitManagerOpen(true)}
+                        themeColor={themeColor}
+                        onChooseTheme={chooseTheme}
+                      />
+                    )}
+                  </div>
                 </div>
               </>
             )}
@@ -1341,17 +1447,23 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             alignItems: "center",
             justifyContent: "center",
             background: "rgb(0 0 0 / 0.5)",
+            padding: "12px",
+            paddingBottom: "calc(12px + var(--ime-bottom))",
+            boxSizing: "border-box",
           }}
         >
           <div
             className="cm-panel"
+            aria-busy={genBusy}
             style={{
               background: "var(--accent)",
               border: "1px solid var(--border)",
               borderRadius: 12,
               padding: "18px 20px",
               width: 420,
-              maxWidth: "92vw",
+              maxWidth: "100%",
+              maxHeight: "calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--ime-bottom) - 24px)",
+              overflowY: "auto",
               color: "var(--foreground)",
               boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
               display: "flex",
@@ -1359,11 +1471,43 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 14, fontWeight: 600 }}>生成角色</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
+              {genForm.proposalId ? "审阅角色卡提案" : genForm.kind === "user" ? "生成用户" : "生成角色"}
+            </div>
+            {genForm.proposalId ? (
+              /* 审阅一张草稿：生成对象由提案决定（角色或导演提的），不在这里选。 */
+              <p style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 70%, transparent)" }}>
+                这是一张待批准的提案。下面的四行可以在生成前改；点「生成」才真的花这笔钱，
+                生成后还要在提案里看过再保存。
+              </p>
+            ) : (
+            /* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与
+                去向（角色进提案、用户卡直接落盘）。 */
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>生成对象</label>
+              <select
+                data-testid="gen-kind"
+                value={genForm.kind}
+                disabled={genBusy}
+                onChange={(e) =>
+                  setGenForm((prev) => ({ ...prev, kind: e.target.value as "character" | "user" }))
+                }
+                className="cm-input cm-select"
+                style={{ padding: "6px 10px", fontSize: 12 }}
+              >
+                <option value="character">角色</option>
+                <option value="user">用户</option>
+              </select>
+              <p style={{ fontSize: 10, color: "var(--muted-foreground)" }}>
+                用户卡不进世界名册，生成后直接入角色库；角色卡先生成提案，看过之后再决定保存。
+              </p>
+            </div>
+            )}
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>意图（必填）</label>
               <textarea
                 value={genForm.intent}
+                disabled={genBusy}
                 onChange={(e) => setGenForm((prev) => ({ ...prev, intent: e.target.value }))}
                 rows={3}
                 placeholder="例：一个沉默的女人，守着一座没人来的驿站"
@@ -1371,11 +1515,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 style={{ padding: "6px 10px", fontSize: 12, resize: "vertical", fontFamily: "var(--font-serif)" }}
               />
             </div>
-            <div style={{ display: "flex", gap: 10 }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+            <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                 <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>重要程度</label>
                 <select
                   value={genForm.importance}
+                  disabled={genBusy}
                   onChange={(e) =>
                     setGenForm((prev) => ({
                       ...prev,
@@ -1383,38 +1528,52 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                     }))
                   }
                   className="cm-input cm-select"
-                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, boxSizing: "border-box" }}
                 >
                   {GEN_IMPORTANCE_OPTIONS.map((o) => (
                     <option key={o.value} value={o.value}>{o.label}</option>
                   ))}
                 </select>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                 <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>名字（可选）</label>
                 <input
                   value={genForm.nameHint}
+                  disabled={genBusy}
                   onChange={(e) => setGenForm((prev) => ({ ...prev, nameHint: e.target.value }))}
                   placeholder="不填则自动生成"
                   className="cm-input"
-                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, boxSizing: "border-box" }}
                 />
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                 <label style={{ fontSize: 11, color: "var(--muted-foreground)" }}>物种（可选）</label>
                 <input
                   value={genForm.speciesHint}
+                  disabled={genBusy}
                   onChange={(e) => setGenForm((prev) => ({ ...prev, speciesHint: e.target.value }))}
                   placeholder="例：人类 / 狐妖"
                   className="cm-input"
-                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  style={{ width: "100%", padding: "6px 10px", fontSize: 12, boxSizing: "border-box" }}
                 />
               </div>
             </div>
+            {/* 生成可能等几十秒到几分钟：进度与失败原因都留在这张对话框里。 */}
+            {genBusy ? (
+              <GeneratingProgress
+                label={genForm.proposalId ? "正在生成角色卡" : "正在提交"}
+              />
+            ) : null}
+            {genError ? (
+              <p role="alert" style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.5 }}>
+                {genError}
+              </p>
+            ) : null}
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
               <button
                 className="cm-btn"
                 style={{ padding: "6px 14px", fontSize: 12 }}
+                disabled={genBusy}
                 onClick={() => setGenFormOpen(false)}
               >
                 取消
@@ -1425,7 +1584,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
                 disabled={genBusy || !cardsDir}
                 onClick={() => void submitCardGeneration()}
               >
-                {genBusy ? "生成中…" : "提交"}
+                {genBusy
+                  ? genForm.proposalId
+                    ? "生成中…"
+                    : "提交中…"
+                  : genForm.proposalId
+                    ? "生成"
+                    : "提交"}
               </button>
             </div>
           </div>
@@ -1443,6 +1608,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
             alignItems: "center",
             justifyContent: "center",
             background: "rgb(0 0 0 / 0.5)",
+            padding: "12px",
+            paddingBottom: "calc(12px + var(--ime-bottom))",
+            boxSizing: "border-box",
           }}
         >
           <div
@@ -1452,20 +1620,30 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
               border: "1px solid var(--border)",
               borderRadius: 12,
               width: 560,
-              maxWidth: "94vw",
-              maxHeight: "80vh",
+              maxWidth: "100%",
+              maxHeight: "calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--ime-bottom) - 24px)",
               overflowY: "auto",
               boxShadow: "0 12px 40px rgb(0 0 0 / 0.5)",
             }}
           >
             <CardProposalPanel
+              key={proposalKey}
               cardsDir={cardsDir}
+              sessionId={sessionId}
               onApproved={(id) => onSelect(id)}
               onClose={() => setProposalPanelOpen(false)}
+              onReviewDraft={reviewDraft}
             />
           </div>
         </div>
       )}
+
+      {/* 列表抽屉的遮罩与「收起」：只在手机上、且抽屉开着时存在。 */}
+      <ManagerListChrome
+        phone={listDrawer.phone}
+        open={listDrawer.open}
+        onClose={listDrawer.hide}
+      />
       </div>
     </>
   );
@@ -1473,9 +1651,19 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect }: C
 }
 
 // ── 角色状态 tab ────────────────────────────────────────────────────────
+/**
+ * 健康与位置、情绪、关系、内在、角色立场、开场设定。
+ *
+ * `isUser` 为真时只画**健康状态**与**四层位置**：用户与角色同构（#72 裁决），
+ * 这两项在库里有真实的行 —— 开局为用户写一行 `character_states`（健康 + 种子
+ * 位置），`/move` 也会移动它。其余五项是回合结算的产物，而结算的候选表来自
+ * 已绑定的角色（`state_settlement_payload` 的 characters），用户不在其中，
+ * 所以它们对用户卡没有写入方。留着就是一套永远不动的空值。
+ */
 function StateTab({
   entry,
   hasSession,
+  isUser,
   rosterError,
   runtime,
   runtimeError,
@@ -1490,6 +1678,7 @@ function StateTab({
 }: {
   entry?: SessionRosterEntryDto;
   hasSession: boolean;
+  isUser: boolean;
   rosterError: string | null;
   runtime: RuntimeStateDto | null;
   runtimeError: string | null;
@@ -1621,6 +1810,10 @@ function StateTab({
         )}
       </div>
 
+      {/* 以下五项是回合结算的产物：结算的候选表来自已绑定角色，用户不在其中。
+          用户卡上没有写入方，所以不画。 */}
+      {!isUser && (
+        <>
       {/* 情绪状态：角色自己写自己的心情；主人可以改道（空串 = 清掉） */}
       <div>
         <SectionTitle>情绪状态</SectionTitle>
@@ -1697,6 +1890,8 @@ function StateTab({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </>
   );
@@ -1825,96 +2020,20 @@ function CardTab({
 
   if (!card) return null;
 
-  const renderField = (f: (typeof CARD_FIELDS)[number]) => {
-    const current = editing ? (fieldValues[f.path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
-    // 直接比 fieldValues 和卡体原值，不绕 diff state —— 更稳，改过即亮。
-    const changed = editing && (fieldValues[f.path] ?? "") !== readFieldValue(card, f);
-    // 这一段是多行散文：列表字段本来就 2 行；开场三问与默认情绪是整句，也给 2 行。
-    const isList =
-      CORE_PATHS.slice(1).includes(f.path) ||
-      f.path.startsWith("cold_start.") ||
-      f.path.startsWith("adaptive.");
-
-    // 「启用开场设定」那一行右侧挂一句边界说明，和按钮同一行、不换行。
-    const rightHint =
-      f.path === "cold_start.enabled"
-        ? "改某个世界的状态，入口是该世界的「角色状态」"
-        : null;
-
-    return (
-      <div key={f.path} className="cm-row" style={isList ? { alignItems: "center" } : undefined}>
-        <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{f.label}</span>
-        {editing ? (
-          // 性别与「启用」都是闭集：用分段按钮，和主题一致（原生 select 的
-          // 深色箭头在暗色下几乎看不见）。
-          f.path === "core.gender" || f.path === "cold_start.enabled" ? (
-            <div className={`flex flex-wrap gap-1${rightHint ? "" : " flex-1"}`}>
-              {f.choices?.map((c) => {
-                const active = current === c.value;
-                return (
-                  <button
-                    key={c.value}
-                    onClick={() => onFieldChange(f.path, c.value)}
-                    className="rounded-md transition-colors"
-                    style={{
-                      padding: "3px 9px",
-                      fontSize: 11,
-                      border: `1px solid ${active ? (themeColor ?? "var(--primary)") : "var(--border)"}`,
-                      background: active ? "color-mix(in srgb, var(--secondary) 90%, transparent)" : "transparent",
-                      color: active ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-                    }}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : f.path === "cold_start.expiry_policy" ? (
-            <ExpiryEditor
-              value={current}
-              onChange={(next) => onFieldChange(f.path, next)}
-            />
-          ) : (
-            <textarea
-              key={`${characterId}:${f.path}`}
-              defaultValue={current}
-              onChange={(e) => {
-                if (composingRef.current) return;
-                onFieldChange(f.path, e.target.value);
-              }}
-              onCompositionStart={() => { composingRef.current = true; }}
-              onCompositionEnd={(e) => {
-                composingRef.current = false;
-                onFieldChange(f.path, e.currentTarget.value);
-              }}
-              rows={isList ? 2 : 1}
-              className={`cm-input flex-1 resize-none${changed ? " is-changed" : ""}`}
-              style={{ padding: "5px 8px", fontSize: 13, fontFamily: "var(--font-serif)" }}
-            />
-          )
-        ) : (
-          <span
-            className={rightHint ? "" : "flex-1"}
-            style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}
-          >
-            {current || DASH}
-          </span>
-        )}
-        {rightHint && (
-          <span
-            style={{
-              marginLeft: "auto",
-              fontSize: 10,
-              color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {rightHint}
-          </span>
-        )}
-      </div>
-    );
-  };
+  const renderField = (f: (typeof CARD_FIELDS)[number]) => (
+    <CardFieldRow
+      key={f.path}
+      spec={f}
+      card={card}
+      value={fieldValues[f.path]}
+      editing={editing}
+      onChange={onFieldChange}
+      keyPrefix={characterId}
+      accentColor={themeColor}
+      // 「启用开场设定」那一行右侧挂一句边界说明，和按钮同一行、不换行。
+      rightHint={f.path === "cold_start.enabled" ? "改某个世界的状态，入口是该世界的「角色状态」" : null}
+    />
+  );
 
   const identityFields = CARD_FIELDS.filter((f) => IDENTITY_PATHS.includes(f.path));
   const coreFields = CARD_FIELDS.filter((f) => CORE_PATHS.includes(f.path));
@@ -2016,10 +2135,15 @@ function CardTab({
           </span>
         </div>
         <FieldGroup editing={editing}>{coldSwitchFields.map(renderField)}</FieldGroup>
-        {/* 三问是一件事的三个角度 —— 一行装下，里面三个子项（所有者裁决） */}
-        <div className="cm-row" style={{ alignItems: "flex-start" }}>
-          <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
-          <div className="flex flex-1 flex-col gap-1.5">
+        {/* 三问是一件事的三个角度 —— 一行装下，里面三个子项（所有者裁决）。
+            和上面的开关行一样套一块面板：有立绘时文字压在图上，没有底色读不清。 */}
+        <div
+          className={editing ? "cm-panel is-editing" : "cm-panel"}
+          style={{ marginTop: 8 }}
+        >
+          <div className="cm-row" style={{ alignItems: "flex-start" }}>
+            <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
+            <div className="flex flex-1 flex-col gap-1.5">
             {COLD_PROSE.map(({ path, sub, hint }) => {
               const f = CARD_FIELDS.find((x) => x.path === path)!;
               const current = editing ? (fieldValues[path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
@@ -2060,6 +2184,7 @@ function CardTab({
             <p style={{ marginTop: 2, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
               系统按「关系前提 → 相遇情境 → 玩家预设」顺序拼成一段完整提示词。
             </p>
+            </div>
           </div>
         </div>
       </div>
@@ -2107,37 +2232,6 @@ function CardTab({
 }
 
 // ── 通用小组件 ──────────────────────────────────────────────────────────
-/**
- * 编辑态文本框：随内容行数自动撑高（不再固定 1 行被截断）。
- * 用法同 <textarea>，支持受控（value+onChange）与非受控（defaultValue）。
- * 保留纵向拖拽（resize-y），内容多时可手动再拉高。
- */
-function autoGrow(el: HTMLTextAreaElement | null, minRows = 1, maxRows = 12) {
-  if (!el) return;
-  el.style.height = "auto";
-  // 单行高度 = 行高 + 上下 padding + 边框；用 el.scrollHeight 量实际
-  const lineH = parseFloat(getComputedStyle(el).lineHeight) || 18;
-  const pad = parseFloat(getComputedStyle(el).paddingTop) + parseFloat(getComputedStyle(el).paddingBottom);
-  const border = parseFloat(getComputedStyle(el).borderTopWidth) + parseFloat(getComputedStyle(el).borderBottomWidth);
-  const minH = lineH * minRows + pad + border;
-  const maxH = lineH * maxRows + pad + border;
-  const next = Math.min(maxH, Math.max(minH, el.scrollHeight));
-  el.style.height = `${next}px`;
-}
-function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    autoGrow(ref.current);
-  });
-  return (
-    <textarea
-      ref={ref}
-      rows={props.rows ?? 1}
-      {...props}
-      style={{ resize: "vertical", overflow: "hidden", ...props.style }}
-    />
-  );
-}
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
@@ -2385,55 +2479,3 @@ function InteriorSection({
   );
 }
 
-/**
- * 过期策略编辑：三种形状（手动 / N 轮后 / 首次关系记忆后）。
- *
- * 值走点号形式 `manual` / `after_turns:N` / `on_first_relationship_memory`，
- * 后端把它转成卡上的 serde 写法（`"Manual"` / `{ "AfterTurns": n }`）。
- * 选「N 轮后」时多出来的数字框是**策略的一部分**，不是另一条设置 ——
- * 所以它跟策略在同一个控件里，不留一个「轮数」孤立字段。
- */
-function ExpiryEditor({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (next: string) => void;
-}) {
-  const isTurns = value.startsWith("after_turns:");
-  const mode = isTurns ? "after_turns" : value;
-  const turns = isTurns ? value.slice("after_turns:".length) : "5";
-  return (
-    <div className="flex items-center gap-1.5 flex-1">
-      <select
-        value={mode}
-        onChange={(e) => {
-          const next = e.target.value;
-          onChange(next === "after_turns" ? `after_turns:${turns || "5"}` : next);
-        }}
-        className="cm-input cm-select flex-1"
-        style={{ padding: "4px 8px", fontSize: 11 }}
-      >
-        <option value="manual">手动（不自动停用）</option>
-        <option value="after_turns">指定角色发言次数后停用</option>
-        <option value="on_first_relationship_memory">首次关系记忆后停用</option>
-      </select>
-      {mode === "after_turns" && (
-        <input
-          type="text"
-          inputMode="numeric"
-          pattern="[0-9]*"
-          value={turns}
-          onChange={(e) => onChange(`after_turns:${e.target.value.replace(/[^0-9]/g, "")}`)}
-          onBlur={() => {
-            // 清空时给个可用默认，别把 `after_turns:`（空数字）写进卡里。
-            if (!turns) onChange("after_turns:5");
-          }}
-          className="cm-input"
-          style={{ width: 64, padding: "4px 8px", fontSize: 11 }}
-          title="停用前的角色发言次数"
-        />
-      )}
-    </div>
-  );
-}

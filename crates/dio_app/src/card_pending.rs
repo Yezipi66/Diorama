@@ -30,6 +30,8 @@ pub enum PendingError {
     Card(String),
     /// The v0 baseline could not be recorded. Carries the store's message.
     Baseline(String),
+    /// 这个动作在这张提案当前的状态上不存在（例如在草稿上「保存」）。
+    WrongState(crate::card_gen::IllegalTransition),
 }
 
 impl fmt::Display for PendingError {
@@ -42,6 +44,7 @@ impl fmt::Display for PendingError {
             Self::Mint(msg) => write!(f, "cannot mint a character id: {msg}"),
             Self::Card(msg) => write!(f, "card approval failed: {msg}"),
             Self::Baseline(msg) => write!(f, "cannot record the v0 baseline: {msg}"),
+            Self::WrongState(t) => write!(f, "proposal state machine refused: {t}"),
         }
     }
 }
@@ -105,7 +108,11 @@ impl PendingStore {
             }
             Err(e) => return Err(io_err(e)),
         }
-        write_json(&dir.join("card.json"), &proposal.card)?;
+        // 草稿没有卡体：`card.json` 缺席就是「还没生成」这个事实本身。
+        // 写一个空对象进去会让「有没有生成过」变成需要看别的字段才知道。
+        if proposal.status != crate::card_gen::ProposalStatus::Draft {
+            write_json(&dir.join("card.json"), &proposal.card)?;
+        }
         let mut meta = serde_json::to_value(proposal).map_err(json_err)?;
         if let Some(object) = meta.as_object_mut() {
             object.remove("card");
@@ -118,11 +125,47 @@ impl PendingStore {
         Ok(())
     }
 
+    /// Rewrite the `meta.json` of a **draft that already exists**.
+    ///
+    /// 用户能在草稿上改输入（意图 / 等级 / 名字与物种提示），改完得存回去 ——
+    /// 否则生成失败重试一次，他刚才改的那几行就没了。
+    ///
+    /// 只对草稿开这个口：成品有 `card.json`，那条路径改的是卡体，走
+    /// [`super::card_gen::fill_draft`] 与批准时的 `edits`，不在这里。
+    pub fn rewrite_draft(&self, proposal: &CardProposal) -> Result<(), PendingError> {
+        if proposal.status != crate::card_gen::ProposalStatus::Draft {
+            return Err(PendingError::Card(
+                "only a draft can be rewritten in place".to_string(),
+            ));
+        }
+        let dir = self.proposal_dir(&proposal.proposal_id);
+        if !dir.is_dir() {
+            return Err(PendingError::NotFound(proposal.proposal_id.clone()));
+        }
+        let mut meta = serde_json::to_value(proposal).map_err(json_err)?;
+        if let Some(object) = meta.as_object_mut() {
+            object.remove("card");
+            object.remove("raw");
+        }
+        write_json(&dir.join("meta.json"), &meta)
+    }
+
     /// Every staged proposal, oldest first. Unreadable entries are skipped;
     /// a missing `.pending/` is an empty list, not an error.
     pub fn list(&self) -> Result<Vec<CardProposal>, PendingError> {
-        let root = self.cards_dir.join(".pending");
-        let entries = match std::fs::read_dir(&root) {
+        self.list_at(&self.cards_dir.join(".pending"))
+    }
+
+    /// 草稿箱里的提案，最旧在前。草稿箱不存在就是空列表。
+    ///
+    /// 这些卡已经生成过、被拒绝过，但不销毁 —— 用户还得能看见它们、把其中
+    /// 一张放回审批。
+    pub fn list_drafts(&self) -> Result<Vec<CardProposal>, PendingError> {
+        self.list_at(&self.drafts_root())
+    }
+
+    fn list_at(&self, root: &Path) -> Result<Vec<CardProposal>, PendingError> {
+        let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(io_err(e)),
@@ -137,7 +180,7 @@ impl PendingStore {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if let Ok(proposal) = self.read(name) {
+            if let Ok(proposal) = self.read_at(root, name) {
                 proposals.push(proposal);
             }
         }
@@ -147,11 +190,26 @@ impl PendingStore {
 
     /// Reconstruct one staged proposal from its directory.
     pub fn read(&self, proposal_id: &str) -> Result<CardProposal, PendingError> {
-        let dir = self.proposal_dir(proposal_id);
+        self.read_at(&self.cards_dir.join(".pending"), proposal_id)
+    }
+
+    /// 读草稿箱里的一张。它仍然是同一种提案，只是不在 `.pending/`。
+    pub fn read_draft(&self, proposal_id: &str) -> Result<CardProposal, PendingError> {
+        self.read_at(&self.drafts_root(), proposal_id)
+    }
+
+    fn read_at(&self, root: &Path, proposal_id: &str) -> Result<CardProposal, PendingError> {
+        let dir = root.join(proposal_id);
         if !dir.is_dir() {
             return Err(PendingError::NotFound(proposal_id.to_owned()));
         }
-        let card = read_json(&dir.join("card.json"))?;
+        // 草稿没有 `card.json`；其它阶段的缺失才是损坏（不是空卡）。
+        let card_path = dir.join("card.json");
+        let card = if card_path.exists() {
+            read_json(&card_path)?
+        } else {
+            serde_json::json!({})
+        };
         let mut meta = read_json(&dir.join("meta.json"))?;
         let raw = match std::fs::read(dir.join("raw.png")) {
             Ok(bytes) => Some(bytes),
@@ -170,6 +228,32 @@ impl PendingStore {
     }
 
     /// Delete a staged proposal (reject). A missing proposal is `NotFound`.
+    /// 草稿箱的根：`<cards>/.drafts/`。
+    ///
+    /// 一张已经生成过的卡**不销毁**。提案被拒绝时，卡从 `.pending/` 挪到这里：
+    /// 它已经花过钱，是资产；「不落盘」只是说它没进 `<cards>/`，不是说不存在了。
+    pub fn drafts_root(&self) -> PathBuf {
+        self.cards_dir.join(".drafts")
+    }
+
+    /// 把一张已生成的提案移进草稿箱（`.pending/{id}` → `.drafts/{id}`）。
+    ///
+    /// 同盘 `rename`：`.pending/` 与 `.drafts/` 都在 `<cards>/` 下面，所以不搬数据。
+    pub fn park(&self, proposal_id: &str) -> Result<PathBuf, PendingError> {
+        let from = self.proposal_dir(proposal_id);
+        if !from.is_dir() {
+            return Err(PendingError::NotFound(proposal_id.to_owned()));
+        }
+        let root = self.drafts_root();
+        std::fs::create_dir_all(&root).map_err(io_err)?;
+        let to = root.join(proposal_id);
+        if to.exists() {
+            return Err(PendingError::AlreadyExists(to.display().to_string()));
+        }
+        std::fs::rename(&from, &to).map_err(io_err)?;
+        Ok(to)
+    }
+
     pub fn remove(&self, proposal_id: &str) -> Result<(), PendingError> {
         match std::fs::remove_dir_all(self.proposal_dir(proposal_id)) {
             Ok(()) => Ok(()),
@@ -179,6 +263,57 @@ impl PendingStore {
             Err(e) => Err(io_err(e)),
         }
     }
+
+    /// 把一张草稿箱里的卡放回审批（`.drafts/{id}` → `.pending/{id}`）。
+    ///
+    /// 同盘 `rename`，卡体、原图、元数据都不动；放回之后它就是一条普通的
+    /// 待决提案，用户可以保存，也可以再拒绝。
+    pub fn restore_draft(&self, proposal_id: &str) -> Result<PathBuf, PendingError> {
+        let from = self.drafts_root().join(proposal_id);
+        if !from.is_dir() {
+            return Err(PendingError::NotFound(proposal_id.to_owned()));
+        }
+        let root = self.cards_dir.join(".pending");
+        std::fs::create_dir_all(&root).map_err(io_err)?;
+        let to = root.join(proposal_id);
+        if to.exists() {
+            return Err(PendingError::AlreadyExists(to.display().to_string()));
+        }
+        std::fs::rename(&from, &to).map_err(io_err)?;
+        Ok(to)
+    }
+}
+
+/// 让一张提案离开提案区：这就是「拒绝」，草稿与成品走的是同一条边。
+///
+/// 两态留下的东西不同（草稿删意图，成品把卡收进草稿箱），但提案得到的回答相同：拒绝。
+/// 所以判据在这里按状态选**善后方式**，再由状态机确认这条边存在。
+pub fn withdraw_proposal(
+    pending: &PendingStore,
+    proposal_id: &str,
+) -> Result<Withdrawal, PendingError> {
+    let proposal = pending.read(proposal_id)?;
+    proposal
+        .status
+        .then(crate::card_gen::ProposalAction::Reject)
+        .map_err(PendingError::WrongState)?;
+    //  有卡就进草稿箱，没卡才删意图。卡是花过钱的资产 —— 「不落盘」不等于「不存在」。
+    match proposal.status {
+        crate::card_gen::ProposalStatus::Generated => Ok(Withdrawal::Parked(pending.park(proposal_id)?)),
+        crate::card_gen::ProposalStatus::Draft => {
+            pending.remove(proposal_id)?;
+            Ok(Withdrawal::Removed)
+        }
+    }
+}
+
+/// 拒绝之后，这张提案留下的东西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Withdrawal {
+    /// 没生成过：意图随目录一起删掉。
+    Removed,
+    /// 已经生成过：卡没有销毁，移进了草稿箱。
+    Parked(PathBuf),
 }
 
 /// One image landed with an approval: bytes plus the extension (no dot).
@@ -224,13 +359,33 @@ pub fn approve_proposal(
     revision_store: &SqliteCharacterMemoryRepository,
     recorded_at: i64,
     assets: ApprovalAssets,
+    // 铸哪种号：角色走 `Cast`，用户卡走 `User`。**由调用方给**而不是在这里
+    // 猜 —— 同一个提案目录既能出角色也能出用户卡，区别只在批准时选了哪一种。
+    namespace: IdNamespace,
+    // 用户在预览里改过的字段：`(字段路径, 新值)`，只传改过的。
+    //
+    // 为什么要这个参数：预览与角色管理页共用同一套字段表，改完的值必须能落进
+    // 卡里，否则「改了保存不上」——而用户是照着界面改的，界面说改了他就以为改了。
+    edits: &[(String, String)],
 ) -> Result<CharacterId, PendingError> {
     let proposal = pending.read(proposal_id)?;
-    let id = mint_id(pending.cards_dir(), IdNamespace::Cast)
+    //  先问状态机，再动手：草稿上「保存」没有卡体可存，以前是 `to_card({})` 报
+    //  「缺 schema_version」——说的是字段，而不是「这个状态不接受这个动作」。
+    proposal
+        .status
+        .then(crate::card_gen::ProposalAction::Save)
+        .map_err(PendingError::WrongState)?;
+    let id = mint_id(pending.cards_dir(), namespace)
         .map_err(|e| PendingError::Mint(e.to_string()))?;
     let mut card = proposal
         .to_card(&id)
         .map_err(|e| PendingError::Card(e.to_string()))?;
+    // 走**和角色管理页同一个**校验器：两处能编辑同一个字段，就必须由同一段
+    // 代码判定什么算合法，否则同一个值在一处能存、在另一处被静默丢掉。
+    for (field, value) in edits {
+        dio_core::card_field::set_card_field_value(&mut card, field, value)
+            .map_err(|e| PendingError::Card(format!("{field}: {e}")))?;
+    }
     let cards_dir = pending.cards_dir();
     let path = cards_dir.join(format!("{id}.{CARD_EXTENSION}"));
     if path.exists() {
@@ -324,6 +479,312 @@ mod tests {
         Fixture { dir, cards, repo }
     }
 
+    fn a_draft_request() -> crate::card_gen_handler::CardGenRequest {
+        crate::card_gen_handler::CardGenRequest {
+            intent: "一个在渡口等人的人".to_owned(),
+            importance: Importance::Minor,
+            caller: ProposalCaller::Chat,
+            session_id: None,
+            source_turn_ids: Vec::new(),
+            created_at: 7,
+            name_hint: Some("苏晚".to_owned()),
+            species_hint: None,
+            position: None,
+        }
+    }
+
+    /// 草稿上「保存」是**不存在的动作**：状态机先拒绝，不再走到 `to_card({})`。
+    ///
+    /// 旧行为：`to_card` 把 `{}` 塞进 `CharacterCard`，serde 报「缺 schema_version」——
+    /// 用户看到的是字段缺失，而不是「这张提案还没生成」。
+    #[test]
+    fn saving_a_draft_is_refused_by_the_state_machine() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
+
+        let err = approve_proposal(
+            &store,
+            &draft.proposal_id,
+            &f.repo,
+            7,
+            ApprovalAssets::default(),
+            crate::cards::IdNamespace::Cast,
+            &[],
+        )
+        .expect_err("草稿上没有「保存」这条边");
+
+        match err {
+            PendingError::WrongState(t) => {
+                assert_eq!(t.status, crate::card_gen::ProposalStatus::Draft);
+                assert_eq!(t.action, crate::card_gen::ProposalAction::Save);
+            }
+            other => panic!("要的是状态错误，拿到 {other}"),
+        }
+    }
+
+    /// 拒绝一张**没生成过**的提案：意图随目录一起走。
+    #[test]
+    fn rejecting_a_draft_removes_the_intent() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
+
+        assert_eq!(
+            withdraw_proposal(&store, &draft.proposal_id).expect("reject draft"),
+            Withdrawal::Removed
+        );
+        assert!(store.list().expect("list").is_empty());
+        assert!(matches!(
+            withdraw_proposal(&store, &draft.proposal_id),
+            Err(PendingError::NotFound(_))
+        ));
+    }
+
+    /// 拒绝一张**已生成**的提案：卡不销毁，进草稿箱。
+    ///
+    /// owner 的模型里「不落盘」不等于「不存在」：卡是花过钱的资产，拒绝只是回答
+    /// 「这个人这次不进故事」，不是把资产扔掉。
+    #[test]
+    fn rejecting_a_generated_proposal_parks_the_card() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        // 直接铺一个已生成态提案（带卡体）：这条用例不碰模型。
+        let proposal = crate::card_gen::CardProposal {
+            status: crate::card_gen::ProposalStatus::Generated,
+            proposal_id: "prop_parked".to_owned(),
+            session_id: None,
+            caller: ProposalCaller::Chat,
+            importance: Importance::Minor,
+            intent: "一个在渡口等人的人".to_owned(),
+            name_hint: None,
+            species_hint: None,
+            created_at: 7,
+            source_turn_ids: Vec::new(),
+            card: serde_json::json!({
+                "schema_version": CARD_SCHEMA_VERSION,
+                "core": {
+                    "name": "苏晚",
+                    "species": "人类",
+                    "core_identity": "渡口等人的人",
+                    "core_personality": [],
+                    "core_principles": [],
+                    "role_anchors": [],
+                    "long_term_goals": [],
+                    "gender": "unspecified"
+                },
+                "cold_start": null,
+                "adaptive_interface": {},
+                "extensions": {}
+            }),
+            portrait_prompt: None,
+            portrait_crop: None,
+            avatar_crop: None,
+            raw: None,
+            position: None,
+        };
+        store.stage(&proposal).expect("stage generated");
+
+        let outcome = withdraw_proposal(&store, "prop_parked").expect("reject");
+        assert!(matches!(outcome, Withdrawal::Parked(_)), "{outcome:?}");
+        // 提案区空了，草稿箱里有它，卡体还在。
+        assert!(store.list().expect("list").is_empty());
+        let parked = store.drafts_root().join("prop_parked");
+        assert!(parked.join("card.json").is_file(), "卡体不该被删掉");
+    }
+
+    /// 草稿箱里的卡要能被列出来、读回来，也能放回审批 —— 否则「不销毁」只是
+    /// 一句看不见的承诺。
+    #[test]
+    fn a_parked_card_can_be_listed_read_and_restored() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-parked", 3)).expect("stage");
+        withdraw_proposal(&store, "prop-parked").expect("reject generated");
+
+        let drafts = store.list_drafts().expect("list drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].proposal_id, "prop-parked");
+        assert_eq!(store.read_draft("prop-parked").expect("read").card, proposal("prop-parked", 3).card);
+
+        store.restore_draft("prop-parked").expect("restore");
+        assert!(store.list_drafts().expect("drafts").is_empty());
+        assert_eq!(store.list().expect("pending").len(), 1, "放回之后回到待决");
+        assert!(matches!(
+            store.restore_draft("prop-parked"),
+            Err(PendingError::NotFound(_))
+        ));
+    }
+
+    /// 草稿：能列出来、能读回来、`card` 为空 —— 而且**没有** `card.json`。
+    ///
+    /// 这一条是两阶段的地基：待批准的东西必须能被列表看到，否则用户永远不知道
+    /// 有个请求在等他。
+    #[test]
+    fn a_draft_is_listed_and_has_no_card_body() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage draft");
+
+        assert_eq!(draft.status, crate::card_gen::ProposalStatus::Draft);
+        let listed = store.list().expect("list");
+        assert_eq!(listed.len(), 1, "草稿要在列表里");
+        assert_eq!(listed[0].status, crate::card_gen::ProposalStatus::Draft);
+        assert!(
+            listed[0].card.as_object().is_some_and(|o| o.is_empty()),
+            "草稿没有卡体"
+        );
+        assert_eq!(listed[0].name_hint.as_deref(), Some("苏晚"), "预填提示要留着");
+        assert!(
+            !f.cards
+                .join(".pending")
+                .join(&draft.proposal_id)
+                .join("card.json")
+                .exists(),
+            "草稿目录里不该有 card.json：它的缺席就是「还没生成」"
+        );
+    }
+
+    /// 旧提案没有 `status` 字段：读回来必须是**已生成**，不能变成空草稿。
+    #[test]
+    fn a_proposal_from_before_this_change_reads_as_generated() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let dir = f.cards.join(".pending").join("prop_old");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("card.json"),
+            serde_json::to_string_pretty(&sample_body()).expect("json"),
+        )
+        .expect("card");
+        std::fs::write(
+            dir.join("meta.json"),
+            serde_json::json!({
+                "proposal_id": "prop_old",
+                "session_id": null,
+                "caller": "user",
+                "importance": "minor",
+                "intent": "旧提案",
+                "created_at": 1,
+                "source_turn_ids": []
+            })
+            .to_string(),
+        )
+        .expect("meta");
+
+        let read = store.read("prop_old").expect("read");
+        assert_eq!(
+            read.status,
+            crate::card_gen::ProposalStatus::Generated,
+            "缺 status 的旧数据按已生成处理，否则卡片内容会被当成空表单"
+        );
+        assert!(read.card.as_object().is_some_and(|o| !o.is_empty()));
+    }
+
+    /// 草稿的输入能被改，而且改完立刻读得回来。
+    ///
+    /// 这是「批准之前可以改意图」的地基：用户改的那几行存在 `.pending/` 里，
+    /// 生成失败重试一次不会丢。
+    #[test]
+    fn a_draft_can_be_rewritten_in_place() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        let mut draft = crate::card_gen::stage_draft(&store, &a_draft_request()).expect("stage");
+
+        draft.intent = "一个在渡口等了三天的信使".to_string();
+        draft.importance = Importance::Major;
+        store.rewrite_draft(&draft).expect("rewrite");
+
+        let read = store.read(&draft.proposal_id).expect("read");
+        assert_eq!(read.intent, "一个在渡口等了三天的信使");
+        assert_eq!(read.importance, Importance::Major);
+        assert_eq!(read.name_hint.as_deref(), Some("苏晚"), "没改的那一行要留着");
+        assert!(
+            !f.cards
+                .join(".pending")
+                .join(&draft.proposal_id)
+                .join("card.json")
+                .exists(),
+            "改写草稿不该长出一张卡体"
+        );
+    }
+
+    /// 成品不能被 `rewrite_draft` 改写：它有自己的副本与版本链。
+    #[test]
+    fn rewriting_a_generated_proposal_is_refused() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+        let err = store
+            .rewrite_draft(&proposal("prop-1", 0))
+            .expect_err("成品不能原地改写");
+        assert!(matches!(err, PendingError::Card(_)), "错误类别要是卡，不是 IO");
+    }
+
+    /// 批准时把预览里改过的字段落进卡 —— 与角色管理页同一个校验器。
+    ///
+    /// 没有这一条，「改了保存不上」就是一个界面看不出来的缺陷：保存成功、
+    /// 卡里还是旧的。
+    #[test]
+    fn approval_applies_the_fields_edited_in_the_preview() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+            &[
+                ("core.name".to_string(), "林小晚".to_string()),
+                ("core.core_personality".to_string(), "沉静; 嘴硬".to_string()),
+            ],
+        )
+        .expect("approve");
+
+        let library = CardLibrary::load_dir(&f.cards).expect("library");
+        let loaded = library.get(&id).expect("card loaded");
+        assert_eq!(loaded.card.core.name, "林小晚");
+        assert_eq!(
+            loaded.card.core.core_personality,
+            vec!["沉静".to_string(), "嘴硬".to_string()],
+            "列表字段按分号重新拆开"
+        );
+    }
+
+    /// 校验失败就整笔拒绝，不留半张卡。
+    #[test]
+    fn an_invalid_edit_refuses_the_whole_approval() {
+        let f = fixture();
+        let store = PendingStore::new(&f.cards);
+        store.stage(&proposal("prop-1", 0)).expect("stage");
+
+        let err = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+            // 性别是闭集，写错就是错 —— 与角色管理页同一个 `set_card_field_value`。
+            // （姓名可以清空：那个字段后端只要求非空的是**列表**与**策略**。）
+            &[("core.gender".to_string(), "femlae".to_string())],
+        )
+        .expect_err("闭集字段写错要被拒");
+        assert!(matches!(err, PendingError::Card(_)), "错误类别要是卡");
+        assert!(
+            CardLibrary::load_dir(&f.cards).expect("library").iter().next().is_none(),
+            "拒绝之后一张卡都不该落盘"
+        );
+        assert!(
+            store.read("prop-1").is_ok(),
+            "提案还在，用户可以改完再存一次"
+        );
+    }
+
     fn sample_body() -> serde_json::Value {
         let card = dio_core::character_card::CharacterCard {
             schema_version: CARD_SCHEMA_VERSION.to_string(),
@@ -352,8 +813,11 @@ mod tests {
 
     fn proposal(id: &str, created_at: i64) -> CardProposal {
         CardProposal {
+            status: crate::card_gen::ProposalStatus::Generated,
             proposal_id: id.to_string(),
             session_id: Some("story_00000001".to_string()),
+            name_hint: None,
+            species_hint: None,
             caller: ProposalCaller::Chat,
             importance: Importance::Minor,
             intent: "一个在驿站帮忙的沉默女人".to_string(),
@@ -364,6 +828,7 @@ mod tests {
             portrait_crop: Some(serde_json::json!({"x": 0.1, "y": 0.0, "w": 0.8, "h": 1.0})),
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
             raw: Some(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+            position: None,
         }
     }
 
@@ -430,7 +895,15 @@ mod tests {
         let store = PendingStore::new(&f.cards);
         store.stage(&proposal("prop-1", 0)).expect("stage");
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, ApprovalAssets::default())
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+            &[],
+        )
             .expect("approve");
         assert!(f.cards.join(format!("{id}.json")).is_file());
         let library = CardLibrary::load_dir(&f.cards).expect("library");
@@ -478,7 +951,8 @@ mod tests {
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
         };
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets).expect("approve");
+        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets, IdNamespace::Cast, &[])
+            .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");
         assert_eq!(
@@ -519,7 +993,15 @@ mod tests {
         p.raw = None;
         store.stage(&p).expect("stage");
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, ApprovalAssets::default())
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            ApprovalAssets::default(),
+            IdNamespace::Cast,
+            &[],
+        )
             .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");

@@ -1266,3 +1266,80 @@ fn the_signal_stands_alone_on_its_line() {
         "the signal must not share its line with the prompt: {lines:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// /continue：不新增一句用户话，让角色接着往下说。
+// ---------------------------------------------------------------------------
+
+/// 继续不是重发，也不是发言。
+///
+/// 三件事一起钉住，因为它们互相约束：**不新增用户行**（库里只有那一句）、
+/// **不动轮号**（这一轮还是那一轮）、**多出一段角色发言**（确实接着说了）。
+/// 少了第一条就变成「悄悄替你发了一句话」，少了第三条就只是个空动作。
+#[test]
+fn a_continue_adds_one_answer_and_no_user_line() {
+    let f = fixture();
+    play(&f, "你怎么样了？\n/continue\n/quit\n");
+
+    let all = rows(&f);
+    let user_lines: Vec<&str> = all
+        .iter()
+        .filter(|(_, kind, superseded, _)| kind == "UserMessage" && superseded.is_empty())
+        .map(|(_, _, _, body)| body.as_str())
+        .collect();
+    assert_eq!(
+        user_lines.len(),
+        1,
+        "继续不该替用户说第二句话：{user_lines:?}"
+    );
+    assert_eq!(user_lines[0], "你怎么样了？");
+
+    let visible = visible(&f);
+    assert_eq!(
+        visible.len(),
+        3,
+        "用户那一句 + 回答 + 接着说的那一段：{visible:?}"
+    );
+
+    //  轮号 = 当前用户话数 + 1（空会话是第 1 轮的开头），所以「没说新话」
+    //  这件事只能跟自己比：同样的脚本去掉 `/continue`，两边的轮号必须一样。
+    let baseline = fixture();
+    play(&baseline, "你怎么样了？\n/quit\n");
+    assert_eq!(
+        round_index(&f),
+        round_index(&baseline),
+        "继续没有说话，轮号不该往前走"
+    );
+}
+
+/// 继续说的是**同一句话的后面**，不是新的一轮。
+#[test]
+fn a_continue_speaks_after_the_previous_answer() {
+    let f = fixture();
+    let out = play(&f, "你怎么样了？\n/continue\n/quit\n");
+
+    //  stub 每回答一次就打印一条 `[Ling]` 台词，两次即「接着说了」。
+    let spoken = out.matches("[Ling]").count();
+    assert_eq!(spoken, 2, "第一次回答 + 继续之后那一段：{out}");
+    assert!(
+        out.contains("@turn "),
+        "两段都得是第一轮那条用户话的回合：{out}"
+    );
+}
+
+/// 还没有人说过话时，继续要**说明**而不是静默无事发生。
+#[test]
+fn a_continue_before_any_round_says_so() {
+    let f = fixture();
+    let out = play(&f, "/continue\n/quit\n");
+
+    assert!(
+        out.contains("没有可接着说的上一轮"),
+        "空会话上的继续要说出为什么没动：{out}"
+    );
+    assert!(
+        rows(&f).is_empty(),
+        "什么都不该写进库里：{:?}",
+        rows(&f)
+    );
+}

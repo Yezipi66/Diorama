@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBackGuard } from "../layout/useBackGuard";
 import { Crop, RotateCcw, Settings, Trash2, Upload, X } from "lucide-react";
 import {
   deletePortraitVersion,
@@ -299,6 +300,9 @@ export function PortraitManagerModal({
     onClose();
   }, [staged, onClose]);
 
+  // 返回键走 `requestClose`：立绘暂存未保存时会先问一句。
+  useBackGuard(requestClose);
+
   const btnStyle = useMemo(
     () => ({ padding: "4px 10px", fontSize: 11, borderRadius: 6, cursor: busy ? "wait" : "pointer" }),
     [busy],
@@ -314,6 +318,12 @@ export function PortraitManagerModal({
         alignItems: "center",
         justifyContent: "center",
         background: "rgb(0 0 0 / 0.6)",
+        // 让出系统栏与软键盘；面板 maxHeight 按 100% 取剩下的区域。
+        paddingTop: "var(--safe-top)",
+        paddingLeft: "var(--safe-left)",
+        paddingRight: "var(--safe-right)",
+        paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
+        boxSizing: "border-box",
       }}
       onClick={requestClose}
     >
@@ -321,8 +331,8 @@ export function PortraitManagerModal({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: 680,
-          maxWidth: "92vw",
-          maxHeight: "88vh",
+          maxWidth: "calc(100% - 1rem)",
+          maxHeight: "calc(100% - 1rem)",
           overflowY: "auto",
           background: "var(--background)",
           border: "1px solid var(--border)",

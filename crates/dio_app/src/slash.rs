@@ -526,6 +526,8 @@ pub enum SlashName {
     Edit,
     /// /retry —— 原样重发最近一轮。
     Retry,
+    /// /continue —— 不新增一句用户话，让角色接着说。
+    Continue,
     /// /lore —— 让某角色下一轮重读设定 / 注入内容。
     Lore,
     /// /as —— 替某角色写一句台词（不经模型）。
@@ -546,6 +548,7 @@ impl SlashName {
             SlashName::Reject => "reject",
             SlashName::Edit => "edit",
             SlashName::Retry => "retry",
+            SlashName::Continue => "continue",
             SlashName::Lore => "lore",
             SlashName::As => "as",
         }
@@ -575,6 +578,7 @@ pub fn all() -> Vec<SlashMeta> {
         SlashMeta { name: SlashName::Reject, summary: "驳回一个待审批的地图变更", usage: "/reject <id>" },
         SlashMeta { name: SlashName::Edit, summary: "改写最近一轮（你那句 + 角色回答）", usage: "/edit <改写后的内容>" },
         SlashMeta { name: SlashName::Retry, summary: "原样重发最近一轮", usage: "/retry" },
+        SlashMeta { name: SlashName::Continue, summary: "不新增发言，让角色接着往下说", usage: "/continue" },
         SlashMeta { name: SlashName::Lore, summary: "让某角色下一轮重新读设定/注入内容", usage: "/lore <角色ID> [@文件 | 文本]" },
         SlashMeta { name: SlashName::As, summary: "替某角色写一句台词（不经模型）", usage: "/as <角色ID> <台词>" },
     ]
@@ -694,7 +698,18 @@ mod tests {
     }
 
     #[test]
-    fn all_lists_twelve() {
-        assert_eq!(all().len(), 12);
+    fn all_lists_thirteen() {
+        assert_eq!(all().len(), 13);
+    }
+
+    /// `/continue` 有自己的关键字，且不会被 `/retry` 那种「带参数就是误用」的
+    /// 规则吃掉 —— 两个命令在补全菜单里必须是两条，用户才不会以为「继续」是
+    /// 「重发」的别名。
+    #[test]
+    fn continue_is_its_own_command() {
+        let names: Vec<String> = all().iter().map(|m| m.full()).collect();
+        assert!(names.contains(&"/continue".to_string()));
+        assert!(names.contains(&"/retry".to_string()));
+        assert_eq!(SlashName::Continue.keyword(), "continue");
     }
 }

@@ -1,6 +1,7 @@
 //! SQLite-backed [`CharacterMemoryRepository`] (B6b) and
 //! `SemanticMappingStore` (B6c2-beta Persistence Slice 2B).
 
+mod attachments;
 mod card_revisions;
 /// 清单第 9 项：删卡时把角色从所有世界撤下。
 mod cast_removal;
@@ -344,6 +345,78 @@ impl SqliteCharacterMemoryRepository {
 
 // State persistence (Slice 2D): character_states table CRUD.
 impl SqliteCharacterMemoryRepository {
+    /// Record that a state change happened in this world: clear the quiet-round
+    /// counter so StateLLM is not triggered for a world that has just changed.
+    ///
+    /// One row per session; absent means zero. This is deliberately not derived
+    /// from `state_history`: emotion / relationship / interior / memory writes
+    /// change state without touching that table, while the "开场位置" seed rows
+    /// are in it without being changes.
+    pub fn note_state_change(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO state_llm_quiet_rounds (session, quiet_rounds, updated_at)
+             VALUES (?1, 0, ?2)
+             ON CONFLICT(session) DO UPDATE SET quiet_rounds = 0, updated_at = excluded.updated_at",
+            params![session.as_str(), now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Advance the quiet-round counter by one and return the new value.
+    /// Called once at the end of a user round in which no state changed.
+    pub fn bump_quiet_rounds(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<u32, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO state_llm_quiet_rounds (session, quiet_rounds, updated_at)
+             VALUES (?1, 1, ?2)
+             ON CONFLICT(session) DO UPDATE SET
+                 quiet_rounds = quiet_rounds + 1, updated_at = excluded.updated_at",
+            params![session.as_str(), now],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let value: i64 = conn
+            .query_row(
+                "SELECT quiet_rounds FROM state_llm_quiet_rounds WHERE session = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(value.max(0) as u32)
+    }
+
+    /// Read the quiet-round count without changing it.
+    pub fn quiet_rounds(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<u32, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let value: Option<i64> = conn
+            .query_row(
+                "SELECT quiet_rounds FROM state_llm_quiet_rounds WHERE session = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(value.unwrap_or(0).max(0) as u32)
+    }
+
     /// Save (upsert) a character's state (health and/or position) to the database.
     pub fn save_character_state(
         &self,
@@ -3046,6 +3119,113 @@ impl SqliteCharacterMemoryRepository {
             },
         ))
     }
+
+    /// Stage a character's proposal to change another character's state.
+    /// The proposal is not applied here — only the owner's approval writes
+    /// the objective state layer. Returns the new row id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_pending_state_change(
+        &self,
+        session: &str,
+        target_id: &str,
+        field: &str,
+        before: &str,
+        after: &str,
+        reason: &str,
+        proposed_by: &str,
+    ) -> Result<i64, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO pending_state_changes \
+             (session, target_id, field, before_value, after_value, reason, proposed_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![session, target_id, field, before, after, reason, proposed_by],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// All state proposals in a world, newest first.
+    pub fn list_pending_state_changes(
+        &self,
+        session: &str,
+    ) -> Result<Vec<PendingStateChange>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session, target_id, field, before_value, after_value, \
+                 reason, proposed_by, proposed_at FROM pending_state_changes \
+                 WHERE session = ?1 ORDER BY id DESC",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session], |r| {
+                Ok(PendingStateChange {
+                    id: r.get(0)?,
+                    session: r.get(1)?,
+                    target_id: r.get(2)?,
+                    field: r.get(3)?,
+                    before_value: r.get(4)?,
+                    after_value: r.get(5)?,
+                    reason: r.get(6)?,
+                    proposed_by: r.get(7)?,
+                    proposed_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn reject_pending_state_change(
+        &self,
+        session: &str,
+        id: i64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM pending_state_changes WHERE session = ?1 AND id = ?2",
+            params![session, id],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Replace the proposed after-value (the "编辑" branch of approval).
+    pub fn edit_pending_state_change(
+        &self,
+        session: &str,
+        id: i64,
+        after: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE pending_state_changes SET after_value = ?3 WHERE session = ?1 AND id = ?2",
+            params![session, id, after],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+}
+
+/// 一条待主人审核的「角色改他人状态」提议。
+///
+/// before / after 都是字符串：健康存 `Normal/Injured/...`，位置存
+/// `界/域/场[/处]`。提议不落地，只有主人允许或交由状态模型裁决后才写状态层。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingStateChange {
+    pub id: i64,
+    pub session: String,
+    pub target_id: String,
+    pub field: String,
+    pub before_value: String,
+    pub after_value: String,
+    pub reason: String,
+    pub proposed_by: String,
+    pub proposed_at: String,
 }
 
 /// One Chat→Memory mark, as the write LLM sees it.

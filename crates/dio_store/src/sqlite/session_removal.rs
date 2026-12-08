@@ -234,6 +234,36 @@ impl SqliteCharacterMemoryRepository {
 
         out.proposals = run(&tx, "proposals", "DELETE FROM proposals WHERE session = ?1")?;
         out.memories = run(&tx, "memories", "DELETE FROM memories WHERE session = ?1")?;
+        // 删附件行之前先把文件路径收好：行一删，就再也不知道这些文件属于谁了。
+        // 一个世界的贴图量级是几十张，直接读进 Vec 比临时表省事。
+        let mut attachment_files: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT path FROM turn_attachments \
+                     WHERE turn IN (SELECT id FROM turns WHERE session = ?1)",
+                )
+                .map_err(|e| StoreError::Sqlite(format!("read attachment paths: {e}")))?;
+            let rows = stmt
+                .query_map(params![session], |row| row.get::<_, String>(0))
+                .map_err(|e| StoreError::Sqlite(format!("read attachment paths: {e}")))?;
+            for row in rows {
+                attachment_files
+                    .push(row.map_err(|e| StoreError::Sqlite(format!("read attachment path: {e}")))?);
+            }
+        }
+
+        // 附件必须先于发言删：它没有 session 列，只能靠 `turn` 指回本世界的发言。
+        // 顺序反了就会留下指向已不存在发言的孤儿行 —— 之后再无人能找出它们属于
+        // 哪个世界。
+        //
+        // 不计入 `out`：附件是一条发言的一部分，删除回执里单独报「删了 N 张图」
+        // 只会让人以为那是另一类实体。
+        tx.execute(
+            "DELETE FROM turn_attachments WHERE turn IN (SELECT id FROM turns WHERE session = ?1)",
+            params![session],
+        )
+        .map_err(|e| StoreError::Sqlite(format!("delete turn_attachments: {e}")))?;
         out.turns = run(&tx, "turns", "DELETE FROM turns WHERE session = ?1")?;
 
         // 其余按 session 列记的表。清单来自 `tmp/task54_tables.md`，逐张核对过
@@ -318,6 +348,28 @@ impl SqliteCharacterMemoryRepository {
         .map_err(|e| StoreError::Sqlite(format!("drop temp tables: {e}")))?;
 
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+        // 文件在**事务提交之后**删：事务里删文件，一旦回滚就删了不该删的东西；
+        // 而提交之后再失败，留下的只是几个孤儿文件 —— 那个代价可以接受。
+        //
+        // 相对路径的基准与组装读图时一致：store 所在目录。
+        if !attachment_files.is_empty() {
+            let root = self
+                .database_path()
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default();
+            for relative in &attachment_files {
+                let path = root.join(relative);
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    // 文件本来就不在了（用户手工删过、上一次清理漏了）：不是错误。
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => eprintln!("⚠ 删除图片失败（{}）：{e}", path.display()),
+                }
+            }
+        }
+
         Ok(out)
     }
 }

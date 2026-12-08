@@ -35,6 +35,8 @@ export interface TurnGroupProps {
   avatars?: Record<string, string>;
   /** 角色 id → 位置字符串。 */
   positions?: Record<string, string>;
+  /** 读图用的会话 id；没有它就不显示附件缩略图。 */
+  sessionId?: string | null;
 }
 
 export function TurnGroup({
@@ -46,6 +48,7 @@ export function TurnGroup({
   activeSpeakerId,
   avatars,
   positions,
+  sessionId = null,
 }: TurnGroupProps) {
   //  换场行是**显示元素**，不往消息数组里塞假消息：消息 id、视角高亮、
   //  删除都按真实消息算，多一条就会被算进去。
@@ -119,6 +122,8 @@ export function TurnGroup({
                     speaking={speakerId != null && speakerId === activeSpeakerId}
                     // 一个容器一个名牌：同一角色的后续发言不再重复画头。
                     showHeader={index === 0}
+                    attachments={m.attachments}
+                    sessionId={sessionId}
                   />
                 </Fragment>
               );

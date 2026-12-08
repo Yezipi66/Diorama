@@ -10,6 +10,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
  */
 
 import { ThreeColumn } from "./ThreeColumn";
+import { closeTopOverlay, resetOverlaysForTest } from "./overlayStack";
 
 type Listener = (event: MediaQueryListEvent) => void;
 
@@ -62,9 +63,10 @@ function installMatchMedia() {
   });
 }
 
-/** 组件用的两条查询。 */
+/** 组件用的三条查询。 */
 const RIGHT_RAIL_QUERY = "(max-width: 1279px)";
 const LEFT_RAIL_QUERY = "(max-width: 1199px)";
+const PHONE_QUERY = "(max-width: 639px)";
 
 describe("ThreeColumn", () => {
   beforeEach(() => {
@@ -72,6 +74,7 @@ describe("ThreeColumn", () => {
     installMatchMedia();
     setMatch(RIGHT_RAIL_QUERY, false);
     setMatch(LEFT_RAIL_QUERY, false);
+    setMatch(PHONE_QUERY, false);
     // 拖出来的宽度存在 localStorage 里 —— 不清掉，上一个用例拖的宽度会
     // 漏进下一个用例（它们断言的是默认宽度）。
     window.localStorage.clear();
@@ -288,5 +291,124 @@ describe("ThreeColumn", () => {
 
     expect(screen.queryByLabelText("展开左栏")).toBeNull();
     expect(screen.queryByLabelText("展开右栏")).toBeNull();
+  });
+
+  /*
+   * 手机布局（`PHONE_BREAKPOINT` 以下）。
+   *
+   * 这一档与「窄窗口降级」不是同一件事：降级只是在桌面窗口被拖窄时把侧栏
+   * 收成窄条，窄条还能靠悬停展开；触摸屏**没有悬停**，窄条等于死路。所以
+   * 手机上两条侧栏都不常驻，改成底部两个入口点开。
+   */
+  describe("手机宽度", () => {
+    beforeEach(() => {
+      setMatch(PHONE_QUERY, true);
+    });
+
+    it("两条侧栏都不常驻，底部是两个入口", () => {
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      expect(container.querySelector("[data-slot='left-panel']")).toBeNull();
+      expect(container.querySelector("[data-slot='right-panel']")).toBeNull();
+      // 连窄条也不画：留两条 56px / 44px 的竖条在 390px 的屏上，
+      // 那是四分之一屏幕放在没有内容的地方。
+      expect(container.querySelector("[data-slot='left-rail']")).toBeNull();
+      expect(container.querySelector("[data-slot='right-rail']")).toBeNull();
+      expect(container.querySelector("[data-slot='phone-tab-bar']")).toBeTruthy();
+      // 正文独占剩下的全部宽度。
+      expect(screen.getByTestId("center-content")).toBeTruthy();
+    });
+
+    it("点入口把那条栏滑出来，点「收起」收回去", () => {
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      fireEvent.click(screen.getByLabelText("打开角色栏"));
+      const sheet = container.querySelector("[data-slot='phone-left-sheet']");
+      expect(sheet).toBeTruthy();
+      // 面板里是**同一个** `left`，不是另画一份。
+      expect(sheet?.textContent).toContain("左");
+
+      fireEvent.click(
+        container.querySelector("[data-slot='phone-left-close']") as HTMLElement,
+      );
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeNull();
+    });
+
+    it("点遮罩也收起（遮罩是可见出口之外的那条捷径）", () => {
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      fireEvent.click(screen.getByLabelText("打开待处理栏"));
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeTruthy();
+
+      fireEvent.click(
+        container.querySelector("[data-slot='phone-right-scrim']") as HTMLElement,
+      );
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeNull();
+    });
+
+    it("同一时刻只开一条：点另一条入口时前一条就收起来", () => {
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      fireEvent.click(screen.getByLabelText("打开角色栏"));
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeTruthy();
+
+      fireEvent.click(screen.getByLabelText("打开待处理栏"));
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeNull();
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeTruthy();
+    });
+
+    it("再点一次同一个入口就收起（开关而不是只会打开）", () => {
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      const tab = screen.getByLabelText("打开角色栏");
+      fireEvent.click(tab);
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeTruthy();
+
+      fireEvent.click(tab);
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeNull();
+    });
+
+    /*
+     * 返回键的那条路：抽屉开着时，安卓的返回键/侧滑必须**先收起抽屉**，
+     * 而不是把用户弹回桌面。靠的是抽屉登记进 `overlayStack`，
+     * `closeTopOverlay()` 就是原生问网页的那一句。
+     *
+     * 必须包在 `act()` 里：收抽屉是 setState，不包的话断言发生在重渲染之前，
+     * DOM 还是旧的 —— 那样「关掉了」和「没关掉」看起来一模一样。
+     */
+    const pressBack = () => {
+      let handled = false;
+      act(() => {
+        handled = closeTopOverlay();
+      });
+      return handled;
+    };
+
+    it("抽屉开着时，返回键先收起抽屉而不是退出应用", () => {
+      resetOverlaysForTest();
+      const { container } = render(<ThreeColumn {...parts()} />);
+      expect(pressBack()).toBe(false);
+
+      fireEvent.click(screen.getByLabelText("打开角色栏"));
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeTruthy();
+      expect(pressBack()).toBe(true);
+      expect(container.querySelector("[data-slot='phone-left-sheet']")).toBeNull();
+
+      // 抽屉已经收了，第二次返回就交回原生（由它决定要不要退到后台）。
+      expect(pressBack()).toBe(false);
+    });
+
+    it("收起之后不影响下一次打开（登记与注销是对称的）", () => {
+      resetOverlaysForTest();
+      const { container } = render(<ThreeColumn {...parts()} />);
+
+      const tab = screen.getByLabelText("打开待处理栏");
+      fireEvent.click(tab);
+      expect(pressBack()).toBe(true);
+      fireEvent.click(tab);
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeTruthy();
+      expect(pressBack()).toBe(true);
+      expect(container.querySelector("[data-slot='phone-right-sheet']")).toBeNull();
+    });
   });
 });

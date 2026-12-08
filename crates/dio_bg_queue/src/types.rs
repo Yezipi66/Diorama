@@ -45,6 +45,20 @@ pub enum JobKind {
     CardGen,
 }
 
+/// What [`crate::Queue::cancel_unstarted_depending_on`] did.
+///
+/// Two lists rather than a count, because the two halves mean different things to
+/// the user: the cancelled ones will not run and will not be charged for, and the
+/// kept ones **have already started** — their results may already be part of the
+/// world, so they are left alone on purpose.
+#[derive(Debug, Clone, Default)]
+pub struct CancelOutcome {
+    /// Jobs that were still queued when the turn was replaced. They will not run.
+    pub cancelled: Vec<Job>,
+    /// Jobs that had already started. Left untouched — see the doc above.
+    pub kept: Vec<Job>,
+}
+
 /// Job lifecycle status.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

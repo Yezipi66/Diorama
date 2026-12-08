@@ -34,6 +34,76 @@ crates/
 cargo build --release -p dio_cli --bin diorama --features llm-http
 ```
 
+### 安卓安装包（arm64，调试签名）
+
+```bash
+# 出裸包 → 剥离调试符号 → 重新打包 → 校验 → 落到 dist-android/
+scripts/package-android.sh
+
+# 只改了打包逻辑时，复用已有的裸包与动态库：
+scripts/package-android.sh --no-build
+```
+
+需要 JDK 17、Android SDK（`platforms;android-36`、`build-tools;36.0.0`）与 NDK
+`27.3.13750724`。三者位置默认取 `~/.workbuddy/toolchains`，换用其他目录时以
+`DIORAMA_ANDROID_TOOLS`（或逐项 `JAVA_HOME` / `ANDROID_HOME` / `NDK_HOME`）覆盖；
+本机已知的四个坑写在 `scripts/lib/android-env.sh` 头部。
+
+产物使用调试签名，可直接安装到手机，**不是发布包**：正式发布见下一节。
+
+### 安卓发布包（签名）
+
+与调试包的区别只有两处：Rust 用 release 编译、APK 用固定的发布证书签名。
+
+```bash
+scripts/package-android.sh --release
+```
+
+脚本自己出裸包、校验签名者、校验包内容，产物落在 `dist-android/`
+（`Diorama-<version>-arm64-release.apk`，约 20 MB；调试包是 87 MB）。首次构建约
+25 分钟，之后改前端只需几十秒。
+
+**从调试包换到发布包，手机上必须先卸载。** 签名者从 `CN=Android Debug` 换成了
+`CN=Diorama`，系统按「应用身份不一致」拒绝覆盖安装（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`），
+没有「确认继续」这个选项；卸载会清掉应用本地数据。
+
+证书与口令不在仓库里，只在 `~/.diorama-signing/`（可用 `DIORAMA_SIGNING_DIR`
+指到别处）。该目录下 `credentials.txt` 四个键：
+
+| 键 | 含义 |
+| --- | --- |
+| `keystore` | `.jks` 的绝对路径 |
+| `storePassword` | 密钥库口令 |
+| `keyAlias` | 密钥别名（本仓库为 `diorama`） |
+| `keyPassword` | 私钥口令 |
+
+出包脚本把它写成 `gen/android/keystore.properties`（`.gitignore` 已排除），
+`app/build.gradle.kts` 的 `signingConfigs` 从那里读。文件不存在时 release 仍能
+构建，只是产出未签名的 `app-release-unsigned.apk`；`build-android.sh --release`
+在缺凭据时直接失败，不给「看着像发布包」的产物。
+
+证书当前指纹（`keytool -list -v -keystore <jks> | grep SHA256` 可复核）：
+
+```
+AE:B2:80:9B:41:C3:EA:06:A4:0C:9F:62:6F:68:63:2F:41:0A:0B:7A:17:89:C0:88:FA:B7:29:B8:62:29:E0:5B
+```
+
+**证书只能备份，不能重新生成。** 应用身份是「包名 + 证书指纹」：指纹变了，系统
+会以 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒绝覆盖安装，用户只能卸载重装（本地
+数据全部丢失）或换包名重发（两条并存，用户仍需重装）。`diorama-release.jks` 与
+`credentials.txt` 需要离线备份两份、放在不同介质上——它们一旦丢失没有任何补救
+途径，包括重新跑一遍本文档里的命令。
+
+CI 用的四个仓库 secret 由同一份凭据导出，键名与 `credentials.txt` 的语义一致：
+
+```
+ANDROID_KEYSTORE_BASE64    base64 -w0 <jks>        二进制不能直接进 secret
+ANDROID_STORE_PASSWORD     storePassword
+ANDROID_KEY_ALIAS          keyAlias
+ANDROID_KEY_PASSWORD       keyPassword
+```
+
+
 ### 运行
 
 ```bash

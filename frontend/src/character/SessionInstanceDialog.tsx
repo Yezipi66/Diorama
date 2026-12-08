@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useBackGuard } from "../layout/useBackGuard";
 import { Layers, RotateCcw, Save, X } from "lucide-react";
 import { INSTANCE_DETACHED_HINT, INSTANCE_IN_SYNC_HINT } from "./instanceLabels";
 import {
@@ -190,16 +191,19 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
     }
   }, [characterId, selectedVersion]);
 
+  // 返回键先关这一层：它是盖在角色管理页上的浮层，不是页面本身。
+  useBackGuard(onClose);
+
   const name = dto?.card.core.name ?? characterId;
 
   return (
     <div
-      className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/60"
+      className="fixed inset-0 z-[1500] box-border flex items-center justify-center bg-black/60 pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] pb-[calc(var(--safe-bottom)+var(--ime-bottom))]"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[88vh] w-[640px] max-w-[92vw] overflow-y-auto rounded-xl border border-border bg-card p-4 text-foreground shadow-2xl"
+        className="max-h-[calc(100%-1rem)] w-[640px] max-w-[calc(100%-1rem)] overflow-y-auto rounded-xl border border-border bg-card p-4 text-foreground shadow-2xl"
       >
         <div className="mb-3 flex items-center gap-2">
           <Layers className="size-4 text-muted-foreground" />

@@ -264,6 +264,17 @@ pub struct StateProposal {
     pub status: String,
     /// Why the chat LLM thinks it should apply.
     pub reason: String,
+    /// Which objective field the claim is about. Defaults to health for
+    /// payloads written before a character could propose a position.
+    #[serde(default)]
+    pub field: String,
+}
+
+impl StateProposal {
+    /// 这条提议是否针对位置而不是健康。
+    pub fn is_position(&self) -> bool {
+        self.field == "position"
+    }
 }
 
 /// Stub state LLM that proposes no changes.
@@ -336,6 +347,7 @@ pub fn apply_own_health_change(
             eprintln!("⚠ failed to append state history: {e}");
         }
     }
+    let _ = repo.note_state_change(session);
     Ok(true)
 }
 
@@ -639,6 +651,9 @@ pub fn apply_settlement(
     }
     let applied =
         crate::state_llm::apply_state_changes(kernel, repo, session, changes).unwrap_or(0);
+    if applied > 0 {
+        let _ = repo.note_state_change(session);
+    }
     // The result landed, so the row says so. This is what distinguishes this
     // settlement from one that was computed and then thrown away.
     if let Some(queue) = queue.as_mut() {

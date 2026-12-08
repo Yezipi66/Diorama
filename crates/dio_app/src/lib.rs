@@ -62,6 +62,7 @@ pub mod card_gen;
 pub mod card_gen_handler;
 pub mod card_gen_tool;
 pub mod card_gen_tools;
+pub mod card_gate;
 pub mod card_pending;
 pub mod cards;
 /// `.char`: one character as one file. An export/import format, deliberately
@@ -85,12 +86,20 @@ pub mod divergence;
 /// a human asks and never on its own.
 pub mod doctor;
 pub mod drain;
+/// 「帮我回复」：让对话模型替玩家写一句，填进输入框（不写库、不进对话循环）。
+pub mod draft_reply;
 pub mod dump;
 pub mod dump_chat;
+/// The endpoint registry: one record per gateway, editable in the settings
+/// page, projected onto the five lanes `env.conf` actually carries.
+pub mod endpoints;
 pub mod extract;
 /// Noticing a Ctrl-C that arrives while a reply is in flight, where the line
 /// editor cannot see it. Always present; it does nothing in a build with no
 /// terminal, which is the behaviour that existed before it.
+pub mod base64;
+/// 图片输入：这次请求带哪些图、怎么读成可发送的样子。
+pub mod image_input;
 pub mod instance_edit;
 pub mod interrupt;
 pub mod judge;
@@ -107,6 +116,8 @@ pub mod multi_char;
 pub mod perspective;
 pub mod portrait;
 pub mod prompt_templates;
+/// 「重写这条回复」：生成几句候选，挑一句替换（只换文案，不动轮次）。
+pub mod reply_rewrite;
 /// Terminal line editing. Present only in a `rich-input` build; a build without
 /// it links no terminal library and reads bytes, which is what every test does.
 #[cfg(feature = "rich-input")]

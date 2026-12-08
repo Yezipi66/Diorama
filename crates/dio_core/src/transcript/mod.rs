@@ -22,4 +22,7 @@ pub mod store;
 pub mod turn;
 
 pub use store::{InMemoryTranscript, TranscriptError, TranscriptResult, TranscriptStore};
-pub use turn::{NewTurn, ToolCallEvent, ToolCallMeta, TurnError, TurnId, TurnRecord};
+pub use turn::{
+    NewAttachment, NewTurn, ToolCallEvent, ToolCallMeta, TurnAttachment, TurnError, TurnId,
+    TurnRecord,
+};

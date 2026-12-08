@@ -5,6 +5,8 @@ import { AlertDialog } from "radix-ui";
 import { armWorldReplay, getWorldLorebook, listSessions, revertWorldLorebook, saveWorldLorebook, setWorldEntryEnabled,
   type SessionSummaryDto, type WorldChapterInputDto, type WorldViewDto } from "../api";
 import { SessionListColumn } from "./SessionListColumn";
+import { useBackGuard } from "./useBackGuard";
+import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 
 export interface LorebookManagerProps {
   /**
@@ -317,6 +319,22 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
 
   const confirm = (message: string, action: () => void, tone: "danger" | "accent" = "danger") =>
     setConfirmation({ message, action, tone });
+
+  // 返回键和顶栏那颗「← 返回」是同一条路：有未保存的内容先问一句。
+  // 手机上的世界列表抽屉在最上层，先收它 —— 与屏幕上的层序一致。
+  // 自己写一套「直接关掉」会让这一页成为唯一一页会静默丢改动的地方。
+  const listDrawer = usePhoneListDrawer();
+  useBackGuard(() => {
+    if (listDrawer.open) {
+      listDrawer.hide();
+      return;
+    }
+    if (dirty && !needsReload) {
+      confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose);
+      return;
+    }
+    onClose();
+  });
   const discard = () => {
     if (!view) return;
     acceptView(view);
@@ -325,22 +343,48 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     setNotice("已放弃内容修改；即时开关不受影响");
   };
 
+  /**
+   * 页头状态。空闲时给空串：没有未保存的修改这件事由禁用的「保存」按钮
+   * 已经说明过一次，页头在 390px 上放不下第二遍。
+   */
+  const status = busy
+    ? "正在处理…"
+    : needsReload
+      ? "正在重新读取…"
+      : dirty
+        ? "未保存"
+        : "";
+
   return (
     <>
       <style>{CSS_VARS}</style>
       <div className="lb-root cm-root relative flex h-full flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center gap-3 border-b px-4" style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
+        <header className="flex shrink-0 items-center gap-2 border-b px-4 sm:gap-3" style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
           <button className="cm-btn-page" disabled={busy} onClick={() => dirty && !needsReload ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose) : onClose()}>← 返回</button>
           <span className="cm-page-title">世界设定</span>
-          <span role="status" style={{ marginLeft: "auto", color: dirty && !needsReload ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11 }}>
-            {busy ? "正在处理…" : needsReload ? "正在重新读取…" : dirty ? "未保存" : view ? "无未保存修改" : ""}
-          </span>
-          <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
-          <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
+          {listDrawer.phone && (
+            <ManagerListToggle label="世界栏" expanded={listDrawer.open} onClick={listDrawer.toggle} />
+          )}
+          {/* 与场景页同一条：状态只在有话要说时出现，空闲的那句说明由禁用的
+              「保存」按钮代劳。三个节点成组靠右，状态缺席时按钮不挪位。 */}
+          <div className="flex items-center gap-2 sm:gap-3" style={{ marginLeft: "auto" }}>
+            {status ? (
+              <span role="status" style={{ color: dirty && !needsReload ? "var(--info)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11, whiteSpace: "nowrap" }}>
+                {status}
+              </span>
+            ) : null}
+            <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => confirm("放弃未保存的内容修改？即时开关不受影响。", discard)}>放弃修改</button>
+            <button className="cm-btn-page" disabled={locked || !dirty || mode === "history"} onClick={() => void save()}><Save className="size-3" />保存</button>
+          </div>
         </header>
-        <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "220px minmax(0, 1fr)" }}>
+        <div className="mgr-split min-h-0 flex-1 overflow-hidden" style={{ "--mgr-list-w": "220px" } as React.CSSProperties}>
           {/* 左：世界（会话）列表 —— 点一行换右栏的设定集；「当前」徽章另指正在跑的那个 */}
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
+          <aside
+            data-slot="manager-list"
+            data-open={listDrawer.open}
+            className="flex min-h-0 flex-col overflow-hidden border-r"
+            style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+          >
             <SessionListColumn
               sessions={sessions}
               loading={loadingSessions}
@@ -351,7 +395,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               onSelect={switchSession}
             />
           </aside>
-          <div className="flex min-h-0 flex-col overflow-hidden">
+          <div data-slot="manager-detail" className="flex min-h-0 flex-col overflow-hidden">
             {/* 右栏工具条：这一行只管右栏显示当前设定还是版本历史，
                 所以放在右栏里面，不横跨世界列表。 */}
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
@@ -382,7 +426,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               </div>
             )}
           {mode === "history" ? (
-            <div className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
+            <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
             <aside className="flex min-h-0 flex-col overflow-hidden border-r" style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
               {/* 标签页已经写着「版本历史」，这里只补排序，不重复栏目名。 */}
               <div className="px-3 py-3" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>最新在前</div>
@@ -530,6 +574,13 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             </AlertDialog.Content>
           </AlertDialog.Overlay>
         </AlertDialog.Root>
+
+      {/* 世界列表抽屉的遮罩与「收起」：只在手机上、且抽屉开着时存在。 */}
+      <ManagerListChrome
+        phone={listDrawer.phone}
+        open={listDrawer.open}
+        onClose={listDrawer.hide}
+      />
       </div>
     </>
   );

@@ -276,13 +276,33 @@ impl HttpChatModel {
     /// part that carries every decision this file makes, and it would otherwise
     /// only be observable by opening a socket.
     fn payload(&self, request: &ChatRequest<'_>, with_tools: bool) -> Value {
+        //  `messages_with_history_images` 而不是 `messages`：历史里的图要挂回
+        //  它当时那句话上，`messages` 只管「本轮最后一句」。
         let messages: Vec<Value> = request
-            .messages()
+            .messages_with_history_images()
             .into_iter()
             .map(|m| {
                 let content = speaker_prefix(&m, request.names)
                     .map_or(m.content.clone(), |p| format!("{p}{}", m.content));
-                json!({ "role": m.role.as_str(), "content": content })
+                if m.images.is_empty() {
+                    // 纯文本走原样：字符串 content，与加图片之前逐字一致。
+                    return json!({ "role": m.role.as_str(), "content": content });
+                }
+                // 有图才是 part 数组：一个 text part 加若干个 image_url part。
+                // `data:` 前缀在这里拼，因为它是线上格式，不是消息本身的属性。
+                let mut parts: Vec<Value> = vec![json!({ "type": "text", "text": content })];
+                for image in &m.images {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!(
+                                "data:{};base64,{}",
+                                image.media_type, image.data_base64
+                            )
+                        }
+                    }));
+                }
+                json!({ "role": m.role.as_str(), "content": parts })
             })
             .collect();
 
@@ -683,7 +703,15 @@ impl ChatModel for HttpChatModel {
                         return Err(fault.error);
                     }
                     eprintln!("…重试中 ({}/{})", attempt + 1, MAX_ATTEMPTS);
-                    std::thread::sleep(backoff_delay(attempt, jitter(), fault.retry_after));
+                    let delay = backoff_delay(attempt, jitter(), fault.retry_after);
+                    //  先说再睡：用户要在等待开始时就知道在等什么。
+                    request.retry_observer.notify(&crate::chat::RetryNotice {
+                        next_attempt: attempt + 1,
+                        max_attempts: MAX_ATTEMPTS,
+                        error: fault.error.clone(),
+                        delay,
+                    });
+                    std::thread::sleep(delay);
                     attempt += 1;
                 }
             }
@@ -808,6 +836,45 @@ mod tests {
                 .is_none(),
             "the field must be absent, not null: {body}"
         );
+    }
+
+    /// 有图时 `content` 变成 part 数组：一个 text + 若干 image_url。
+    ///
+    /// 这是线上格式，只在这一处决定。无图时仍是字符串（下一条用例钉住），
+    /// 所以加图片不会改变任何现有网关看到的请求。
+    #[test]
+    fn an_image_turns_the_content_into_parts() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "看看这张船票")],
+        };
+        let request = ChatRequest::new(&input).with_images(vec![crate::chat::ImagePart::new(
+            "image/png",
+            "iVBORw0KGgo=",
+        )]);
+        let body = a_model().payload(&request, true);
+        let content = &body["messages"][0]["content"];
+
+        assert!(content.is_array(), "有图必须是 part 数组：{body}");
+        assert_eq!(content[0]["type"], json!("text"));
+        assert_eq!(content[0]["text"], json!("看看这张船票"));
+        assert_eq!(content[1]["type"], json!("image_url"));
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            json!("data:image/png;base64,iVBORw0KGgo="),
+            "data URL 由适配层拼，消息里只存 media_type 与 base64：{body}"
+        );
+    }
+
+    /// 没有图的时候，`content` 必须还是**字符串**。
+    ///
+    /// 这条是给现有网关的保证：图片功能加入后，纯文本请求逐字不变。
+    #[test]
+    fn without_images_the_content_stays_a_string() {
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "看看这张船票")],
+        };
+        let body = a_model().payload(&ChatRequest::new(&input), true);
+        assert_eq!(body["messages"][0]["content"], json!("看看这张船票"), "{body}");
     }
 
     #[test]

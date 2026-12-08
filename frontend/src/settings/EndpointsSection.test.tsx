@@ -1,0 +1,323 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { EndpointsSection } from "./EndpointsSection";
+
+const listEndpoints = vi.fn();
+const probeEndpointModels = vi.fn();
+const saveLlmRouting = vi.fn();
+const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
+
+vi.mock("sonner", () => ({
+  toast: { success: toastSuccess, error: vi.fn() },
+}));
+
+vi.mock("../api", () => ({
+  listEndpoints: () => listEndpoints(),
+  probeEndpointModels: (baseUrl: string, endpointId: string | null, apiKey: string) =>
+    probeEndpointModels(baseUrl, endpointId, apiKey),
+  saveLlmRouting: (payload: unknown) => saveLlmRouting(payload),
+}));
+
+const MASK = "••••••••";
+
+/** 五路里只有对话配过；其余四项是空串，与全新安装后第一次打开这一页一样。 */
+const BASE = {
+  chat_endpoint: "https://a.example/v1",
+  chat_model: "gpt-4.1",
+  chat_timeout_secs: 30,
+  chat_thinking: false,
+  write_endpoint: "",
+  write_model: "",
+  write_timeout_secs: null,
+  director_endpoint: "",
+  director_model: "",
+  director_timeout_secs: null,
+  state_endpoint: "",
+  state_model: "",
+  state_timeout_secs: null,
+  card_endpoint: "",
+  card_model: "",
+  card_timeout_secs: null,
+  // 没展示的字段：保存时不该被这个区块碰。
+  history_window: 20,
+};
+
+const CARDS = [
+  {
+    id: "ep1",
+    name: "A 网关",
+    base_url: "https://a.example/v1",
+    api_key: MASK,
+    models: ["gpt-4.1", "gpt-4.1-mini"],
+  },
+];
+
+beforeEach(() => {
+  listEndpoints.mockReset();
+  probeEndpointModels.mockReset();
+  saveLlmRouting.mockReset();
+  toastSuccess.mockReset();
+  listEndpoints.mockResolvedValue(CARDS);
+  probeEndpointModels.mockResolvedValue([]);
+  saveLlmRouting.mockResolvedValue(undefined);
+});
+
+const mount = (settings: unknown = BASE) =>
+  render(<EndpointsSection settings={settings as never} onSaved={() => {}} />);
+
+const laneSelect = (lane: string) =>
+  screen.getByLabelText(`${lane}端点`) as HTMLSelectElement;
+const laneModel = (lane: string) =>
+  screen.getByLabelText(`${lane}模型名`) as HTMLInputElement;
+const saveButton = () => screen.getByRole("button", { name: "保存连接配置" });
+
+describe("连接与模型：端点清单", () => {
+  it("盘上一路地址对回端点，五路各一行", async () => {
+    mount();
+    // 端点清单先到、五路随后按地址对上去，所以等的是下拉框本身。
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull();
+
+    // 对话的地址与 ep1 一致，选中它；模型名沿用盘上的值。
+    expect(laneModel("对话").value).toBe("gpt-4.1");
+
+    // 没配过的路是「不使用」，模型名不可填 —— 没有端点就没有可选的模型。
+    expect(laneSelect("写入").value).toBe("");
+    expect(laneModel("写入").disabled).toBe(true);
+
+    // 已保存的密钥不回填：空输入框 + 提示，输入类型默认遮住。
+    const keyInput = screen.getByLabelText("端点 1 密钥") as HTMLInputElement;
+    expect(keyInput.value).toBe("");
+    expect(keyInput.type).toBe("password");
+    expect(keyInput.placeholder).toBe("已保存密钥，留空表示不改");
+  });
+
+  it("五路行窄屏路名独占一行、字段两列，sm 起恢复单行网格", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    const chatRow = laneSelect("对话").closest(".grid") as HTMLElement;
+    const chatClasses = chatRow.className.split(/\s+/);
+    expect(chatClasses).toContain("grid-cols-2");
+    expect(chatClasses).toContain("sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]");
+    expect((chatRow.firstElementChild as HTMLElement).className).toContain("col-span-2");
+    expect((chatRow.firstElementChild as HTMLElement).className).toContain("sm:col-span-1");
+    const writeRow = laneSelect("写入").closest(".grid") as HTMLElement;
+    expect(writeRow.className.split(/\s+/)).toContain("sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]");
+  });
+
+  it("新敲的密钥默认遮住，可以显式显示", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    const keyInput = screen.getByLabelText("端点 1 密钥") as HTMLInputElement;
+    fireEvent.change(keyInput, { target: { value: "sk-local-test" } });
+    expect(keyInput.type).toBe("password");
+
+    fireEvent.click(screen.getByRole("button", { name: "显示端点 1 密钥" }));
+    expect((screen.getByLabelText("端点 1 密钥") as HTMLInputElement).type).toBe("text");
+
+    fireEvent.click(screen.getByRole("button", { name: "隐藏端点 1 密钥" }));
+    expect((screen.getByLabelText("端点 1 密钥") as HTMLInputElement).type).toBe("password");
+  });
+
+  it("清单为空时说明先新建端点", async () => {
+    listEndpoints.mockResolvedValue([]);
+    mount({ ...BASE, chat_endpoint: "", chat_model: "" });
+    await waitFor(() => expect(screen.queryByTestId("endpoints-empty")).not.toBeNull());
+    expect(
+      screen.getByText("还没有端点。新建端点并填入接口地址后，五路模型分配出现可选项。"),
+    ).toBeTruthy();
+  });
+
+  it("获取模型列表把模型写回这一条端点", async () => {
+    probeEndpointModels.mockResolvedValue(["gpt-4.1", "gpt-4.1-mini", "o4-mini"]);
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() => expect(screen.getByText("3 个模型。")).toBeTruthy());
+
+    // 密钥留空，后端按 id 取盘上的真值。
+    expect(probeEndpointModels).toHaveBeenCalledWith("https://a.example/v1", "ep1", "");
+    expect(screen.getByText("gpt-4.1、gpt-4.1-mini、o4-mini")).toBeTruthy();
+  });
+
+  it("服务没有模型清单时提示可以直接填", async () => {
+    probeEndpointModels.mockResolvedValue([]);
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() =>
+      expect(screen.getByText("该服务没有提供模型列表，模型名可直接填写。")).toBeTruthy(),
+    );
+  });
+
+  it("探测失败原样显示后端那句话", async () => {
+    probeEndpointModels.mockRejectedValue("连接被拒绝");
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() => expect(screen.getByText("连接被拒绝")).toBeTruthy());
+  });
+});
+
+describe("连接与模型：保存", () => {
+  it("整包交出去：端点、五路绑定、思考开关", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+
+    fireEvent.change(laneModel("对话"), { target: { value: "gpt-4.1-mini" } });
+    fireEvent.click(screen.getByLabelText("对话思考"));
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    const payload = saveLlmRouting.mock.calls[0][0];
+
+    expect(payload.endpoints).toEqual([
+      {
+        id: "ep1",
+        name: "A 网关",
+        base_url: "https://a.example/v1",
+        // 留空表示不改，后端保留盘上密钥。
+        api_key: "",
+        models: ["gpt-4.1", "gpt-4.1-mini"],
+      },
+    ]);
+    expect(payload.lanes).toHaveLength(5);
+    expect(payload.lanes[0]).toEqual({
+      lane: "chat",
+      endpoint_id: "ep1",
+      model: "gpt-4.1-mini",
+      timeout_secs: 30,
+    });
+    // 没绑端点的路交空端点，后端据此把这一路删掉。
+    expect(payload.lanes[1]).toEqual({
+      lane: "write",
+      endpoint_id: "",
+      model: "",
+      timeout_secs: null,
+    });
+    expect(payload.chat_thinking).toBe(true);
+    expect(payload.clear_keys).toEqual([]);
+  });
+
+  it("保存成功后收起端点并给出提示", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "A 网关（新）" } });
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("连接配置已保存。"));
+    // 保存完回到摘要：字段不在，展开按钮在。
+    expect(screen.queryByLabelText("端点 1 密钥")).toBeNull();
+    expect(screen.getByText(/已绑定：对话/)).toBeTruthy();
+    const expand = screen.getByRole("button", { name: "展开端点 1" });
+    fireEvent.click(expand);
+    expect(screen.getByLabelText("端点 1 密钥")).toBeTruthy();
+  });
+
+  it("删除端点让绑在它上面的路回到「不使用」", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "删除端点" }));
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).toBeNull());
+    expect(laneSelect("对话").value).toBe("");
+    expect(laneModel("对话").disabled).toBe(true);
+
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    expect(saveLlmRouting.mock.calls[0][0].endpoints).toEqual([]);
+    expect(saveLlmRouting.mock.calls[0][0].lanes[0].endpoint_id).toBe("");
+  });
+
+  it("清除密钥交空值与 id，而不是让空输入框兼任", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    fireEvent.click(screen.getByLabelText("端点 1 清除密钥"));
+    // 勾上之后密钥框不可编辑：这一条要删掉，不能同时又填一个新值。
+    await waitFor(() =>
+      expect((screen.getByLabelText("端点 1 密钥") as HTMLInputElement).disabled).toBe(true),
+    );
+
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    const payload = saveLlmRouting.mock.calls[0][0];
+    expect(payload.endpoints[0].api_key).toBe("");
+    expect(payload.clear_keys).toEqual(["ep1"]);
+  });
+
+  it("同一帧里新建端点并绑给一路，保存后按地址对回新 id", async () => {
+    // 第一次读是空清单；保存后重读，后端给这条端点发了 ep1。
+    listEndpoints.mockReset();
+    listEndpoints
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: "ep1",
+          name: "B 网关",
+          base_url: "https://b.example/v1",
+          api_key: "",
+          models: [],
+        },
+      ]);
+    mount({ ...BASE, chat_endpoint: "", chat_model: "" });
+    await waitFor(() => expect(screen.queryByTestId("endpoints-empty")).not.toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "新建端点" }));
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    fireEvent.change(screen.getByLabelText("端点 1 接口地址"), {
+      target: { value: "https://b.example/v1" },
+    });
+    fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "B 网关" } });
+
+    // 新端点在下拉框里可选（「不使用」占着空值，新端点不能也叫空串）。
+    fireEvent.change(laneSelect("对话"), { target: { value: "new-1" } });
+    fireEvent.change(laneModel("对话"), { target: { value: "qwen3" } });
+
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    const payload = saveLlmRouting.mock.calls[0][0];
+    // 交出去是空 id：后端按地址认回/发号，界面不能自己编一个。
+    expect(payload.endpoints[0].id).toBe("");
+    expect(payload.lanes[0].endpoint_id).toBe("new-1");
+
+    // 保存后重读，下拉框指着后端发的 id，而不是继续显示「不使用」。
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+  });
+
+  it("端点没填地址时不能保存", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "新建端点" }));
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-1")).not.toBeNull());
+    expect(screen.getByText("有端点未填接口地址。")).toBeTruthy();
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("绑了端点但模型名空着时不能保存", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+
+    fireEvent.change(laneModel("对话"), { target: { value: "" } });
+    await waitFor(() => expect(screen.getByText("有一路已绑定端点但未填模型名。")).toBeTruthy());
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("超时填成非法值时不能保存", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+
+    fireEvent.change(screen.getByLabelText("对话超时"), { target: { value: "abc" } });
+    await waitFor(() => expect(screen.getByText("超时须为正整数（秒）。")).toBeTruthy());
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+  });
+});

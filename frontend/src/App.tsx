@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
@@ -19,8 +19,10 @@ import { ThreeColumn } from "./layout/ThreeColumn";
 import { LeftPanel, LeftRailAvatars } from "./layout/LeftPanel";
 import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
+import { StateApprovalPanel } from "./layout/StateApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
 import { CharacterManager } from "./layout/CharacterManager";
+import { applyTheme, useAppearancePrefs } from "./layout/appearancePrefs";
 import { LorebookManager } from "./layout/LorebookManager";
 import { SceneManager } from "./layout/SceneManager";
 import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
@@ -41,6 +43,20 @@ import {
 import { toast } from "sonner";
 
 /**
+ * 三个管理页（角色 / 世界设定 / 场景）的遮罩。内边距让出系统栏与软键盘，
+ * 面板高度按 `100%` 取剩下的区域 —— 用 `vh` 的话键盘弹起时面板不缩，
+ * 下半截（保存按钮、正在编辑的字段）被键盘盖住。
+ */
+const MANAGER_BACKDROP: CSSProperties = {
+  background: "rgb(0 0 0 / 0.5)",
+  paddingTop: "var(--safe-top)",
+  paddingLeft: "var(--safe-left)",
+  paddingRight: "var(--safe-right)",
+  paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
+  boxSizing: "border-box",
+};
+
+/**
  * 应用入口。
  *
  * 会话 id 来自后端的 get_chat_status —— 不是猜 list_sessions 的第一个。
@@ -57,6 +73,17 @@ import { toast } from "sonner";
  * 二次确认（裁决 #11 第 2 条）。
  */
 export default function App() {
+  const { prefs: appearance } = useAppearancePrefs();
+  useEffect(() => {
+    applyTheme(appearance.theme);
+    if (appearance.theme !== "system") return;
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const onChange = () => applyTheme("system");
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, [appearance.theme]);
+
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [roster, setRoster] = useState<Record<string, string>>({});
@@ -94,6 +121,8 @@ export default function App() {
   const [characterManagerOpen, setCharacterManagerOpen] = useState(false);
   /** 角色管理页当前选中的角色。null = 标题入口进来的「不选人」。 */
   const [characterManagerSelected, setCharacterManagerSelected] = useState<string | null>(null);
+  /** 从叙事流的提案暂停横幅进来时，角色管理页直接打开提案面板。 */
+  const [characterManagerProposalsOpen, setCharacterManagerProposalsOpen] = useState(false);
   /** 世界设定管理页开着吗（左栏最上面的入口）。 */
   const [lorebookManagerOpen, setLorebookManagerOpen] = useState(false);
   /** 设定页要读哪一个世界；为空时读当前运行的世界。 */
@@ -393,7 +422,12 @@ export default function App() {
         right={
           <RightPanel
             hasSession={running === true}
-            inbox={<MapApprovalPanel hasSession={running === true} />}
+            inbox={
+              <>
+                <MapApprovalPanel hasSession={running === true} />
+                <StateApprovalPanel hasSession={running === true} />
+              </>
+            }
             heartbeat={<HeartbeatLanes active={running === true} />}
           />
         }
@@ -417,25 +451,31 @@ export default function App() {
               roster={roster}
               avatars={avatarMap}
               onSessionLost={refresh}
+              onOpenProposals={() => {
+                setCharacterManagerSelected(null);
+                setCharacterManagerProposalsOpen(true);
+                setCharacterManagerOpen(true);
+              }}
             />
           )
         }
       />
 
-      {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情，详情区立绘做背景）。
-          居中，后面 50% 黑遮罩。立绘只在详情区展示，不影响左侧列表。 */}
+      {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情）。
+          外层是整屏的 50% 黑遮罩；选中角色的立绘铺在右侧详情区当背景，
+          贴右下角、向左渐隐，渐隐起点与不透明度在设置页「外观」里调。 */}
       {characterManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgb(0 0 0 / 0.5)" }}
+          style={MANAGER_BACKDROP}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              // 详情区（立绘背景）1:1，左列表 220 另算。
-              // 整体再放大：面板 1180 × 860（详情区约 960，立绘 1:1 更舒展）。
-              width: "min(1180px, 94vw)",
-              height: "min(860px, 90vh)",
+              // 左列表 220，详情区占其余宽度。
+              // 面板 1180 × 860：详情区按三列排字段时有富余。
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
@@ -445,8 +485,10 @@ export default function App() {
               sessionId={editingFromWizard ? null : sessionId}
               selectedId={characterManagerSelected}
               onSelect={setCharacterManagerSelected}
+              initialProposalsOpen={characterManagerProposalsOpen}
               onClose={() => {
                 setCharacterManagerOpen(false);
+                setCharacterManagerProposalsOpen(false);
                 // 从向导进来的：回去后重读角色清单，让编辑结果可见。
                 if (editingFromWizard) setCharacterEditToken((n) => n + 1);
                 setEditingFromWizard(false);
@@ -461,13 +503,13 @@ export default function App() {
       {lorebookManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgb(0 0 0 / 0.5)" }}
+          style={MANAGER_BACKDROP}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              width: "min(1180px, 94vw)",
-              height: "min(860px, 90vh)",
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
@@ -489,13 +531,13 @@ export default function App() {
       {sceneManagerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgb(0 0 0 / 0.5)" }}
+          style={MANAGER_BACKDROP}
         >
           <div
             className="overflow-hidden rounded-xl relative"
             style={{
-              width: "min(1180px, 94vw)",
-              height: "min(860px, 90vh)",
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
               background: "var(--background)",
               border: "1px solid rgba(255,255,255,0.08)",
               boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",

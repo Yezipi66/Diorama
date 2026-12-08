@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getSessionHistory, groupTurns, sendMessage, NO_ACTIVE_SESSION } from "../api";
+import {
+  attachmentLine,
+  draftUserReply,
+  getSessionHistory,
+  groupTurns,
+  sendMessage,
+  stageImage,
+  NO_ACTIVE_SESSION,
+  type StagedImageDto,
+} from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
 import type { Message } from "../types/Message";
+import type { SpeakerPhaseEvent } from "../types/TauriEvents";
+import { phaseView, type PhaseView } from "./phase";
 
 /**
  * 问题 3：结算落地的「结束」信号后缀。
@@ -61,6 +72,8 @@ export function useNarrativeStream(
   const [error, setError] = useState<string | null>(null);
   /** 正在输入的角色 id。speaker-change 设，chat-output 或换人时清。 */
   const [typingCharacterId, setTypingCharacterId] = useState<string | null>(null);
+  /** 正在输入的那位回答到哪一步（speaker-phase）。换人或说完就清。 */
+  const [typingPhase, setTypingPhase] = useState<PhaseView | null>(null);
   /**
    * 这一回合正在被回答（#47）。
    *
@@ -68,6 +81,13 @@ export function useNarrativeStream(
    * `types/TauriEvents.ts` 里 `ChatBusyEvent` 的说明。
    */
   const [generating, setGenerating] = useState(false);
+  /**
+   * 有一条命令（`/continue`、`/retry`）正在路上。
+   *
+   * 与 `generating` 分开：`@busy` 是后端说「这一轮在回答」，而命令从发出去到
+   * 后端认领之间有一段空档 —— 那段时间里按钮还是可点的，连点两次就是两轮。
+   */
+  const [commanding, setCommanding] = useState(false);
   /**
    * 运行时状态行（`chat-note`）：`…世界正在变化...` 这类进程自己打印的行。
    *
@@ -151,7 +171,11 @@ export function useNarrativeStream(
       // 从名字解析 id 会落空，悬挂的思考点就永远不清。
       setTypingCharacterId((current) => {
         if (current == null) return null;
-        return speakerId != null && speakerId === current ? null : current;
+        if (speakerId != null && speakerId === current) {
+          setTypingPhase(null);
+          return null;
+        }
+        return current;
       });
     },
     [],
@@ -161,7 +185,21 @@ export function useNarrativeStream(
   const setSpeaker = useCallback((characterId: string) => {
     // 换人时上一个思考点必然清除，不留悬挂。
     setTypingCharacterId(characterId);
+    setTypingPhase(null);
   }, []);
+
+  // ── 回答到哪一步（speaker-phase 事件）──
+  //
+  // 进度行用「我」写，名字由占位行自己画。
+  const setPhase = useCallback(
+    (event: SpeakerPhaseEvent) => {
+      const view = phaseView(event);
+      if (view == null) return;
+      setTypingCharacterId((current) => current ?? event.character_id);
+      setTypingPhase(view);
+    },
+    [],
+  );
 
   // ── 这一回合在不在被回答（chat-busy 事件）──
   //
@@ -206,8 +244,13 @@ export function useNarrativeStream(
 
   // ── 发送 ──
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, images: StagedImageDto[] = []) => {
       try {
+        // 声明先行：对话进程按行读，附件行必须在它要挂的那句话**之前**到达。
+        // 两行之间不插入任何别的写入 —— 中间插一条命令，图就会挂到别处。
+        for (const image of images) {
+          await sendMessage(attachmentLine(image));
+        }
         await sendMessage(text);
         nextIdRef.current += 1;
         setMessages((prev) => [
@@ -218,6 +261,15 @@ export function useNarrativeStream(
             text,
             character_id: null,
             characterName: undefined,
+            // 本地先带上附件，缩略图立刻出现；重读历史后由后端给同一份路径。
+            attachments: images.length
+              ? images.map((image) => ({
+                  path: image.path,
+                  media_type: image.media_type,
+                  width: image.width,
+                  height: image.height,
+                }))
+              : undefined,
             timestamp: Date.now(),
           },
         ]);
@@ -234,6 +286,77 @@ export function useNarrativeStream(
       }
     },
     [onSessionLost],
+  );
+
+  // ── 命令（不是发言）──
+  //
+  // 「继续回复」与「重新回复」都是后端已有的命令，走同一条 stdin 通道。
+  // **不在消息里留自己那行**：`/continue` 不是用户说的话，把它当成一条用户
+  // 消息画出来，等于让记录说他打了这三个字 —— 而那一轮的上下文里根本没有它。
+  const runCommand = useCallback(async (line: string) => {
+    setCommanding(true);
+    try {
+      await sendMessage(line);
+    } catch (e) {
+      const message = String(e);
+      if (message.includes(NO_ACTIVE_SESSION)) {
+        setError("还没有进入世界。新建或进入一个世界后再发送。");
+        onSessionLost?.();
+        return;
+      }
+      setError(`命令没有送达：${message}`);
+    } finally {
+      setCommanding(false);
+    }
+  }, [onSessionLost]);
+
+  /**
+   * 「帮我回复」：拿到一句话交给输入框。
+   *
+   * 失败在这里变成 `error` 横幅，并返回空串 —— 输入框不该被塞进一句错误信息，
+   * 也不该被清空。
+   */
+  const requestDraft = useCallback(async (): Promise<string> => {
+    if (!sessionId) return "";
+    try {
+      return await draftUserReply(sessionId);
+    } catch (e) {
+      setError(`帮我回复失败：${String(e)}`);
+      return "";
+    }
+  }, [sessionId]);
+
+  /**
+   * 贴图：读文件 → 交给后端落盘 → 拿到路径与尺寸。
+   *
+   * 失败抛出，由 Composer 显示：图没存下来时**不能**假装它在那儿 —— 用户会以为
+   * 模型看到了。尺寸在这里读（`createImageBitmap`），后端不解码图片。
+   */
+  const stagePicture = useCallback(
+    async (file: File): Promise<StagedImageDto> => {
+      if (!sessionId) throw new Error("还没有进入世界");
+      const mediaType = file.type || "image/png";
+      const buffer = await file.arrayBuffer();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.onload = () => {
+          const result = String(reader.result ?? "");
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.readAsDataURL(new Blob([buffer], { type: mediaType }));
+      });
+      // 尺寸读不出来不该拦着发送：0 只是「不知道」，后端字段本来也允许。
+      const size = await new Promise<{ width: number; height: number }>((resolve) => {
+        const image = new Image();
+        image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+        image.onerror = () => resolve({ width: 0, height: 0 });
+        image.src = `data:${mediaType};base64,${base64}`;
+      });
+      return stageImage(sessionId, base64, mediaType, size.width, size.height);
+    },
+    [sessionId],
   );
 
   // ── 分组 join ──（尾组按到达顺序，见 joinTurnGroups / #46）
@@ -272,15 +395,21 @@ export function useNarrativeStream(
     error,
     typingCharacterId,
     generating,
+    commanding,
     typingCharacterName,
+    typingPhase,
     runtimeNotes,
     noSession,
     reload,
     appendOutput,
     appendNote,
     setSpeaker,
+    setPhase,
     setBusy,
     send,
+    stagePicture,
+    runCommand,
+    requestDraft,
     setError,
   };
 }

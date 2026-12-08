@@ -223,30 +223,11 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(bk)?;
-        // `seq` is the counter value the id was spelled from, not a second
-        // counter, so append order and id order can never disagree.
-        let (id, seq) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
-        Self::insert_turn(&tx, &turn, &id, seq)?;
-        // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
-        //
-        // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
-        // 的不一致——`last_reply_at` 会永远落后一拍，而窗口会把漏掉的那拍
-        // 当作"还没回复"。同一事务让 turn 和时间戳作为同一个事实落盘。
-        //
-        // 只写与这条 turn 相关的那一列。用户发言 → `last_user_message_at`，
-        // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
-        match turn.kind {
-            dio_core::memory::SourceType::UserMessage => {
-                Self::touch_session_wall_clock(&tx, &turn.session, "last_user_message_at")?;
-            }
-            dio_core::memory::SourceType::CharacterMessage => {
-                Self::touch_session_wall_clock(&tx, &turn.session, "last_reply_at")?;
-            }
-            _ => {}
-        }
+        let id = self.append_turn_in_tx(&tx, &turn)?;
         tx.commit().map_err(bk)?;
         Ok(id)
     }
+
 
     fn ensure_session(&mut self, session: &SessionId, title: &str) -> TranscriptResult<()> {
         let conn = self.conn().map_err(bk)?;
@@ -483,6 +464,10 @@ impl SqliteCharacterMemoryRepository {
         let (id, _) = ids::next_turn(tx, prefix).map_err(bk)?;
         Self::insert_turn(tx, turn, &id, old_seq)?;
 
+        // 2b. 图跟着这句话走：新行是同一句话的另一个版本，附件属于那句话，
+        //     不属于那一行的 id。不搬的话，`/retry` 一次用户贴的图就没了。
+        super::attachments::copy_rows(tx, replaces, &id).map_err(bk)?;
+
         // 3. The old row points at the new one.
         tx.execute(
             "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
@@ -490,6 +475,169 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(bk)?;
 
+        Ok(id)
+    }
+
+    /// 在已有事务里写一条发言：铸 id、写行、推进会话墙钟。
+    ///
+    /// `append_turn` 与 `append_turn_with_attachments` 共用这一截 —— 后者只是
+    /// 在同一事务里再写附件行。两份实现会让「墙钟在哪个事务里推进」这个问题
+    /// 有两个答案。
+    fn append_turn_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        turn: &NewTurn,
+    ) -> TranscriptResult<TurnId> {
+        // `seq` is the counter value the id was spelled from, not a second
+        // counter, so append order and id order can never disagree.
+        let (id, seq) = ids::next_turn(tx, &self.prefix).map_err(bk)?;
+        Self::insert_turn(tx, turn, &id, seq)?;
+        // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
+        //
+        // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
+        // 的不一致——`last_reply_at` 会永远落后一拍，而窗口会把漏掉的那拍
+        // 当作"还没回复"。同一事务让 turn 和时间戳作为同一个事实落盘。
+        //
+        // 只写与这条 turn 相关的那一列。用户发言 → `last_user_message_at`，
+        // 角色回复 → `last_reply_at`。Narration 等其它 kind 两列都不动。
+        match turn.kind {
+            dio_core::memory::SourceType::UserMessage => {
+                Self::touch_session_wall_clock(tx, &turn.session, "last_user_message_at")?;
+            }
+            dio_core::memory::SourceType::CharacterMessage => {
+                Self::touch_session_wall_clock(tx, &turn.session, "last_reply_at")?;
+            }
+            _ => {}
+        }
+        Ok(id)
+    }
+
+    /// 用户发言连同它带的图片，**一个事务**写下去。
+    ///
+    /// 分开写会在崩溃时留下两种都说不过去的状态：有发言没图（用户明明贴了），
+    /// 或者有图没发言（图指向一条不存在的消息，之后再也挂不上去）。所以宁可
+    /// 一张图写失败就整条发言不落库 —— 用户重发一次即可，比留下半条记录好。
+    pub fn append_turn_with_attachments(
+        &mut self,
+        turn: NewTurn,
+        attachments: &[dio_core::transcript::NewAttachment],
+    ) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+        let id = self.append_turn_in_tx(&tx, &turn)?;
+        super::attachments::insert_rows(&tx, &id, attachments, 0).map_err(bk)?;
+        tx.commit().map_err(bk)?;
+        Ok(id)
+    }
+
+    /// 换掉一条台词的文案，**不动它在故事里的位置**。
+    ///
+    /// # 与 [`Self::replace_turn_in_place`] 的区别，以及为什么必须有这个
+    ///
+    /// `replace_turn_in_place` 让新版本重新快照坐标（场景 / 用户回合 /
+    /// 角色回合 / 簇）。对「改一句台词」来说那是错的：`actor_round` 数的是
+    /// 「这个角色说过几条」，多写一行就 +1 —— 于是改一次文案，这个角色的
+    /// 回合数往前走了一格，后续的静默惩罚、窗口、结算都跟着偏。
+    ///
+    /// 这里让新行**沿用被替换那一行的全部坐标**：换的是「他当时说了什么」，
+    /// 不是「这件事发生在第几轮、哪一场、哪一段」。版本链照旧保留
+    /// （旧行 `superseded_by` 指向新行），`seq` 从旧行手里接过同一个位置。
+    pub fn replace_turn_text_in_place(
+        &mut self,
+        new_text: &str,
+        replaces: &TurnId,
+    ) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+
+        type OldRow = (i64, String, String, String, String, String, i64, i64, String);
+        let (
+            old_seq,
+            superseded_by,
+            session,
+            speaker,
+            kind_token,
+            scene_id,
+            user_round,
+            actor_round,
+            cluster_id,
+        ): OldRow = tx
+            .query_row(
+                "SELECT seq, superseded_by, session, speaker, kind, scene_id, \
+                        user_round, actor_round, cluster_id FROM turns WHERE id = ?1",
+                params![replaces.as_str()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn {
+                    turn: replaces.clone(),
+                },
+                other => bk(other),
+            })?;
+        if !superseded_by.is_empty() {
+            return Err(bk(format!(
+                "turn {} is already superseded by {superseded_by}; replace the current version instead",
+                replaces.as_str()
+            )));
+        }
+        let kind = SourceType::from_token(&kind_token)
+            .ok_or_else(|| bk(format!("unknown turn kind: {kind_token}")))?;
+        let turn = NewTurn::new(
+            SessionId::new(session),
+            CharacterId::new(speaker),
+            kind,
+            new_text,
+        )
+        .map_err(|e| bk(format!("cannot replace the turn text: {e}")))?;
+
+        // 1. 旧行退到新号上（历史，不再占位）。
+        let (_, parked) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        tx.execute(
+            "UPDATE turns SET seq = ?2 WHERE id = ?1",
+            params![replaces.as_str(), parked],
+        )
+        .map_err(bk)?;
+
+        // 2. 新行接过旧行的位置**与坐标**。
+        let (id, _) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        Self::insert_turn_with(
+            &tx,
+            &turn,
+            &id,
+            old_seq,
+            &scene_id,
+            user_round,
+            actor_round,
+            &cluster_id,
+        )?;
+
+        // 3. 换的是文案，不是那句话：图跟着走到新行上。
+        super::attachments::copy_rows(&tx, replaces, &id).map_err(bk)?;
+
+        // 4. 旧行指向新行 —— 版本链在，位置也在。
+        tx.execute(
+            "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
+            params![replaces.as_str(), id.as_str()],
+        )
+        .map_err(bk)?;
+
+        tx.commit().map_err(bk)?;
         Ok(id)
     }
 
@@ -645,12 +793,31 @@ impl SqliteCharacterMemoryRepository {
         id: &TurnId,
         seq: i64,
     ) -> TranscriptResult<()> {
-        let tool_calls_json = serde_json::to_string(&turn.tool_calls)
-            .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
         let (scene_id, user_round, actor_round) = Self::snapshot_coordinates(tx, turn)?;
         //  它属于哪一段。**在同一个事务里解析**：簇的边界与这条消息要么一起
         //  落库，要么一起不落 —— 否则会出现「有消息、没归属」的行。
         let cluster_id = Self::resolve_cluster(tx, &turn.session, seq, &scene_id)?;
+        Self::insert_turn_with(tx, turn, id, seq, &scene_id, user_round, actor_round, &cluster_id)
+    }
+
+    /// [`Self::insert_turn`] 的后半截：坐标由调用方给。
+    ///
+    /// 分开是为了 [`Self::replace_turn_text_in_place`] —— 它替换一句台词时
+    /// **沿用被替换那一行的坐标**，不能重新快照（重新快照会让 `actor_round`
+    /// 因为「这个角色又说了一条」而 +1，那正是「换句话」不该有的副作用）。
+    #[allow(clippy::too_many_arguments)]
+    fn insert_turn_with(
+        tx: &rusqlite::Transaction<'_>,
+        turn: &NewTurn,
+        id: &TurnId,
+        seq: i64,
+        scene_id: &str,
+        user_round: i64,
+        actor_round: i64,
+        cluster_id: &str,
+    ) -> TranscriptResult<()> {
+        let tool_calls_json = serde_json::to_string(&turn.tool_calls)
+            .map_err(|e| bk(format!("cannot serialize tool_calls: {e}")))?;
         tx.execute(
             "INSERT INTO turns \
              (id, session, speaker, kind, body, attempt, seq, created_at, tool_calls, \

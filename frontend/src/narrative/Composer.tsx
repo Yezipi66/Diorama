@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, LoaderCircle, TerminalSquare } from "lucide-react";
+import { ArrowRight, ImagePlus, LoaderCircle, TerminalSquare, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
-import { listSlashCommands, type SlashCommandMeta } from "../api";
+import { listSlashCommands, type SlashCommandMeta, type StagedImageDto } from "../api";
+import { isAndroidPlatform } from "../layout/windowApi";
 
 /**
  * 输入区：输入框 + 发送按钮。
@@ -36,13 +37,60 @@ import { listSlashCommands, type SlashCommandMeta } from "../api";
  */
 
 export interface ComposerProps {
-  onSend: (text: string) => Promise<void>;
+  /** 发送：文本 + 这一轮要带上的图（已落盘，只有路径）。 */
+  onSend: (text: string, images?: StagedImageDto[]) => Promise<void>;
+  /**
+   * 贴图落盘。返回路径与尺寸；失败抛出，由这里显示。
+   *
+   * 不传这个属性就不能贴图（没有会话时没有地方落盘）。
+   */
+  onStageImage?: (file: File) => Promise<StagedImageDto>;
   /** 未开局（后端没有对话在跑）时禁用，并说明原因。 */
   disabled?: boolean;
   /** 禁用原因，显示在输入框下方。 */
   disabledReason?: string | null;
   /** 这一回合正在被回答（`chat-busy` 事件，#47）。 */
   generating?: boolean;
+  /**
+   * 「帮我回复」：让对话模型写一句，填进输入框。
+   *
+   * 返回空串表示没拿到（失败已经由上层显示），这时输入框保持原样。
+   * 不传这个属性就不显示那颗灯泡 —— 没有对话在跑时它没有意义。
+   */
+  onDraft?: () => Promise<string>;
+}
+
+/**
+ * 灯泡里嵌一颗四角星：灯泡是「给你一个主意」，四角星是「这个主意是模型给的」。
+ *
+ * 自绘而不是叠两个 lucide 图标：16px 的按钮里叠两个图案，对不齐就是一团糊，
+ * 而对齐的比例每换一次图标库都要重调。一条 path 一个 viewBox 最稳。
+ */
+function AiBulbIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      data-testid="draft-icon"
+    >
+      {/* 灯泡：玻璃泡 + 灯座两道横线 */}
+      <path d="M12 3a6 6 0 0 0-3.4 10.9c.4.3.7.9.7 1.4v.2h5.4v-.2c0-.5.3-1.1.7-1.4A6 6 0 0 0 12 3Z" />
+      <path d="M9.9 18.5h4.2M10.6 21h2.8" />
+      {/* 中间的四角星 = 模型 */}
+      {/* 四角星用凹边（C 曲线把腰往里收）：直线菱形在 18px 下读成一个点的。 */}
+      <path
+        d="M12 5.6C12.5 8.3 13.7 9.5 16.4 10C13.7 10.5 12.5 11.7 12 14.4C11.5 11.7 10.3 10.5 7.6 10C10.3 9.5 11.5 8.3 12 5.6Z"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
+  );
 }
 
 export function Composer({
@@ -50,10 +98,24 @@ export function Composer({
   disabled = false,
   disabledReason = null,
   generating = false,
+  onDraft,
+  onStageImage,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  /** 「帮我回复」正在等模型 —— 那一刻灯泡转圈，避免连点发两次请求。 */
+  const [drafting, setDrafting] = useState(false);
+  /**
+   * 已经落盘、等着随下一句发出去的图。
+   *
+   * `preview` 是本地 object URL：缩略图立刻能看，不必再向后端读一次。
+   * 发送或撤销时要 `revokeObjectURL`，否则这些 blob 会一直留在内存里。
+   */
+  const [pending, setPending] = useState<{ image: StagedImageDto; preview: string }[]>([]);
+  const [staging, setStaging] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   /**
    * IME 组字标志（fcitx5 / ibus 等，Linux + Tauri 走 WebKit2GTK）。
    * 中文输入法确认候选词的那颗 Enter 也会到达 onKeyDown；若不拦住，拼音
@@ -128,20 +190,76 @@ export function Composer({
   // 输入框只在「发送中」那一刻锁住，等 ack 回来就解锁 —— 模型回答期间**不
   // 锁**：所有者要的就是「一旦有输入就立马变回 →」，锁住就没有「有输入」
   // 这回事了。
-  const canSend = !disabled && !sending && hasText;
+  // 有图没字也算一句话（贴张图递过去）。
+  const canSend = !disabled && !sending && (hasText || pending.length > 0);
 
   // 模型在忙、输入框是空的 —— 「没东西可发，正在等它写完」。一旦有字就回到
   // 箭头（灰色），因为用户确实有东西要发。
   const showSpinner = generating && !hasText && !sending;
   const busyTint = generating || sending;
 
+  /**
+   * 贴图：粘贴、拖放、选择文件都走这里。
+   *
+   * 一张失败不影响其余：能贴几张贴几张，失败的逐条说出来 —— 静默丢掉会让用户以为
+   * 图已经附在那句话上了。
+   */
+  const acceptFiles = async (files: File[]) => {
+    if (!onStageImage || files.length === 0) return;
+    setStaging(true);
+    setAttachError(null);
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) {
+        setAttachError(`${file.name} 不是图片`);
+        continue;
+      }
+      try {
+        const image = await onStageImage(file);
+        const preview = URL.createObjectURL(file);
+        setPending((prev) => [...prev, { image, preview }]);
+      } catch (e) {
+        setAttachError(`贴图失败：${String(e)}`);
+      }
+    }
+    setStaging(false);
+  };
+
+  const removePending = (path: string) => {
+    setPending((prev) => {
+      const target = prev.find((item) => item.image.path === path);
+      if (target) URL.revokeObjectURL(target.preview);
+      return prev.filter((item) => item.image.path !== path);
+    });
+  };
+
+  // 输入框里有字时不提供草稿：那是「补完」，不是「帮我回复」——
+  // 而悄悄覆盖用户已经写下的半句话，比不给这个按钮更糟。
+  const canDraft = Boolean(onDraft) && !disabled && !sending && !drafting && !hasText;
+
+  const askDraft = async () => {
+    if (!onDraft || !canDraft) return;
+    setDrafting(true);
+    try {
+      const next = await onDraft();
+      if (next) {
+        setText(next);
+        textareaRef.current?.focus();
+      }
+    } finally {
+      setDrafting(false);
+    }
+  };
+
   const submit = async () => {
-    if (!canSend) return;
+    if (!canSend && pending.length === 0) return;
     const body = text;
+    const images = pending.map((item) => item.image);
     setText("");
+    setPending([]);
+    for (const item of pending) URL.revokeObjectURL(item.preview);
     setSending(true);
     try {
-      await onSend(body);
+      await onSend(body, images);
     } finally {
       setSending(false);
       textareaRef.current?.focus();
@@ -182,7 +300,41 @@ export function Composer({
             </ul>
           </div>
         )}
-        <div className="flex items-end gap-2.5 rounded-lg border bg-muted/30 p-2 pl-3">
+        {/* 待发的图：放在输入行上方，缩略图最直观 —— 用户要能确认「贴的是这张」。 */}
+        {pending.length > 0 ? (
+          <div className="mb-2 flex flex-wrap gap-2" data-testid="pending-images">
+            {pending.map((item) => (
+              <div key={item.image.path} className="relative">
+                <img
+                  src={item.preview}
+                  alt="待发送的图片"
+                  className="h-16 w-16 rounded-md border border-border/60 object-cover"
+                />
+                <button
+                  type="button"
+                  aria-label="移除这张图"
+                  onClick={() => removePending(item.image.path)}
+                  className="absolute -right-1.5 -top-1.5 rounded-full border border-border bg-background p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div
+          className="flex items-end gap-2.5 rounded-lg border bg-muted/30 p-2 pl-3"
+          onDragOver={(e) => {
+            if (!onStageImage) return;
+            e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (!onStageImage) return;
+            e.preventDefault();
+            void acceptFiles(Array.from(e.dataTransfer.files));
+          }}
+        >
           <Textarea
             ref={textareaRef}
             value={text}
@@ -233,16 +385,97 @@ export function Composer({
                 composingRef.current = false;
               }, 0);
             }}
+            onPaste={(e) => {
+              if (!onStageImage) return;
+              const files = Array.from(e.clipboardData.files).filter((f) =>
+                f.type.startsWith("image/"),
+              );
+              if (files.length === 0) return;
+              // 粘贴图片时不把文件名之类的文本也塞进输入框。
+              e.preventDefault();
+              void acceptFiles(files);
+            }}
             onBlur={() => {
               // 组字中途失焦（切输入法 / 切窗口）可能收不到 compositionend，
               // 不复位会让之后的 Enter 一直发不出去。
               composingRef.current = false;
             }}
             disabled={disabled || sending}
-            placeholder={disabled ? "还没有进入世界" : "输入消息，Enter 发送 · Shift+Enter 换行"}
+            placeholder={
+              disabled
+                ? "还没有进入世界"
+                : isAndroidPlatform()
+                  ? // 手机键盘没有 Shift，「Shift+Enter 换行」在这里是句假话。
+                    "输入消息"
+                  : "输入消息，Enter 发送 · Shift+Enter 换行"
+            }
+            /*
+              手机软键盘的回车键画成什么：`send` 让系统把右下角那颗键画成
+              发送。不写这一条时安卓给的是「换行」，用户在键盘上找不到发送 ——
+              得先收起键盘再去点输入框右边那颗箭头。
+            */
+            enterKeyHint="send"
             rows={1}
             className="flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 min-h-6"
           />
+          {onStageImage ? (
+            <>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                data-testid="image-input"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  // 清空，否则同一个文件选第二次不触发 change。
+                  e.target.value = "";
+                  void acceptFiles(files);
+                }}
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="添加图片"
+                title="添加图片：也可以直接粘贴"
+                onClick={() => fileRef.current?.click()}
+                disabled={disabled || sending || staging}
+              >
+                {staging ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin text-muted-foreground" />
+                ) : (
+                  <ImagePlus className="h-4 w-4 text-muted-foreground" />
+                )}
+              </Button>
+            </>
+          ) : null}
+          {onDraft ? (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              onClick={() => void askDraft()}
+              disabled={!canDraft}
+              data-testid="draft-button"
+              aria-label="帮我回复"
+              title={
+                hasText
+                  ? "输入框为空时才可用（不清空已经写下的内容）"
+                  : "帮我回复：由对话模型写一句，填进输入框"
+              }
+            >
+              {drafting ? (
+                <LoaderCircle
+                  className="h-4 w-4 animate-spin text-muted-foreground"
+                  data-testid="draft-spinner"
+                />
+              ) : (
+                <AiBulbIcon className="size-5 text-foreground/70" />
+              )}
+            </Button>
+          ) : null}
           <Button
             size="icon"
             onClick={() => void submit()}
@@ -264,6 +497,11 @@ export function Composer({
             )}
           </Button>
         </div>
+        {attachError ? (
+          <p role="alert" className="text-xs text-destructive mt-1.5">
+            {attachError}
+          </p>
+        ) : null}
         {disabled && disabledReason ? (
           <p className="text-xs text-destructive mt-1.5">{disabledReason}</p>
         ) : null}

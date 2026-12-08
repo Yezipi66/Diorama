@@ -397,6 +397,9 @@ pub struct ChatArgs {
     /// time is exactly how a stored preference gets silently ignored. The flag
     /// wins — it is an override for one process, which is what a flag is for.
     pub window: Option<usize>,
+    /// StateLLM 静默触发的轮数阈值。缺省取
+    /// [`crate::config::STATE_LLM_QUIET_ROUNDS`]；测试可设为 1 让结算每轮触发。
+    pub state_quiet_rounds: Option<u32>,
     /// Database path override.
     pub store: Option<String>,
     /// Where to append a readable record of every extraction, if anywhere.
@@ -430,6 +433,35 @@ pub struct MultiCharSpec {
     pub health: HealthStatus,
 }
 
+impl MultiCharSpec {
+    /// `--characters` 的一格：`id@realm:zone:scene[:detail]`。
+    ///
+    /// 没有位置（或位置不是一个地点）时只写 id —— 空位置不等于一个地点。
+    pub fn to_arg(&self) -> String {
+        format_character_spec(self.character_id.as_str(), Some(&self.position))
+    }
+}
+
+/// 把「谁、在哪」写成 `--characters` 的一格。
+///
+/// 放在这里而不是调用方各自拼：导入新角色、重启引擎与命令行用的是**同一个**
+/// 格式，两处各拼一遍就会有一处忘了带位置。
+#[must_use]
+pub fn format_character_spec(
+    character_id: &str,
+    position: Option<&CharacterPosition>,
+) -> String {
+    let Some(position) = position.filter(|p| p.is_placed()) else {
+        return character_id.to_owned();
+    };
+    let mut place = format!("{}:{}:{}", position.realm, position.zone, position.scene);
+    if let Some(detail) = &position.detail {
+        place.push(':');
+        place.push_str(detail.as_str());
+    }
+    format!("{character_id}@{place}")
+}
+
 impl ChatArgs {
     /// Parse `chat`'s arguments (everything after the subcommand).
     ///
@@ -443,6 +475,7 @@ impl ChatArgs {
         let mut session: Option<String> = None;
         let mut new_story = false;
         let mut window: Option<String> = None;
+        let mut state_quiet_rounds: Option<String> = None;
         let mut store: Option<String> = None;
         let mut dump: Option<String> = None;
         let mut dump_chat: Option<String> = None;
@@ -464,6 +497,10 @@ impl ChatArgs {
                 "--user" => user = Some(crate::value_after(args, i, "--user")?),
                 "--session" => session = Some(crate::value_after(args, i, "--session")?),
                 "--window" => window = Some(crate::value_after(args, i, "--window")?),
+                "--state-quiet-rounds" => {
+                    state_quiet_rounds =
+                        Some(crate::value_after(args, i, "--state-quiet-rounds")?)
+                }
                 "--store" => store = Some(crate::value_after(args, i, "--store")?),
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
                 "--dump-chat" => {
@@ -606,6 +643,13 @@ impl ChatArgs {
             session,
             new_story,
             window,
+            state_quiet_rounds: state_quiet_rounds
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<u32>())
+                .transpose()
+                .map_err(|e| AppError::Usage(format!("--state-quiet-rounds: {e}")))?,
             store,
             dump,
             dump_chat,
@@ -871,6 +915,152 @@ const HISTORY_CHANGED_NOTE: &str = "history-changed";
 /// path that comes back around (a command, a failed round, a normal round)
 /// clears it without having to remember to. A command is not a round: it
 /// never sets busy in the first place.
+/// 附件声明行的前缀。`\u{1}` 是控制字符，用户在输入框里打不出来，所以它不会
+/// 与正常发言、斜杠命令或任何协议行撞车。
+///
+/// 一条声明带一张图；多张图就是连续多行。声明本身**不是发言**：不写库、不推进
+/// 轮次、不触发任何计数 —— 它只是把图挂到「下一条用户发言」上。
+const ATTACH_PREFIX: &str = "\u{1}attach ";
+
+/// `\u{1}attach` 后面那一段 JSON 的形状。
+///
+/// 路径是**相对世界目录**的；这里同时拒绝绝对路径与 `..`，因为声明来自前端进程
+/// 边界之外，不能假设它守规矩。
+#[derive(Debug, serde::Deserialize)]
+struct AttachLine {
+    path: String,
+    sha256: String,
+    #[serde(default = "default_image_media_type")]
+    media_type: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+fn default_image_media_type() -> String {
+    "image/png".to_string()
+}
+
+impl AttachLine {
+    /// 变成存储层要的形状；路径不合规时返回原因。
+    fn into_new_attachment(self) -> Result<dio_core::transcript::NewAttachment, String> {
+        let path = self.path.replace('\\', "/");
+        if path.is_empty() {
+            return Err("路径为空".to_string());
+        }
+        if path.starts_with('/') || path.contains(':') || path.split('/').any(|p| p == "..") {
+            return Err(format!("路径必须是世界内的相对路径：{}", self.path));
+        }
+        Ok(dio_core::transcript::NewAttachment {
+            path,
+            sha256: self.sha256,
+            media_type: self.media_type,
+            width: self.width,
+            height: self.height,
+        })
+    }
+}
+
+/// 回答进度（`@phase <character_id> <gender> <kind> [detail]`）。
+///
+/// 2026-12-08 安卓现场：一句话发出去，角色要先查自己的状态、看看周围，再
+/// 开口；中间几轮工具调用屏幕上只有三个点，限流重试时更是什么都没有，用户
+/// 只觉得角色「怎么也回答不出来」。这一行把进度说出来，由前端翻成故事里的
+/// 话（「我环顾四周…」），从不把工具名给人看。
+///
+/// | kind | detail | 何时 |
+/// |---|---|---|
+/// | `start` | — | 刚选中说话人 |
+/// | `recall` | — | 检索记忆 |
+/// | `tool` | 工具名 [对方性别] | 执行一次工具调用；打量某人时带上那人卡上的性别，前端用他/她/TA |
+/// | `compose` | — | 工具结果回来后，再请求一次模型 |
+/// | `retry` | `n/max 等待毫秒 原因` | 传输层退避重试前 |
+/// | `error` | 原因 | 这一轮请求最终失败 |
+///
+/// `gender` 是卡上的性别（`female`/`male`/`neutral`/`unspecified`），前端
+/// 按它挑开场那句。
+const PHASE: &str = "@phase";
+
+fn gender_key(gender: &dio_core::character_card::Gender) -> &'static str {
+    use dio_core::character_card::Gender;
+    match gender {
+        Gender::Female => "female",
+        Gender::Male => "male",
+        Gender::Neutral => "neutral",
+        Gender::Unspecified => "unspecified",
+    }
+}
+
+/// 进度行里「对方」的性别：只有打量某人（`observe_target`）说到别人。
+/// 对方是玩家就用玩家卡的性别，是在场角色就用那张卡的；认不出就不带。
+fn phase_target_gender(
+    call: &crate::tool_call::ToolCall,
+    user: &CharacterId,
+    persona_gender: &'static str,
+    characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+) -> Option<&'static str> {
+    if call.name != "observe_target" {
+        return None;
+    }
+    let target = call.arg_str("target_id")?.trim();
+    if target == user.as_str() {
+        return Some(persona_gender);
+    }
+    characters
+        .iter()
+        .find(|(id, _, _, _)| id.as_str() == target)
+        .map(|(_, card, _, _)| gender_key(&card.core.gender))
+}
+
+/// 给人看的失败原因：短、中文、不带任何提供方原文（原文可能回显请求）。
+pub(crate) fn chat_error_label(error: &dio_llm::ChatModelError) -> String {
+    use dio_llm::ChatModelError as E;
+    match error {
+        E::Rejected { status: Some(429), .. } => "限流（HTTP 429）".to_owned(),
+        E::Rejected { status: Some(s), .. } if *s >= 500 => format!("服务端出错（HTTP {s}）"),
+        E::Rejected { status: Some(s), .. } => format!("请求被拒（HTTP {s}）"),
+        E::Rejected { status: None, .. } => "请求被拒".to_owned(),
+        E::Transport(_) => "网络中断或超时".to_owned(),
+        E::EmptyReply => "模型返回了空回复".to_owned(),
+        E::ReasoningOnly => "模型只返回了思考过程".to_owned(),
+        E::MalformedReply(_) => "回复格式无法解析".to_owned(),
+        E::NotConfigured => "对话模型未配置".to_owned(),
+        E::Busy { .. } => "并发已满".to_owned(),
+        _ => "未知错误".to_owned(),
+    }
+}
+
+/// 回复里是不是混进了提示词：点名了某个工具，或者写出了提示的套话。
+///
+/// 只认机器味的东西：工具名（全是 ASCII 下划线词，角色台词里不会自然出现）
+/// 和几句只有提示词才会说的话。宁可漏判，不可误判 —— 误判的代价是重说一次。
+pub(crate) fn leaks_prompt(text: &str, tool_names: &[&str]) -> bool {
+    const PROMPT_TELLS: &[&str] = &[
+        "请根据以下场景",
+        "现在请你作为",
+        "调用工具",
+        "工具调用",
+        "角色卡不在这段提示",
+        "这段提示",
+    ];
+    tool_names.iter().any(|name| text.contains(name))
+        || PROMPT_TELLS.iter().any(|tell| text.contains(tell))
+}
+
+/// 去掉混进提示词的段落；全被去掉就返回空串（由调用方当沉默处理）。
+pub(crate) fn drop_leaked_paragraphs(text: &str, tool_names: &[&str]) -> String {
+    text.split('\n')
+        .filter(|line| !leaks_prompt(line, tool_names))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// 第二次机会的说明，专给「把提示词说出来了」那一种失败。
+const LEAK_RETRY_NOW: &str = "你上一次的输出复述了系统说明，没有作为角色回应。现在只输出你作为角色此刻说的话和动作：不要提到任何工具、规则、提示或格式，不要复述对话记录。";
+
 const BUSY_ON: &str = "@busy 1";
 const BUSY_OFF: &str = "@busy 0";
 
@@ -1858,6 +2048,28 @@ fn heard_when_user_spoke(
     }
 }
 
+/// 这个角色能不能回答本轮这句用户话。
+///
+/// 新说的话按「说出时谁在场」判（[`heard_when_user_spoke`]）。**重答一句旧话**
+/// （`/retry`、`/edit`、`/continue`）按「此刻谁在场」判：那句话的位置是旧的，
+/// 按它判，之后才到场的人永远进不了池子 —— owner 2026-12-08 实测：米迦勒
+/// 已经和用户同场，重发 / 接着说仍然只得到「此刻没有可回应的角色」。用户按
+/// 重发就是在此刻把这句话再说一遍，所以听众是此刻在场的人；当时听见、后来
+/// 离开的人不再接话（owner 认可这个代价）。
+fn can_answer_line(
+    rejudge_now: bool,
+    character: &CharacterId,
+    user_turn: Option<&dio_core::transcript::TurnRecord>,
+    trail: Option<&dio_core::memory::SceneTrail>,
+    player_pos: Option<&CharacterPosition>,
+    listener: Option<&CharacterPosition>,
+) -> bool {
+    if rejudge_now {
+        return dio_core::session::position::hears_now(player_pos, listener);
+    }
+    heard_when_user_spoke(character, user_turn, trail, player_pos, listener)
+}
+
 /// The `@note` text for a round nobody answered, if that round ended because
 /// the candidate pool was empty and the user asked for the notice.
 ///
@@ -2012,6 +2224,7 @@ where
         ))
     })?;
     let persona_name = persona.card.core.name.clone();
+    let persona_gender = gender_key(&persona.card.core.gender);
 
     let resolved = resolve_session(&repo, args)?;
     let created_world =
@@ -2291,10 +2504,16 @@ where
     //    the bind loop above has just written. That table is the world's
     //    own record of who is in it.
     //  * the **player** — `args.user`, the persona the human side speaks
-    //    as. The player is not in `character_states`, and must not be put
-    //    there: that table records health, position, interior and mood, and
-    //    the player has none of those. The player is the narrator's voice,
-    //    heard by everybody.
+    //    as. The player is the narrator's voice, heard by everybody.
+    //
+    //    The player **does** hold a row in `character_states` (#72 ruling):
+    //    health plus a seeded position, written a few lines above, and
+    //    `/move` moves it. What keeps the player out of rotation is
+    //    structural, not a filter — settlement's candidate list is the
+    //    characters bound by the argv table, and the player was never in
+    //    it. So this comment must not be read as "the player has no
+    //    state": the state panel shows health and position for the player
+    //    precisely because those two rows exist.
     //
     //  The card directory is **not** the cast. It holds every character
     //  anybody ever wrote down, and a system prompt carrying a map of the
@@ -2624,7 +2843,19 @@ where
         .collect();
     let name_resolver = crate::display::resolver_from(cast_names);
 
-    let leaving = loop {
+    //  本轮「已经声明、但还没挂到发言上」的图。
+    //
+    //  放在 loop 外：声明行与它对应的那句发言之间可能隔着别的行（甚至是别的
+    //  命令），图要一直等到真正的发言出现。命令不消费它 —— 贴了图又敲 `/status`
+    //  的人，图还应该挂在他接下来那句话上。
+    let mut pending_attachments: Vec<dio_core::transcript::NewAttachment> = Vec::new();
+
+    //  重启后提案可能仍占着这一回合。第一次回到等待输入时把它报出来，宿主才
+    //  知道要暂停、要指路到提案面板；否则界面看起来能输入，而引擎每次都拒绝。
+    //  放在 `@busy 0` 之后：宿主读线程此时已经接上，启动横幅那几行可能已经错过。
+    let mut startup_announced = false;
+
+    let leaving = 'outer: loop {
         crate::interrupt::arm();
 
         //  Back to waiting for the next line: whatever the last round did,
@@ -2632,6 +2863,15 @@ where
         //  command, a failed round and a finished round all clear it the same
         //  way — there is no path out of the body that skips this line.
         writeln!(out, "{BUSY_OFF}").map_err(io_failed)?;
+        if !startup_announced {
+            startup_announced = true;
+            let store = crate::card_pending::PendingStore::new(args.cards.as_str());
+            if let Some(held) = crate::card_gate::active(&store, &resolved.session)
+                .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+            {
+                writeln!(out, "{}", crate::card_gate::proposal_line(&held)).map_err(io_failed)?;
+            }
+        }
         let line = match source.next_line(PROMPT, out).map_err(io_failed)? {
             Spoken::Line(line) => line,
             Spoken::EndOfInput => {
@@ -2644,6 +2884,39 @@ where
             },
         };
         let said = line.trim();
+
+        //  车卡提案占住这一回合时，引擎不接受新输入。唯一的例外是宿主发来的
+        //  恢复行（保存或拒绝）—— 它不是用户发言，不写用户行。提案的正本在
+        //  `.pending/`，所以重启后也能判出「这一回合还停着」。
+        let pending_store = crate::card_pending::PendingStore::new(args.cards.as_str());
+        let held_before = crate::card_gate::active(&pending_store, &resolved.session)
+            .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?;
+        if held_before.is_some() && !said.starts_with(crate::card_gate::RESOLVE_PREFIX) {
+            writeln!(out, "@note 角色卡提案待处理，保存或拒绝提案后恢复对话。").map_err(io_failed)?;
+            continue;
+        }
+        let known_proposals: std::collections::HashSet<String> = held_before
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+
+        //  附件声明：`\u{1}attach {json}`。不是发言 —— 不写库、不推进轮次，
+        //  只是把图暂存到下一条用户发言上。解析失败只说一句并丢掉这一行：
+        //  一张图挂错了比丢掉更糟（那会让模型看见一张用户没打算发的图）。
+        if let Some(payload) = said.strip_prefix(ATTACH_PREFIX) {
+            match serde_json::from_str::<AttachLine>(payload) {
+                Ok(parsed) => match parsed.into_new_attachment() {
+                    Ok(attachment) => pending_attachments.push(attachment),
+                    Err(why) => {
+                        writeln!(out, "附件未接受：{why}").map_err(io_failed)?;
+                    }
+                },
+                Err(e) => {
+                    writeln!(out, "附件声明无法解析：{e}").map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
 
         if said == QUIT_COMMAND {
             break Leaving::Quit;
@@ -2735,6 +3008,7 @@ where
                 at_seq,
             )
             .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
+            let _ = repo.note_state_change(&resolved.session);
             writeln!(out, "→ {target} 移动成功").map_err(io_failed)?;
             continue;
         }
@@ -2774,6 +3048,7 @@ where
                     at_seq,
                 )
                 .map_err(|e| AppError::Turn(format!("cannot record heal history: {e}")))?;
+                let _ = repo.note_state_change(&resolved.session);
             }
             // Sync director rotation: non-communicative characters removed, communicative characters added back
             if dio_core::session::position::is_communicative(health) {
@@ -2832,6 +3107,7 @@ where
                         ) {
                             eprintln!("⚠ 无法记录状态历史: {e}");
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
 
                     // Sync director rotation
@@ -3234,6 +3510,146 @@ where
             continue;
         }
 
+        // 跨角色状态提议的审核命令。
+        //  `/state pending` 列出；`/state approve <id> [新值]` 允许（可改值）；
+        //  `/state reject <id>` 拒绝。允许时直接用提议带的 after 值落地，
+        //  不经过 StateLLM —— 这是主人裁决，模型只负责提议。
+        if said == "/state" || said == "/state pending" {
+            let pending = repo
+                .list_pending_state_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审核提议: {e}")))?;
+            if pending.is_empty() {
+                writeln!(out, "（没有待审核的状态提议）").map_err(io_failed)?;
+            } else {
+                writeln!(out, "━━━ 待审核状态提议 ━━━").map_err(io_failed)?;
+                for q in &pending {
+                    writeln!(out, "#{} {} → {} / {}：{} → {}（提议人 {}）", q.id,
+                        q.proposed_by, q.target_id, q.field, q.before_value,
+                        q.after_value, q.reason).map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = said.strip_prefix("/state approve ") {
+            let mut parts = rest.splitn(2, ' ');
+            let id = crate::slash::parse_id(parts.next().unwrap_or(""))
+                .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;
+            let edited = parts.next().map(str::trim).filter(|s| !s.is_empty());
+            let pending = repo
+                .list_pending_state_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审核提议: {e}")))?;
+            let Some(q) = pending.into_iter().find(|x| x.id == id) else {
+                writeln!(out, "（没有编号 {} 的提议）", id).map_err(io_failed)?;
+                continue;
+            };
+            let after = edited.unwrap_or(&q.after_value).to_string();
+            let target = dio_core::session::CharacterId::new(&q.target_id);
+            let reason = format!("主人批准状态提议 #{}：{}", q.id, q.reason);
+            let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+            match q.field.as_str() {
+                "health" => {
+                    let health = crate::chat_tools::parse_health_status(&after).ok_or_else(|| {
+                        AppError::Turn(format!("无效健康值：{after}"))
+                    })?;
+                    kernel.set_health(&target, health)
+                        .map_err(|e| AppError::Turn(format!("无法设置健康：{e}")))?;
+                    repo.save_character_state(&resolved.session, &target, None, Some(health))
+                        .map_err(|e| AppError::Turn(format!("无法保存健康：{e}")))?;
+                    if let Ok(pos) = kernel.position(&target) {
+                        repo.append_state_history_at(
+                            &resolved.session, &target, health, &pos, &reason, at_seq,
+                        ).map_err(|e| AppError::Turn(format!("无法记录状态历史：{e}")))?;
+                    }
+                    if dio_core::session::position::is_communicative(health) {
+                        director.add_character(target.clone());
+                    } else {
+                        director.remove_character(&target);
+                    }
+                }
+                "position" => {
+                    let parts: Vec<&str> = after.split('/').collect();
+                    if parts.len() < 3 || parts.iter().take(3).any(|p| p.trim().is_empty()) {
+                        writeln!(out, "（位置须写成 界/域/场 或 界/域/场/处）").map_err(io_failed)?;
+                        continue;
+                    }
+                    let mut pos = CharacterPosition::new(parts[0], parts[1], parts[2]);
+                    if parts.len() == 4 {
+                        pos = pos.with_detail(parts[3]);
+                    }
+                    kernel.set_position(&target, pos.clone())
+                        .map_err(|e| AppError::Turn(format!("无法移动：{e}")))?;
+                    repo.save_character_state(&resolved.session, &target, Some(&pos), None)
+                        .map_err(|e| AppError::Turn(format!("无法保存位置：{e}")))?;
+                    let health = kernel.health(&target)
+                        .unwrap_or(dio_core::session::position::HealthStatus::Normal);
+                    repo.append_state_history_at(
+                        &resolved.session, &target, health, &pos, &reason, at_seq,
+                    ).map_err(|e| AppError::Turn(format!("无法记录位置历史：{e}")))?;
+                }
+                _ => {
+                    writeln!(out, "（不支持的提议字段）").map_err(io_failed)?;
+                    continue;
+                }
+            }
+            let _ = repo.note_state_change(&resolved.session);
+            repo.reject_pending_state_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法清除提议：{e}")))?;
+            writeln!(out, "✓ 已批准状态提议 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+        // 交由状态模型重新审理：把提议作为 claim 写进 job payload，
+        // 由 god's-eye 判定对照对话证据后决定是否落地。
+        if let Some(rest) = said.strip_prefix("/state review ") {
+            let id = crate::slash::parse_id(rest.trim())
+                .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;
+            let pending = repo
+                .list_pending_state_changes(resolved.session.as_str())
+                .map_err(|e| AppError::Turn(format!("无法读取待审核提议: {e}")))?;
+            let Some(q) = pending.into_iter().find(|x| x.id == id) else {
+                writeln!(out, "（没有编号 {} 的提议）", id).map_err(io_failed)?;
+                continue;
+            };
+            let proposal = crate::state_llm::StateProposal {
+                target: q.target_id.clone(),
+                status: q.after_value.clone(),
+                reason: q.reason.clone(),
+                field: q.field.clone(),
+            };
+            let transcript = current_turns(&repo, &resolved.session).unwrap_or_default();
+            let mut payload = state_settlement_payload(
+                &resolved.session, &characters, &transcript,
+            );
+            payload["proposal"] = serde_json::to_value(&proposal)
+                .unwrap_or(serde_json::Value::Null);
+            match bg_queue.as_mut() {
+                Some(queue) => {
+                    if let Err(e) = queue.submit(
+                        dio_bg_queue::JobKind::StateLlm, payload,
+                        Some(settings.state_max_retries),
+                    ) {
+                        writeln!(out, "（提交状态模型审理失败：{e}）").map_err(io_failed)?;
+                        continue;
+                    }
+                    let _ = repo.note_state_change(&resolved.session);
+                    repo.reject_pending_state_change(resolved.session.as_str(), id)
+                        .map_err(|e| AppError::Turn(format!("无法清除提议：{e}")))?;
+                    writeln!(out, "✓ 已交由状态模型审理提议 #{}", id).map_err(io_failed)?;
+                }
+                None => {
+                    writeln!(out, "（本会话没有状态模型队列，无法审理）").map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = said.strip_prefix("/state reject ") {
+            let id = crate::slash::parse_id(rest.trim())
+                .map_err(|e| AppError::Turn(format!("无效的提议编号：{}", e.message())))?;
+            repo.reject_pending_state_change(resolved.session.as_str(), id)
+                .map_err(|e| AppError::Turn(format!("无法驳回提议：{e}")))?;
+            writeln!(out, "✗ 已驳回状态提议 #{}", id).map_err(io_failed)?;
+            continue;
+        }
+
         if said == "/pending" {
             let pending = repo
                 .list_pending_map_changes(resolved.session.as_str())
@@ -3369,6 +3785,71 @@ where
         //  only drives the round. `None` means "an ordinary turn": the user's
         //  line is written and answered as usual.
         let mut redone: Option<(String, TurnId)> = None;
+        //  这一轮是不是在**重答**一句旧话（`/retry`、`/edit`、`/continue`）。
+        //  是的话，谁听得见按此刻的站位判，见 [`can_answer_line`]。提案恢复行
+        //  不算：它接的是同一刻还没答完的那一轮。
+        let mut rejudge_now = false;
+
+        //  提案恢复后的两个调度指令。都只活这一回合：
+        //  `forced_speaker` 用于保存导演提案后由新角色答这一回合；
+        //  `director_retry` 用于拒绝导演提案后把导演再叫起来，换一套提示词、
+        //  从在场的人里选，并且不再给它创建角色的工具。
+        let mut forced_speaker: Option<CharacterId> = None;
+        let mut director_retry = false;
+        //  导演本回合还能不能提「加人」。owner 定：一个用户回合只有一次；提过就收走，
+        //  被拒之后重新选人时也不给回来 —— 否则「这一场缺人」会变成绕过选人的后门。
+        let mut card_request_available = settings.card_tool_enabled;
+
+        //  宿主在提案保存 / 拒绝之后发来的恢复行。它不是用户发言：复用那条还没
+        //  被回答的用户行（`redone`），不写新行、不新增用户回合。
+        if let Some(resolve) = crate::card_gate::Resolve::from_line(said) {
+            // 命令先改提案文件、再发恢复行，所以到这里提案已经不在 `.pending/` 了。
+            // 只剩另一张提案占着时才拒绝恢复 —— 那说明这一回合还没等到它的结论。
+            match crate::card_gate::active(&pending_store, &resolved.session)
+                .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+            {
+                None => {
+                    let round = match latest_round(&repo, &resolved.session)
+                        .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
+                    {
+                        RoundLookup::Found(round) => round,
+                        RoundLookup::Empty | RoundLookup::Refused(_) => {
+                            writeln!(out, "@note 没有等待回答的回合，提案恢复未生效。")
+                                .map_err(io_failed)?;
+                            continue;
+                        }
+                    };
+                    let Some(user_turn_id) = round.user_turn_id.as_ref() else {
+                        writeln!(out, "@note 没有等待回答的用户发言，提案恢复未生效。")
+                            .map_err(io_failed)?;
+                        continue;
+                    };
+                    let body = repo
+                        .turn(&TurnId::new(user_turn_id))
+                        .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
+                        .body;
+                    writeln!(out).map_err(io_failed)?;
+                    writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+                    redone = Some((body, TurnId::new(user_turn_id)));
+                    //  提案把这一回合的创建权用掉了：角色来源也不能在恢复之后
+                    //  再提第二张 —— owner 定一个用户回合只有一次。
+                    if resolve.caller != crate::card_gen::ProposalCaller::User {
+                        card_request_available = false;
+                    }
+                    if resolve.caller == crate::card_gen::ProposalCaller::Director {
+                        if resolve.saved {
+                            forced_speaker = resolve.new_character_id.map(CharacterId::new);
+                        } else {
+                            director_retry = true;
+                        }
+                    }
+                }
+                _ => {
+                    writeln!(out, "@note 提案已不在等待，恢复行未生效。").map_err(io_failed)?;
+                    continue;
+                }
+            }
+        }
 
         //  /edit <text> — rewrite the last round.
         //
@@ -3426,6 +3907,10 @@ where
                     writeln!(out).map_err(io_failed)?;
                     writeln!(out, "@note {HISTORY_CHANGED_NOTE}").map_err(io_failed)?;
                     writeln!(out, "已改写这一轮。").map_err(io_failed)?;
+                    //  接着就要把这一轮重新说一遍，所以在这里置忙：不置忙的话
+                    //  从「已改写」到第一句台词之间，界面看上去是空闲的，那颗
+                    //  按钮还能再点一次 —— 连点两次就是两轮。
+                    writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                     report_invalidation(out, &outcome.invalidation)?;
                     report_stranded(out, &outcome.stranded)?;
                     //  The rewritten line is this turn's input. No `continue`:
@@ -3433,6 +3918,7 @@ where
                     //  user has to ask a second time to be answered is a
                     //  rewrite that did not do its job.
                     redone = Some((rest.to_owned(), TurnId::new(outcome.user_turn_id)));
+                    rejudge_now = true;
                 }
                 Err(e) => {
                     writeln!(out, "改写失败：{e}").map_err(io_failed)?;
@@ -3493,16 +3979,71 @@ where
                     writeln!(out).map_err(io_failed)?;
                     writeln!(out, "@note {HISTORY_CHANGED_NOTE}").map_err(io_failed)?;
                     writeln!(out, "已重发这一轮。").map_err(io_failed)?;
+                    //  同 `/edit`：这一轮马上要重新说一遍，先置忙。
+                    writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
                     report_invalidation(out, &outcome.invalidation)?;
                     report_stranded(out, &outcome.stranded)?;
                     //  Same as `/edit`: the round is spoken again right away.
                     redone = Some((body, TurnId::new(outcome.user_turn_id)));
+                    rejudge_now = true;
                 }
                 Err(e) => {
                     writeln!(out, "重发失败：{e}").map_err(io_failed)?;
                     continue;
                 }
             }
+        }
+
+        //  /continue — 不新增一句用户话，让角色接着往下说。
+        //
+        //  与 `/retry` 的两处不同，都是刻意的：
+        //
+        //  * **不撤回上一段回答**。`/retry` 是「这段答得不对，重来」；`/continue`
+        //    是「这段还没说完 / 想再听下去」，撤掉等于把要接着的东西删掉。
+        //  * **不写一条新的用户话**。用户什么都没说，库里就不该多一行
+        //    `UserMessage`；否则上下文窗口会看到一句他没说过的话，而那一轮的
+        //    「你这个回合说了什么」也就成了假话。
+        //
+        //  复用上一轮那条用户话的 id（`redone`）就够了：模型拿到的是同一句话，
+        //  只是这次没有撤回，新台词接在后面。谁能接话按**此刻**在场判（见
+        //  [`can_answer_line`]）：那句话之后才到场的人也能接着往下说。
+        //
+        //  轮次照常 +1（`round_counted` 那段与普通回合同一条路径）：一轮对话真的
+        //  发生了 ——「有人说了一轮话」和「用户打了一句话」是两件事，计数记的是
+        //  前者。
+        if said == "/continue" || said.starts_with("/continue ") {
+            if said.trim() != "/continue" {
+                writeln!(out, "用法: /continue（不带参数）").map_err(io_failed)?;
+                continue;
+            }
+            let round = match latest_round(&repo, &resolved.session)
+                .map_err(|e| AppError::Memory(format!("cannot read the last round: {e}")))?
+            {
+                RoundLookup::Found(round) => round,
+                RoundLookup::Empty => {
+                    writeln!(out, "没有可接着说的上一轮 —— 还没有说过话。").map_err(io_failed)?;
+                    continue;
+                }
+                RoundLookup::Refused(why) => {
+                    writeln!(out, "{why}").map_err(io_failed)?;
+                    continue;
+                }
+            };
+            let Some(user_turn_id) = round.user_turn_id.as_ref() else {
+                writeln!(out, "这一轮没有你的话可以接着。").map_err(io_failed)?;
+                continue;
+            };
+            let body = repo
+                .turn(&TurnId::new(user_turn_id))
+                .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
+                .body;
+            //  提示符 `> ` 没有换行，`@busy` 必须自己占一行 —— 与下面写用户话
+            //  那处同一个理由：前端按 `strip_prefix("@busy ")` 认，挤在提示符后面
+            //  就认不出来，转圈不会出现。
+            writeln!(out).map_err(io_failed)?;
+            writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+            redone = Some((body, TurnId::new(user_turn_id)));
+            rejudge_now = true;
         }
 
         //  /lore <character-id> [@file | text] — put one character back on
@@ -3949,8 +4490,13 @@ where
                 //  documents right below.
                 writeln!(out).map_err(io_failed)?;
                 writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+                //  与图片同一个事务：分开写会留下「有发言没图」或「有图没发言」。
+                let attachments = std::mem::take(&mut pending_attachments);
                 let turn_id = repo
-                    .append_turn(user_turn.take().expect("just built"))
+                    .append_turn_with_attachments(
+                        user_turn.take().expect("just built"),
+                        &attachments,
+                    )
                     .map_err(|e| AppError::Memory(format!("cannot record what you said: {e}")))?;
                 answering = Some(turn_id.clone());
                 recorded += 1;
@@ -3985,7 +4531,6 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
-
         //  The line this round is answering, and where each candidate stood
         //  **when it was said**. Both are read once per user turn, not once per
         //  selection: the trail is a history query, and repeating it inside the
@@ -4081,7 +4626,8 @@ where
                         return false;
                     }
                     let listener = kernel.position(id).ok();
-                    heard_when_user_spoke(
+                    can_answer_line(
+                        rejudge_now,
                         id,
                         user_echo.as_ref(),
                         listening_trails.get(id),
@@ -4107,7 +4653,15 @@ where
             // actually asked (i.e. every path except mention-bypass and decay).
             // Only then does a `None` result mean "the LLM failed".
             let mut director_should_have_decided = false;
-            let target_character: Option<CharacterId> = if characters.len() == 1 {
+            //  保存的提案可能只落盘、没有导入（手动路径）：那个 id 不在名册里，
+            //  不能让它凭空说话；落到普通选人。
+            let forced = forced_speaker
+                .take()
+                .filter(|id| characters.iter().any(|(cid, _, _, _)| cid == id));
+            let target_character: Option<CharacterId> = if let Some(id) = forced {
+                // 保存导演提案后，新角色已经在名册里：这一回合由它答。
+                Some(id)
+            } else if characters.len() == 1 {
                 //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
             } else if !current_mentions.is_empty() {
@@ -4178,23 +4732,26 @@ where
                     //  之后的重试也会亮回来 —— 那一格该一直亮着，直到这一次有结果。
                     writeln!(out, "{LANE_DIRECTOR} working").map_err(io_failed)?;
                     //  Stage 1d: the director gets the same card tool as the
-                    // chat LLM, but only when the switch is on and a queue is
-                    // open — otherwise the prompt must not advertise it.
-                    let card_gen = if settings.card_tool_enabled {
-                        bg_queue
-                            .as_mut()
-                            .map(|q| crate::director_llm::CardGenSubmitter {
-                                settings,
-                                cards_dir: args.cards.as_str(),
-                                session: &resolved.session,
-                                queue: q,
-                            })
+                    // chat LLM, but only when the switch is on and it has not
+                    // already asked this turn — otherwise the prompt must not
+                    // advertise it. It needs no queue: the tool stages a draft,
+                    // and a draft costs nothing.
+                    let card_gen = if card_request_available {
+                        Some(crate::director_llm::CardGenSubmitter {
+                            cards_dir: args.cards.as_str(),
+                            session: &resolved.session,
+                            available: &mut card_request_available,
+                            position: player_pos.as_ref(),
+                        })
                     } else {
                         None
                     };
-                    let decision = llm
-                        .decide(&candidates, &recent_turns, said, card_gen)
-                        .and_then(|id| {
+                    let decision = (if director_retry {
+                        llm.decide_after_rejection(&candidates, &recent_turns, said, card_gen)
+                    } else {
+                        llm.decide(&candidates, &recent_turns, said, card_gen)
+                    })
+                    .and_then(|id| {
                             if able_ids.contains(&id) {
                                 Ok(id)
                             } else {
@@ -4203,6 +4760,17 @@ where
                                 ))
                             }
                         });
+                    // 导演刚登记了一张提案：这一回合停在半空，通知宿主后回到等
+                    // 输入处。用户行已经在库里，角色行还没有 —— 这就是暂停的形状。
+                    if let Some(held) = crate::card_gate::active(&pending_store, &resolved.session)
+                        .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+                    {
+                        if !known_proposals.contains(&held.id) {
+                            writeln!(out, "{}", crate::card_gate::proposal_line(&held))
+                                .map_err(io_failed)?;
+                            continue 'outer;
+                        }
+                    }
                     match decision {
                         Ok(id) => {
                             //  心跳区：上一次请求成功了（#71）。detail 带上选中的
@@ -4380,6 +4948,12 @@ where
             director.advance_round_robin();
 
             writeln!(out, "@speaker {}", target_character.as_str()).map_err(io_failed)?;
+            let phase_head = format!(
+                "{PHASE} {} {}",
+                target_character.as_str(),
+                gender_key(&card.core.gender)
+            );
+            writeln!(out, "{phase_head} start").map_err(io_failed)?;
 
             // Perspective filtering: each character can only see dialogue from other characters in the same scene
             //
@@ -4810,7 +5384,7 @@ where
                     settings.role_anchor_unlock_turn,
                     //  The card tool is withheld here and in the native list by
                     // the same predicate, so the prompt and the wire agree.
-                    settings.card_tool_enabled,
+                    settings.card_tool_enabled && card_request_available,
                 ));
 
             //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
@@ -4885,6 +5459,7 @@ where
             // 用户门槛只对 bge 生效：e5 的平方余弦分布与 bge 的原始余弦不在
             // 同一区间，套用 bge 的门槛会让几乎所有记忆都通过，等于关掉精度
             // 优先。e5 因此沿用其独立实测门槛，不受这个设置项影响。
+            writeln!(out, "{phase_head} recall").map_err(io_failed)?;
             let bge = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_bge_from_env();
             let (embedding, threshold_override) = match bge {
                 Ok(bge) => (Ok(bge), Some(settings.semantic_recall_threshold)),
@@ -4989,7 +5564,56 @@ where
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
-            let request = ChatRequest::new(&render.rendered).with_names(&reference_names);
+            //  ── 图片 ──────────────────────────────────────────────────────────
+            //
+            //  两道闸，顺序不能反：
+            //  ① 窗口先裁 —— 更早的发言根本不在 `visible` 里，图自然也不在；
+            //  ② 再按设置筛 —— `rounds` 只是「最近多少轮以内才值得再花一次钱」，
+            //     它是**收紧**用的；上限就是窗口本身，不另写一个取小值的判断。
+            //
+            //  `visible` 与组装结果同序（同一个切点、同一道可见性闸），去掉本轮
+            //  正在回答的那条之后，它的 user 发言序号就是 `to_messages` 里 user
+            //  消息的序号 —— 图因此能挂回它当时那句话。
+            let replay_config = crate::image_input::ReplayConfig::from_settings(settings);
+            let image_root = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+            let index_turns: Vec<dio_core::transcript::TurnRecord> = visible
+                .iter()
+                .filter(|t| answering.as_ref() != Some(&t.id))
+                .cloned()
+                .collect();
+            let index_ids: Vec<dio_core::transcript::TurnId> =
+                index_turns.iter().map(|t| t.id.clone()).collect();
+            let attachments = repo
+                .attachments_for_turns(&index_ids)
+                .unwrap_or_default();
+            let mut images_by_user: Vec<(usize, Vec<dio_llm::ImagePart>)> = Vec::new();
+            for (index, items) in crate::image_input::pick_replay(
+                &index_turns,
+                &target_character,
+                replay_config,
+                &attachments,
+            ) {
+                let (images, failures) = crate::image_input::read_images(&image_root, &items);
+                if !failures.is_empty() {
+                    //  读到失败不阻断：图少了，这句话照发。但必须留痕 —— 否则模型
+                    //  会对着「看看这张」凭空猜，而用户以为它看过。
+                    eprintln!("⚠ 图片未随请求发出：{}", failures.join("；"));
+                }
+                if !images.is_empty() {
+                    images_by_user.push((index, images));
+                }
+            }
+            //  本轮贴的图挂在最后一条 user 消息上（当前输入就是最后一条）。
+            let current_images = answering
+                .as_ref()
+                .and_then(|id| repo.attachments_for_turn(id).ok())
+                .map(|items| crate::image_input::read_images(&image_root, &items).0)
+                .unwrap_or_default();
+
+            let request = ChatRequest::new(&render.rendered)
+                .with_names(&reference_names)
+                .with_images_by_user(images_by_user)
+                .with_images(current_images);
 
             //  feat/llm-tools Phase 8 fix: the dump must capture what the
             // model is actually asked each tool-loop iteration — the base
@@ -5045,6 +5669,11 @@ where
             // permanent fact about something the user never saw.
             let mut deferred_self_memory: Option<crate::chat_tools::SelfMemoryWrite> = None;
 
+            // 角色 A 提议改角色 B 的状态：只登记，回复落盘后写 pending。
+            // 与自写状态分开：提议不落地，只有主人审核后才改客观状态层。
+            let mut deferred_state_proposals: Vec<crate::chat_tools::StateProposalAction> =
+                Vec::new();
+
             // Tool call metadata accumulated across all iterations of this
             // reply, persisted with the character turn so the front-end
             // can show what tools were called.
@@ -5063,6 +5692,19 @@ where
                 // which is what the writer needs in order to say so on screen.
                 let mut forced_speech = false;
                 let mut forced_silence = false;
+                //  第二次机会是因为「把提示词说出来了」而给的（不是因为沉默）。
+                let mut leak_retry = false;
+                let leak_tool_names: Vec<String> =
+                    crate::chat_tools::chat_tool_definitions_gated(true)
+                        .into_iter()
+                        .map(|t| t.name)
+                        .chain([
+                            crate::self_write::WRITE_OWN_MEMORY.to_owned(),
+                            crate::role_world_tool::TOOL_NAME.to_owned(),
+                        ])
+                        .collect();
+                let leak_tool_names: Vec<&str> =
+                    leak_tool_names.iter().map(String::as_str).collect();
                 //  The standard protocol's bookkeeping, carried across
                 // iterations of this one reply. A provider correlates a result
                 // with its call by `tool_call_id`, so the assistant turn that
@@ -5091,7 +5733,8 @@ where
                         let mut segments = rendered.segments.clone();
                         segments.push(dio_core::render::RenderedSegment {
                             label: "director.must_speak".into(),
-                            text: MUST_SPEAK_NOW.to_owned(),
+                            text: if leak_retry { LEAK_RETRY_NOW } else { MUST_SPEAK_NOW }
+                                .to_owned(),
                             speaker: None,
                         });
                         dio_core::render::RenderedInput { segments }
@@ -5118,7 +5761,7 @@ where
                         ChatRequest::new(&rendered)
                             .with_names(&reference_names)
                             .with_tools(crate::chat_tools::chat_tool_definitions_gated(
-                                settings.card_tool_enabled,
+                                settings.card_tool_enabled && card_request_available,
                             ))
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
@@ -5137,9 +5780,32 @@ where
                     //  is directly waiting on, so it is the one that most
                     //  obviously must keep the world non-idle.
                     crate::world_activity::record_llm_activity();
-                    let reply = match model.reply(&request) {
+                    if iterations > 0 || forced_speech {
+                        writeln!(out, "{phase_head} compose").map_err(io_failed)?;
+                    }
+                    //  重试的通知在传输层的循环里发生，那时这里正阻塞在
+                    // `reply` 上；回调借 `out` 写一行进度。写失败不打断重试 ——
+                    // 进度行丢了，回复还在路上。
+                    let reply_result = {
+                        let sink = std::cell::RefCell::new(&mut *out);
+                        let notify = |n: &dio_llm::RetryNotice| {
+                            let _ = writeln!(
+                                sink.borrow_mut(),
+                                "{phase_head} retry {}/{} {} {}",
+                                n.next_attempt,
+                                n.max_attempts,
+                                n.delay.as_millis(),
+                                chat_error_label(&n.error)
+                            );
+                        };
+                        let request = request.with_retry_observer(&notify);
+                        model.reply(&request)
+                    };
+                    let reply = match reply_result {
                         Ok(r) => r,
                         Err(err) => {
+                            writeln!(out, "{phase_head} error {}", chat_error_label(&err))
+                                .map_err(io_failed)?;
                             writeln!(out, "!! {err}").map_err(io_failed)?;
                             break;
                         }
@@ -5218,8 +5884,20 @@ where
                         // guarantee holds for both. The alternative, skipping
                         // it because "the model used the protocol", is the exact
                         // assumption that leaked 240 turns once already.
-                        let cleaned =
+                        let mut cleaned =
                             crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
+                        //  2026-12-08：模型把提示词当台词说了出来（点名
+                        // get_own_state、「现在请你作为…做出回应」）。这不是一句
+                        // 能上屏的话：先给一次重说的机会；重说还漏，就只留下
+                        // 没漏的那几行，一行都不剩就按沉默处理。
+                        if !cleaned.trim().is_empty() && leaks_prompt(&cleaned, &leak_tool_names) {
+                            if !forced_speech && iterations < max_iterations {
+                                leak_retry = true;
+                                forced_speech = true;
+                                continue;
+                            }
+                            cleaned = drop_leaked_paragraphs(&cleaned, &leak_tool_names);
+                        }
                         //  A turn that was only tool calls and ran out of
                         // budget has produced **no answer**, not an empty one.
                         // Recording an empty body is refused downstream, and
@@ -5290,6 +5968,7 @@ where
                         //  the chat loop already holds.
                         cards_dir: args.cards.as_str(),
                         settings,
+                        card_request_available: &card_request_available,
                     };
                     //  One place that records "this call was answered with
                     // this text", because there are six branches below that
@@ -5310,6 +5989,11 @@ where
                         }};
                     }
                     for call in &calls {
+                        match phase_target_gender(call, &args.user, persona_gender, &characters) {
+                            Some(g) => writeln!(out, "{phase_head} tool {} {g}", call.name),
+                            None => writeln!(out, "{phase_head} tool {}", call.name),
+                        }
+                        .map_err(io_failed)?;
                         let (ok, result) = crate::chat_tools::execute_chat_tool(&mut ctx, call);
                         //  A successful self-state action is an instruction to
                         // the engine, not text for the transcript. Intercept it
@@ -5512,6 +6196,28 @@ where
                                 continue;
                             }
                         }
+                        // 跨角色状态提议：只 stage，不落地。marker 换成短 ack，
+                        // 回复落盘后才写 pending 表等主人审核。
+                        if ok {
+                            if let Some(proposal) =
+                                crate::chat_tools::parse_state_proposal_marker(
+                                    &result, &target_character,
+                                )
+                            {
+                                answer!(
+                                    true,
+                                    crate::tool_call::render_tool_result(
+                                        call, true, "（提议已记录，等待主人审核）",
+                                    )
+                                );
+                                if !deferred_state_proposals.iter().any(|x| {
+                                    x.target == proposal.target && x.field == proposal.field
+                                }) {
+                                    deferred_state_proposals.push(proposal);
+                                }
+                                continue;
+                            }
+                        }
                         answer!(ok, crate::tool_call::render_tool_result(call, ok, &result));
                     }
 
@@ -5526,6 +6232,18 @@ where
                             result: result.clone(),
                             success: *ok,
                         });
+                    }
+
+                    // 角色刚登记了一张提案：这一句不再往下生成，回合停在半空。
+                    // 宿主收到协议行后打开提案面板；保存或拒绝之前引擎不接受新输入。
+                    if let Some(held) = crate::card_gate::active(&pending_store, &resolved.session)
+                        .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?
+                    {
+                        if !known_proposals.contains(&held.id) {
+                            writeln!(out, "{}", crate::card_gate::proposal_line(&held))
+                                .map_err(io_failed)?;
+                            continue 'outer;
+                        }
                     }
 
                     //  Answer every call on the wire, in the order the provider
@@ -5584,6 +6302,7 @@ where
                                 writeln!(out, "（{} 已无法继续说话）", card.core.name)
                                     .map_err(io_failed)?;
                             }
+                            let _ = repo.note_state_change(&resolved.session);
                             true
                         }
                         Err(e) => {
@@ -5682,6 +6401,7 @@ where
                                             );
                                         }
                                     }
+                                    let _ = repo.note_state_change(&resolved.session);
                                     writeln!(out, "（{} 移动到了 {}）", card.core.name, position)
                                         .map_err(io_failed)?;
                                 }
@@ -5917,6 +6637,23 @@ where
                     Ok(false) => {}
                     Err(e) => writeln!(out, "（自身状态未生效：{e}）").map_err(io_failed)?,
                 }
+                let _ = repo.note_state_change(&resolved.session);
+            }
+
+            // 跨角色状态提议落地为待审核项。提议本身不是状态变更，
+            // 所以这里不 note_state_change —— 只有主人批准落地时才重置计数。
+            for proposal in std::mem::take(&mut deferred_state_proposals) {
+                if let Err(e) = repo.add_pending_state_change(
+                    resolved.session.as_str(),
+                    proposal.target.as_str(),
+                    proposal.field.as_str(),
+                    &proposal.before,
+                    &proposal.after,
+                    &proposal.reason,
+                    target_character.as_str(),
+                ) {
+                    eprintln!("⚠ 无法登记状态提议：{e}");
+                }
             }
 
             //  debt-2 phase 5: apply the owner's own relationship update.
@@ -5939,6 +6676,7 @@ where
                         ) {
                             writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
                     Err(e) => {
                         writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?;
@@ -5984,6 +6722,7 @@ where
                         ) {
                             writeln!(out, "（性格未持久化：{e}）").map_err(io_failed)?;
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
                     Err(e) => {
                         writeln!(out, "（性格未生效：{e}）").map_err(io_failed)?;
@@ -6045,6 +6784,7 @@ where
                         ) {
                             writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
                         }
+                        let _ = repo.note_state_change(&resolved.session);
                     }
                     Err(e) => {
                         writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?;
@@ -6321,10 +7061,32 @@ where
             writeln!(out, "@note {notice}").map_err(io_failed)?;
         }
 
-        // State LLM settlement runs once after every completed user round.
-        // It is deliberately independent of keyword matching: the complete
-        // transcript and current roster are the settlement input.
-        if has_state_worker {
+        // StateLLM is a quiet-world backstop, not a per-round guest: a world
+        // where someone changed state already has a maintained objective layer.
+        // Each state write calls `note_state_change` and clears the counter;
+        // here a round with no change bumps it. Only a world that has been quiet
+        // for `STATE_LLM_QUIET_ROUNDS` rounds pays for the model call.
+        //
+        // Reading and bumping are split deliberately: at the threshold we do
+        // NOT bump — submit clears to zero, so "triggered but nothing changed"
+        // still counts as a change and the next trigger is a full five rounds
+        // away. That is the owner's "不宜频繁重复触发".
+        let quiet_rounds = repo
+            .quiet_rounds(&resolved.session)
+            .unwrap_or_else(|e| {
+                eprintln!("⚠ 读取状态静默轮数失败：{e}");
+                0
+            });
+        let quiet_threshold = args
+            .state_quiet_rounds
+            .unwrap_or(crate::config::STATE_LLM_QUIET_ROUNDS);
+        let state_due = quiet_rounds >= quiet_threshold;
+        if !state_due {
+            if let Err(e) = repo.bump_quiet_rounds(&resolved.session) {
+                eprintln!("⚠ 记录状态静默轮数失败：{e}");
+            }
+        }
+        if has_state_worker && state_due {
             if let (Some(ref mut queue), Some(runner)) = (bg_queue.as_mut(), bg_runner.as_ref()) {
                 //  Only the **current** turns go into the settlement.
                 //
@@ -6381,6 +7143,13 @@ where
                         Some(settings.state_max_retries),
                     )
                     .map_err(|e| AppError::Turn(format!("cannot queue state settlement: {e}")))?;
+                // 队列接受后才清零；提交失败则计数留着，下一轮再触发 ——
+                // 与 role_world_counter 同一条「确认后才清」的规则。
+                // 在这里清零同时实现「触发即算变更」：结算什么都没判出来
+                // 也换得五轮静默，不会每轮重复触发。
+                if let Err(e) = repo.note_state_change(&resolved.session) {
+                    eprintln!("⚠ 重置状态静默轮数失败：{e}");
+                }
                 //  `@note` 前缀：这是运行时状态行，不是任何角色说的话。
                 //
                 //  不加前缀时它是一行普通 stdout，前端读线程会把它当作上一条
@@ -7735,6 +8504,61 @@ impl InvalidationOutcome {
 /// not do — and the caller decides what to tell the user, because "the
 /// conversation was rewritten and the queue was not told" and "nothing
 /// happened" are different sentences.
+/// 打开这个会话的任务队列；没有队列文件时返回 `None`。
+///
+/// 队列住在记忆库旁边、按会话命名，与对话循环里解析的是同一个文件（#53 之后
+/// 每个世界一个）。抽出来是因为现在有**两个**调用方：轮次改写要「作废并重排」，
+/// 换一句台词要「取消没开始的」—— 两条路必须看同一个文件，各写一份解析逻辑
+/// 迟早会分叉。
+///
+/// 打开时**跳过崩溃恢复**：恢复会把 running / failed 的行翻回 pending，那会把
+/// 正在跑的任务再排一遍，跑两次。
+pub(crate) fn open_queue_for(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Result<Option<dio_bg_queue::Queue>, String> {
+    let queue_path = store::resolve_bg_queue_path_for(
+        Some(&repo.database_path().to_string_lossy()),
+        session.as_str(),
+    )
+    .map_err(|e| format!("cannot locate the job queue: {e}"))?;
+    if !queue_path.exists() {
+        return Ok(None);
+    }
+    dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
+        db_path: queue_path,
+        ..Default::default()
+    })
+    .map(Some)
+    .map_err(|e| format!("cannot open the job queue: {e}"))
+}
+
+/// 取消依赖这些 turn 的「还没开始」的任务。
+///
+/// 与 [`invalidate_jobs_depending_on`] 的区别见 `Queue::cancel_unstarted_depending_on`：
+/// 那个是「对话变了，读过它的结果都不作数，按新版本重排」；这个是「换了一句
+/// 台词，下一次别再花钱」—— 已经在跑的不按停，也不重排。
+///
+/// 队列是另一个数据库，所以这里失败不能回滚已经落库的改写：调用方把它报成
+/// 「改写成功，但队列没通知到」，而不是改写失败。
+pub fn cancel_unstarted_jobs(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    turn_ids: &[String],
+) -> Result<dio_bg_queue::CancelOutcome, String> {
+    let Some(mut queue) = open_queue_for(repo, session)? else {
+        return Ok(dio_bg_queue::CancelOutcome::default());
+    };
+    queue
+        .cancel_unstarted_depending_on(turn_ids)
+        .map_err(|e| format!("cannot cancel the queued work: {e}"))
+}
+
+/// 作废依赖这些 turn 的任务，并按新版本重排一份。
+///
+/// 这是**整轮改写**（`/retry`、`/edit`）用的：那一轮的每条台词都换了，读过它们的
+/// 后台任务全部失去前提，所以要作废**并且**重排 —— 工作不能丢，只是要按新文本
+/// 再做一遍。想「只取消、不重排」的调用方看 [`cancel_unstarted_jobs`]。
 pub fn invalidate_jobs_depending_on(
     repo: &SqliteCharacterMemoryRepository,
     session: &SessionId,
@@ -7745,36 +8569,16 @@ pub fn invalidate_jobs_depending_on(
         return Ok(outcome);
     }
 
-    // The queue lives beside the memory store, named after it. Resolved the
-    // same way the chat loop resolves it, so the edit path and the runtime
-    // are looking at the same file — which, since #53, is this session's own
-    // file rather than one shared by every world.
-    let queue_path = store::resolve_bg_queue_path_for(
-        Some(&repo.database_path().to_string_lossy()),
-        session.as_str(),
-    )
-    .map_err(|e| QueueFailure::NotInvalidated {
-        count: StrandedJobs::Unknown,
-        why: format!("cannot locate the job queue: {e}"),
-    })?;
-    if !queue_path.exists() {
-        // No queue file means no queued work to invalidate. Not an error:
-        // a session that never queued anything has nothing to supersede.
+    // 没有队列文件就是没有排队中的活儿，不是错误。
+    let Some(mut queue) = open_queue_for(repo, session).map_err(|why| {
+        QueueFailure::NotInvalidated {
+            count: StrandedJobs::Unknown,
+            why,
+        }
+    })?
+    else {
         return Ok(outcome);
-    }
-
-    // Opened **without** the crash-recovery replay. The replay turns running
-    // and failed rows back into pending, which would re-queue a job the
-    // running lane is executing *right now* — and that job would then run
-    // twice.
-    let mut queue = dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
-        db_path: queue_path,
-        ..Default::default()
-    })
-    .map_err(|e| QueueFailure::NotInvalidated {
-        count: StrandedJobs::Unknown,
-        why: format!("cannot open the job queue to invalidate: {e}"),
-    })?;
+    };
 
     let superseded =
         queue
@@ -8771,6 +9575,45 @@ pub fn referable_cast_for_test(
 }
 
 #[cfg(test)]
+mod phase_and_leak_tests {
+    use super::*;
+
+    const TOOLS: &[&str] = &["get_own_state", "perceive_nearby"];
+
+    #[test]
+    fn a_reply_naming_a_tool_or_echoing_the_prompt_is_a_leak() {
+        assert!(leaks_prompt("先读自己的卡，再用 get_own_state 看状态。", TOOLS));
+        assert!(leaks_prompt("现在请你作为米迦勒，对墨隐做出回应。", TOOLS));
+        assert!(!leaks_prompt("（抬起头）这酒……是你酿的", TOOLS));
+    }
+
+    #[test]
+    fn only_the_leaked_lines_are_dropped() {
+        let text = "请根据以下场景开始你的回复：\n（抬起头）是你啊";
+        assert_eq!(drop_leaked_paragraphs(text, TOOLS), "（抬起头）是你啊");
+        assert_eq!(drop_leaked_paragraphs("调用 get_own_state", TOOLS), "");
+    }
+
+    #[test]
+    fn error_labels_name_the_rate_limit_and_the_status() {
+        let limited = dio_llm::ChatModelError::Rejected {
+            status: Some(429),
+            message: "HTTP 429".into(),
+        };
+        assert_eq!(chat_error_label(&limited), "限流（HTTP 429）");
+        let down = dio_llm::ChatModelError::Rejected {
+            status: Some(503),
+            message: "HTTP 503".into(),
+        };
+        assert_eq!(chat_error_label(&down), "服务端出错（HTTP 503）");
+        assert_eq!(
+            chat_error_label(&dio_llm::ChatModelError::Transport("x".into())),
+            "网络中断或超时"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -8915,6 +9758,30 @@ mod tests {
             "--user",
             "user_00000001",
         ])
+    }
+
+    /// 位置写进 `--characters` 的那一格；没有位置就只写 id。
+    #[test]
+    fn a_placed_character_carries_its_position_in_the_arg() {
+        let placed = CharacterPosition::new("冥界", "渡口", "石阶").with_detail("北岸");
+        assert_eq!(
+            format_character_spec("char_00000002", Some(&placed)),
+            "char_00000002@冥界:渡口:石阶:北岸"
+        );
+        assert_eq!(
+            format_character_spec("char_00000002", Some(&CharacterPosition::new("", "", ""))),
+            "char_00000002"
+        );
+        assert_eq!(format_character_spec("char_00000002", None), "char_00000002");
+        assert_eq!(
+            MultiCharSpec {
+                character_id: CharacterId::new("char_00000002"),
+                position: placed,
+                health: HealthStatus::Normal,
+            }
+            .to_arg(),
+            "char_00000002@冥界:渡口:石阶:北岸"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -9499,6 +10366,59 @@ mod tests {
         assert!(
             !heard_when_user_spoke(&character, None, None, Some(&here), Some(&elsewhere)),
             "旧判据仍然区分两个场景"
+        );
+    }
+
+    /// owner 2026-12-08：用户说那句话时米迦勒在别处，之后才来到同一场景。
+    /// 重发 / 改写 / 接着说重答的是那句旧话，按此刻判 —— 米迦勒能接；新说的话
+    /// 仍按说出时判，它听不见。
+    #[test]
+    fn a_redone_line_is_heard_by_whoever_is_present_now() {
+        let character = CharacterId::new("char_00000001");
+        let house = CharacterPosition::new("人间", "荒野", "荒废古宅");
+        let record = a_user_line(3, "人间/荒野/荒废古宅");
+        // 移动记在第 3 条之后：那句话说出时它还不在古宅。
+        let trail = dio_core::memory::SceneTrail::new(
+            vec![
+                (1, "天界/云海/圣殿".to_owned(), true),
+                (3, "人间/荒野/荒废古宅".to_owned(), true),
+            ],
+            "人间/荒野/荒废古宅",
+        );
+
+        assert!(
+            !can_answer_line(
+                false,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                Some(&house)
+            ),
+            "新说的话：说出时不在场就没听见"
+        );
+        assert!(
+            can_answer_line(
+                true,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                Some(&house)
+            ),
+            "重答旧话：此刻同场就能接"
+        );
+        let elsewhere = CharacterPosition::new("天界", "云海", "圣殿");
+        assert!(
+            !can_answer_line(
+                true,
+                &character,
+                Some(&record),
+                Some(&trail),
+                Some(&house),
+                Some(&elsewhere)
+            ),
+            "重答旧话：此刻不在场的人照样接不了"
         );
     }
 

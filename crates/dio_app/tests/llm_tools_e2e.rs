@@ -576,7 +576,9 @@ fn timing_now_cancels_only_the_dead_character_and_allows_another_reply() {
     let (recorded, out) = say_with_director(
         &f,
         &["--session", "e2e_now_one_character"],
-        "你怎么了？\n/quit\n",
+        // 两名角色分处大厅与后院。@ 点名跨场景强拉是产品既有契约，
+        // 否则后院的 LinYue 听不见这句，测试前提不成立。
+        "@char_00000002 你怎么了？\n/quit\n",
         &model,
         Some(Box::new(director)),
     );
@@ -617,7 +619,7 @@ fn next_director_decision_waits_for_exact_state_settlement_but_not_write_jobs() 
     let started = Instant::now();
     say_with_models(
         &f,
-        &["--session", "e2e_state_barrier"],
+        &["--session", "e2e_state_barrier", "--state-quiet-rounds", "0"],
         "第一轮\n继续\n/quit\n",
         &model,
         Some(Box::new(director)),
@@ -664,7 +666,7 @@ fn a_rate_limited_state_settlement_does_not_end_the_conversation() {
 
     let result = try_say_with_models(
         &f,
-        &["--session", "e2e_state_trouble"],
+        &["--session", "e2e_state_trouble", "--state-quiet-rounds", "0"],
         "第一轮\n继续\n/quit\n",
         &model,
         None,
@@ -704,7 +706,7 @@ fn a_failed_settlement_stays_on_the_queue_for_replay() {
 
     try_say_with_models(
         &f,
-        &["--session", "e2e_state_trouble_kept"],
+        &["--session", "e2e_state_trouble_kept", "--state-quiet-rounds", "0"],
         "第一轮\n/quit\n",
         &model,
         None,
@@ -1010,4 +1012,83 @@ fn a_restored_relationship_is_in_the_prompt_from_the_first_turn() {
             .is_empty(),
         "restoring A's row must not create one for B"
     );
+}
+
+// ─── cross-character state proposal ────────────────────────────────────────
+
+#[test]
+fn a_cross_character_proposal_is_staged_then_lands_on_approval() {
+    let f = fixture();
+    let session = dio_core::session::SessionId::new("e2e_state_proposal");
+    let target = CharacterId::try_new(&f.b).unwrap();
+
+    // A proposes that B is injured. The tool returns a marker; the loop must
+    // stage it as a pending change without touching B's objective state.
+    let model = ScriptedChat::new(&[
+        &format!(
+            "{{\"tool\": \"propose_character_state\", \"args\": {{\"target_id\": \"{}\", \"field\": \"health\", \"before\": \"normal\", \"after\": \"injured\", \"reason\": \"他挡了一箭\"}}}}",
+            f.b
+        ),
+        "（提议已记录）",
+    ]);
+    say(
+        &f,
+        &["--session", session.as_str()],
+        "说他受伤了\n/quit\n",
+        &model,
+    );
+
+    let repo = reopen(&f);
+    let rows = repo
+        .list_pending_state_changes(session.as_str())
+        .expect("list pending");
+    assert_eq!(rows.len(), 1, "the proposal must be staged, not applied");
+    assert_eq!(rows[0].target_id, target.as_str());
+    assert_eq!(rows[0].after_value, "injured");
+    assert_eq!(rows[0].field, "health");
+    let early = repo
+        .state_history_for(&session, &target, 10)
+        .expect("history")
+        .into_iter()
+        .filter(|row| row.reason != "开场位置")
+        .count();
+    assert_eq!(
+        early, 0,
+        "a proposal must not write state history (the seed row is not a change)"
+    );
+
+    // Approval writes the after value directly and clears the quiet counter.
+    let approve = ScriptedChat::new(&["（点头）", "{KEEP_ALIVE}"]);
+    say(
+        &f,
+        &["--session", session.as_str()],
+        format!("/state approve {}\n/quit\n", rows[0].id),
+        &approve,
+    );
+
+    let repo = reopen(&f);
+    assert!(
+        repo.list_pending_state_changes(session.as_str())
+            .expect("list")
+            .is_empty(),
+        "approval clears the pending row"
+    );
+    let history = repo
+        .state_history_for(&session, &target, 10)
+        .expect("history");
+    let changes: Vec<_> = history
+        .iter()
+        .filter(|row| row.reason != "开场位置")
+        .collect();
+    assert_eq!(changes.len(), 1, "approval writes one history row");
+    assert!(
+        changes[0].reason.contains("批准状态提议"),
+        "history names the approval: {}",
+        changes[0].reason
+    );
+    assert_eq!(changes[0].health, "Injured", "the after value lands");
+    let quiet = repo
+        .quiet_rounds(&session)
+        .expect("quiet counter");
+    assert_eq!(quiet, 0, "approval resets the quiet-round counter");
 }
