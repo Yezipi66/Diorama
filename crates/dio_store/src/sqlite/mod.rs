@@ -658,6 +658,183 @@ impl SqliteCharacterMemoryRepository {
         Ok(())
     }
 
+    /// 存一个角色的随身关系（追随 / 寄宿 / 现身 / 两个「可自行」开关）。
+    ///
+    /// 窄写，理由同 [`Self::save_emotional_state`]：`DO UPDATE` 只点名自己的五列，
+    /// 写随身关系既挪不动身体，也不会重新武装一个退役的冷启动。
+    ///
+    /// 存之前先规范化：没寄宿就不可能现身（`CompanionState::normalized`）。
+    pub fn save_companion_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        state: &dio_core::session::CompanionState,
+    ) -> Result<(), StoreError> {
+        let state = state.clone().normalized();
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        conn.execute(
+            "INSERT INTO character_states (session, character, follow_target, reside_host, \
+             manifested, may_leave, may_manifest, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ON CONFLICT(session, character) DO UPDATE SET \
+               follow_target = excluded.follow_target, \
+               reside_host = excluded.reside_host, \
+               manifested = excluded.manifested, \
+               may_leave = excluded.may_leave, \
+               may_manifest = excluded.may_manifest, \
+               updated_at = excluded.updated_at",
+            params![
+                session.as_str(),
+                character.as_str(),
+                state.follow.as_ref().map(|c| c.as_str()).unwrap_or(""),
+                state.reside.as_ref().map(|c| c.as_str()).unwrap_or(""),
+                i64::from(state.manifested),
+                i64::from(state.may_leave),
+                i64::from(state.may_manifest),
+                now.to_string(),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 读一个角色的随身关系；没有行就是默认（什么关系都没有）。
+    pub fn load_companion_state(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+    ) -> Result<dio_core::session::CompanionState, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let row = conn
+            .query_row(
+                "SELECT follow_target, reside_host, manifested, may_leave, may_manifest \
+                 FROM character_states WHERE session = ?1 AND character = ?2",
+                params![session.as_str(), character.as_str()],
+                companion_from_row,
+            )
+            .optional()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// 这个世界里所有角色的随身关系（空关系不返回）。
+    pub fn all_companion_states(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<dio_core::session::CompanionBook, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character, follow_target, reside_host, manifested, may_leave, may_manifest \
+                 FROM character_states WHERE session = ?1 ORDER BY character",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                let id: String = r.get(0)?;
+                let follow: String = r.get(1)?;
+                let reside: String = r.get(2)?;
+                let manifested: i64 = r.get(3)?;
+                let may_leave: i64 = r.get(4)?;
+                let may_manifest: i64 = r.get(5)?;
+                Ok((id, follow, reside, manifested, may_leave, may_manifest))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, follow, reside, manifested, may_leave, may_manifest) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            let Ok(id) = dio_core::session::CharacterId::try_new(&id) else {
+                continue;
+            };
+            out.push((
+                id,
+                companion_from_parts(&follow, &reside, manifested, may_leave, may_manifest),
+            ));
+        }
+        Ok(dio_core::session::CompanionBook::new(out))
+    }
+
+    /// 记一条发言的私密记录（v43）。`audience = None` = 公开；`Some` = 只有名单
+    /// 上的人听得见。没有私语也没有心声读者时不写 —— 没有行就是公开。
+    pub fn save_turn_privacy(
+        &self,
+        session: &dio_core::session::SessionId,
+        turn: &str,
+        row: &dio_core::memory::PrivacyRow,
+    ) -> Result<(), StoreError> {
+        if row.audience.is_none() && row.inner_readers.is_empty() {
+            return Ok(());
+        }
+        let join = |ids: &[dio_core::session::CharacterId]| {
+            ids.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO turn_privacy (turn, session, is_private, audience, inner_readers) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(turn) DO UPDATE SET \
+               is_private = excluded.is_private, \
+               audience = excluded.audience, \
+               inner_readers = excluded.inner_readers",
+            params![
+                turn,
+                session.as_str(),
+                i64::from(row.audience.is_some()),
+                row.audience.as_deref().map(join).unwrap_or_default(),
+                join(&row.inner_readers),
+            ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 读这个世界全部私密记录。
+    pub fn load_turn_privacy(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<dio_core::memory::TurnPrivacy, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT turn, is_private, audience, inner_readers FROM turn_privacy \
+                 WHERE session = ?1",
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let split = |raw: &str| -> Vec<dio_core::session::CharacterId> {
+            raw.split_whitespace()
+                .filter_map(|id| dio_core::session::CharacterId::try_new(id).ok())
+                .collect()
+        };
+        let rows = stmt
+            .query_map(params![session.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (turn, is_private, audience, readers) =
+                row.map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            out.push((
+                turn,
+                dio_core::memory::PrivacyRow {
+                    audience: (is_private != 0).then(|| split(&audience)),
+                    inner_readers: split(&readers),
+                },
+            ));
+        }
+        Ok(dio_core::memory::TurnPrivacy::new(out))
+    }
+
     /// Read back one character's own emotional state, or `None` if it has never
     /// said.
     pub fn load_emotional_state(
@@ -3658,4 +3835,35 @@ pub fn health_to_str(health: dio_core::session::position::HealthStatus) -> Strin
         _ => "Unknown",
     }
     .to_string()
+}
+
+/// 五列 → 一个随身关系。空串是「没有」；读不出的 id 也当没有，而不是一个
+/// 指向谁都不是的追随。
+fn companion_from_parts(
+    follow: &str,
+    reside: &str,
+    manifested: i64,
+    may_leave: i64,
+    may_manifest: i64,
+) -> dio_core::session::CompanionState {
+    let id = |raw: &str| {
+        let raw = raw.trim();
+        (!raw.is_empty())
+            .then(|| dio_core::session::CharacterId::try_new(raw).ok())
+            .flatten()
+    };
+    dio_core::session::CompanionState {
+        follow: id(follow),
+        reside: id(reside),
+        manifested: manifested != 0,
+        may_leave: may_leave != 0,
+        may_manifest: may_manifest != 0,
+    }
+    .normalized()
+}
+
+fn companion_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<dio_core::session::CompanionState> {
+    let follow: String = r.get(0)?;
+    let reside: String = r.get(1)?;
+    Ok(companion_from_parts(&follow, &reside, r.get(2)?, r.get(3)?, r.get(4)?))
 }

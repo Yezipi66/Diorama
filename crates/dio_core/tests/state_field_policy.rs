@@ -88,6 +88,9 @@ fn the_roster_names_every_state_field() {
         "relationships",
         "emotional_state",
         "cold_start",
+        "following",
+        "residence",
+        "manifest",
     ] {
         assert!(
             keys.contains(&expected),
@@ -143,6 +146,10 @@ fn every_field_has_the_read_policy_the_plan_gives_it() {
         // initialization material belongs to the Composer, gated on the
         // lifecycle, and is not a state read at all.
         (StateField::ColdStart, StateReadPolicy::ComposerOnly),
+        // bonds: only the two parties of the bond know about it.
+        (StateField::Following, StateReadPolicy::PartiesOnly),
+        (StateField::Residence, StateReadPolicy::PartiesOnly),
+        (StateField::Manifest, StateReadPolicy::PartiesOnly),
     ];
     assert_eq!(expected.len(), StateField::ROSTER.len());
     for (field, policy) in expected {
@@ -189,6 +196,7 @@ fn category_and_policy_are_independent_dimensions() {
                 | StateFieldKind::Body
                 | StateFieldKind::Subjective
                 | StateFieldKind::Initialization
+                | StateFieldKind::Bond
         ));
     }
     assert_eq!(StateField::ColdStart.kind(), StateFieldKind::Initialization);
