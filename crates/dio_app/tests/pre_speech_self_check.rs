@@ -314,13 +314,14 @@ fn the_self_check_added_no_tool() {
         extra,
         vec![
             "recall_world_lorebook",
+            "propose_character_state",
             "write_own_memory",
             "request_card_generation"
         ],
         "S2 is a prompt line, not a tool; the additions to the tools that \
-         shipped are the world-understanding read, the self-write and the \
-         card-generation tool, and anything else is a check that became a \
-         call: {names:?}"
+         shipped are the world-understanding read, the state proposal, the \
+         self-write and the card-generation tool, and anything else is a \
+         check that became a call: {names:?}"
     );
     assert!(
         !names

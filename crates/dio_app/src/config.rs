@@ -122,6 +122,15 @@ pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 /// tool; `false` removes it from both the prompt and the native tool list.
 pub const ENV_CARD_TOOL_ENABLED: &str = "DIORAMA_CARD_TOOL_ENABLED";
 
+/// Environment variable overriding [`Settings::director_economy_mode`].
+///
+/// `true` enables the economy mode: within one user turn, only the first
+/// speaker decision consults the director LLM; later speakers in the same
+/// turn are picked by the local round-robin picker. `false` — the default —
+/// asks the director LLM for every decision, because a later character may
+/// still need to be *specified* (owner's call, 2026-12-09).
+pub const ENV_DIRECTOR_ECONOMY_MODE: &str = "DIORAMA_DIRECTOR_ECONOMY_MODE";
+
 /// Environment variable overriding [`Settings::divergence_threshold`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the value a user
@@ -568,6 +577,11 @@ pub struct Settings {
     /// role is registered in the hub and the director LLM decision layer is
     /// available in multi-character mode.
     pub director_endpoint: Option<String>,
+    /// Director 省话模式：`true` 时每个用户回合内只有第一次选人问 director
+    /// LLM，本回合后续选人由本地 round-robin 决定 —— 一轮最多省 7 次调用。
+    /// 默认 `false`（每次选人都问 LLM）：所有者 2026-12-09 裁决 —— 第一轮
+    /// 说完话后，后续角色仍可能需要被导演指定，此模式只做成可选。
+    pub director_economy_mode: bool,
     /// Model name for the director role, as the provider spells it.
     pub director_model: Option<String>,
     /// Per-request timeout for the director role.
@@ -576,10 +590,11 @@ pub struct Settings {
     /// rule-based round-robin.
     ///
     /// Exponential backoff with jitter is applied between attempts, capped at
-    /// 8 seconds. The schedule matches `dio_llm::hub::backoff_delay`.
+    /// 25 seconds. The schedule matches `dio_llm::hub::backoff_delay`
+    /// (1s / 5s / 25s at the default base delay).
     pub director_max_retries: u32,
-    /// Base delay for the first retry. Each subsequent retry doubles this value
-    /// (capped at 8s, with ±25% jitter).
+    /// Base delay for the first retry. Each subsequent retry quintuples this
+    /// value (capped at 25s, with jitter that only shortens).
     pub director_retry_base_delay: Duration,
     /// Optional endpoint for the state LLM role. When `Some`, the state
     /// role is registered in the hub and the state LLM decision layer is
@@ -592,8 +607,10 @@ pub struct Settings {
     /// Maximum retry attempts for the state LLM before falling back to
     /// rule-based round-robin.
     pub state_max_retries: u32,
-    /// Base delay for the first retry. Each subsequent retry doubles this value
-    /// (capped at 8s, with ±25% jitter).
+    /// Base retry delay for state-lane jobs. Handed to the background queue
+    /// as the state lane's backoff base; growth and ceiling follow the queue's
+    /// own retry semantics (`dio_bg_queue` ×2 backoff, jobs never dropped),
+    /// not the 5× chat schedule — state work is not pacing a user's turn.
     pub state_retry_base_delay: Duration,
     /// Optional endpoint for the card-generation role. When `Some` together
     /// with [`Self::card_model`], [`Self::build_hub`] registers
@@ -776,16 +793,17 @@ impl Default for Settings {
             image_replay_mode: ImageReplayMode::UserRounds,
             image_replay_rounds: DEFAULT_IMAGE_REPLAY_ROUNDS,
             card_tool_enabled: true,
+            director_economy_mode: false,
             director_endpoint: None,
             director_model: None,
             director_timeout: None,
             director_max_retries: 3,
-            director_retry_base_delay: Duration::from_millis(500),
+            director_retry_base_delay: Duration::from_secs(1),
             state_endpoint: None,
             state_model: None,
             state_timeout: None,
             state_max_retries: 3,
-            state_retry_base_delay: Duration::from_millis(500),
+            state_retry_base_delay: Duration::from_secs(1),
             card_endpoint: None,
             card_model: None,
             card_timeout: None,
@@ -899,6 +917,8 @@ impl Settings {
             card_tool_enabled: var(ENV_CARD_TOOL_ENABLED)
                 .map_or(true, |v| v.eq_ignore_ascii_case("true")),
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
+            director_economy_mode: var(ENV_DIRECTOR_ECONOMY_MODE)
+                .map_or(false, |v| v.eq_ignore_ascii_case("true")),
             director_model: var(ENV_DIRECTOR_MODEL),
             director_timeout: var(ENV_DIRECTOR_TIMEOUT_SECS)
                 .and_then(|s| s.parse::<u64>().ok())
@@ -1786,6 +1806,7 @@ mod tests {
             (ENV_CHAT_THINKING, "DIORAMA_CHAT_THINKING"),
             (ENV_CARD_TOOL_ENABLED, "DIORAMA_CARD_TOOL_ENABLED"),
             (ENV_DIRECTOR_ENDPOINT, "DIORAMA_DIRECTOR_ENDPOINT"),
+            (ENV_DIRECTOR_ECONOMY_MODE, "DIORAMA_DIRECTOR_ECONOMY_MODE"),
             (ENV_DIRECTOR_MODEL, "DIORAMA_DIRECTOR_MODEL"),
             (ENV_DIRECTOR_TIMEOUT_SECS, "DIORAMA_DIRECTOR_TIMEOUT_SECS"),
             (ENV_DIRECTOR_MAX_RETRIES, "DIORAMA_DIRECTOR_MAX_RETRIES"),

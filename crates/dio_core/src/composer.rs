@@ -138,7 +138,15 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         // description. Slot 75 is between state and memory on purpose: it is a
         // standing fact, not a remembered one.
         75 => (Priority::HeadP2, Compressibility::Compressible), // character.role_world
-        80 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
+        //  Memory candidates 挪到对话历史**之后**（#缓存 2026-12-09）：前缀缓存
+        //  是逐 token 前缀匹配，检索结果每轮都不同——只要它排在历史前面，
+        //  每轮一次检索就把 history 的全部命中打掉。slot 118 让
+        //  system(10-40)/world(50-55)/character(60-75)/history(108-110) 成为
+        //  稳定前缀：窗口不满时跨轮全命中，同轮多说话者间（后一人的请求 =
+        //  前一人的 + 追加行）也命中。仍保持 Middle/Summarizable：检索片段
+        //  是「之前发生的事」，与 120 的滚动摘要同区——近史在 108-110，语义
+        //  回忆在 118，远史摘要在 120，最后才是 150 的当前输入。
+        118 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
         //  #45 B: the conversation window is two blocks, not one flat list.
         //  108 = the "these are your own lines" header, 109 = those lines.
         //  110 carries the "these are other people's lines" header and the
@@ -503,10 +511,12 @@ pub fn flatten_with_positions(
         }
     }
 
-    // Character memory candidates: slot 80, sub_index = i (collision-free).
-    // `i` (a `usize` from `enumerate`) is passed directly — no lossy cast — so
-    // the complete matched candidate set injects and orders correctly for any N
-    // (B6c1 §8: removes the old `i as u16` wraparound).
+    // Character memory candidates: slot 118, sub_index = i (collision-free).
+    // 118 排在对话历史(108-110)之后：检索结果每轮都变，只有排在历史后面，
+    // 历史才能作为稳定前缀命中 provider 的前缀缓存（见 static_annotation
+    // 处的长注）。`i` (a `usize` from `enumerate`) is passed directly — no
+    // lossy cast — so the complete matched candidate set injects and orders
+    // correctly for any N (B6c1 §8: removes the old `i as u16` wraparound).
     for (i, cand) in input
         .character
         .character_memory_candidates
@@ -514,7 +524,7 @@ pub fn flatten_with_positions(
         .enumerate()
     {
         let path = format!("character.character_memory_candidates[{i}]");
-        push_annotated(&mut nodes, 80, i, &path, cand.node.text.clone(), cand)?;
+        push_annotated(&mut nodes, 118, i, &path, cand.node.text.clone(), cand)?;
     }
 
     // perception: reserved → skip.

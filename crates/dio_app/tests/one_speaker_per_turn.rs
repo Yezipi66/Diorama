@@ -234,8 +234,22 @@ fn play(
     healths: [HealthStatus; 3],
     script: &str,
     session: &str,
+    economy: bool,
 ) -> String {
-    play_with_model(f, &PlainChat, director, strategy, healths, script, session)
+    play_with_model(f, &PlainChat, director, strategy, healths, script, session, economy)
+}
+
+/// `economy = true` 打开 director 省话模式（每轮只有第一次选人问 LLM）。
+fn play_economy(
+    f: &Fixture,
+    director: Option<Box<dyn DirectorLlm>>,
+    strategy: ReplyStrategy,
+    healths: [HealthStatus; 3],
+    script: &str,
+    session: &str,
+    economy: bool,
+) -> String {
+    play_with_model(f, &PlainChat, director, strategy, healths, script, session, economy)
 }
 
 fn play_with_model<M: dio_llm::ChatModel>(
@@ -246,6 +260,7 @@ fn play_with_model<M: dio_llm::ChatModel>(
     healths: [HealthStatus; 3],
     script: &str,
     session: &str,
+    economy: bool,
 ) -> String {
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("library loads");
     let members: Vec<_> = f
@@ -268,6 +283,7 @@ fn play_with_model<M: dio_llm::ChatModel>(
         // 重试不要真的睡：被验的是「谁被选中」，不是退避曲线。
         director_max_retries: 3,
         director_retry_base_delay: Duration::from_millis(1),
+        director_economy_mode: economy,
         reply_strategy: strategy,
         // 见 `play` 的说明：q=1.0 关掉概率收尾，让回合只由「还能说话的人」结束。
         decay_factor: 1.0,
@@ -346,6 +362,7 @@ fn an_unconscious_character_is_never_called_on() {
         healths,
         "这是哪？\n/quit\n",
         "unconscious_normal_director",
+        false,
     );
 
     assert_each_speaks_at_most_once(&out, &f, healths);
@@ -387,6 +404,7 @@ fn the_degrade_path_never_picks_an_unconscious_character() {
         healths,
         "这是哪？\n/quit\n",
         "unconscious_degraded",
+        false,
     );
 
     assert_each_speaks_at_most_once(&out, &f, healths);
@@ -457,6 +475,7 @@ fn the_rule_based_path_never_picks_an_unconscious_character() {
             healths,
             "这是哪？\n/quit\n",
             &format!("rule_based_{strategy:?}"),
+            false,
         );
 
         assert_each_speaks_at_most_once(&out, &f, healths);
@@ -485,6 +504,7 @@ fn a_scene_with_nobody_able_to_speak_produces_no_reply() {
         healths,
         "这是哪？\n/quit\n",
         "nobody_able",
+        false,
     );
 
     assert_each_speaks_at_most_once(&out, &f, healths);
@@ -514,6 +534,7 @@ fn a_character_speaks_at_most_once_per_user_turn() {
         healths,
         "这是哪？\n/quit\n",
         "one_turn",
+        false,
     );
 
     assert_eq!(
@@ -565,6 +586,7 @@ fn the_next_question_does_not_offer_the_one_who_spoke() {
         healths,
         "这是哪？\n/quit\n",
         "first_candidate",
+        false,
     );
 
     let seen = seen.lock().unwrap();
@@ -614,8 +636,8 @@ fn a_dropped_reply_does_not_consume_the_characters_turn() {
         healths,
         "这是哪？\n/quit\n",
         "dropped_reply",
+        false,
     );
-
     // 落库的回复只有两条：两个能说话的人各一条。
     assert_eq!(count(&out, "@turn "), 2, "落库的回复数：\n{out}");
     // 被丢掉的那次留下了 @speaker，但没有 @turn —— 它没被算成一次发言。
@@ -628,5 +650,67 @@ fn a_dropped_reply_does_not_consume_the_characters_turn() {
         speakers(&out, &[&f.a, &f.b]),
         vec![2, 1],
         "被丢弃的角色留在池子里、后面又说成了一次：\n{out}"
+    );
+}
+
+/// 省话模式（owner 2026-12-09 裁决为可选，默认关闭）：一个用户回合内，
+/// director LLM 只在**第一次**选人时被问；后续选人由本地 round-robin 接棒，
+/// 三个角色仍各说一次。对照默认路径（关）每次选人都问 LLM。
+#[test]
+fn director_economy_mode_asks_the_llm_once_per_turn() {
+    let f = fixture();
+    let healths = [
+        HealthStatus::Normal,
+        HealthStatus::Normal,
+        HealthStatus::Normal,
+    ];
+
+    // 开：LLM 只被问一次。
+    let seen_on: Seen = Arc::new(Mutex::new(Vec::new()));
+    let out_on = play_economy(
+        &f,
+        Some(Box::new(FirstCandidate {
+            seen: seen_on.clone(),
+        })),
+        ReplyStrategy::Natural,
+        healths,
+        "这是哪？\n/quit\n",
+        "economy_on",
+        true,
+    );
+    assert_eq!(
+        seen_on.lock().unwrap().len(),
+        1,
+        "省话模式下 director LLM 一轮只被问一次：\n{out_on}"
+    );
+    assert_eq!(
+        speakers(&out_on, &f.ids()),
+        vec![1, 1, 1],
+        "省话模式不减发言：三个角色仍各说一次：\n{out_on}"
+    );
+
+    // 关（默认）：每次选人都问 LLM —— 行为与改动前一致。
+    let seen_off: Seen = Arc::new(Mutex::new(Vec::new()));
+    let out_off = play_economy(
+        &f,
+        Some(Box::new(FirstCandidate {
+            seen: seen_off.clone(),
+        })),
+        ReplyStrategy::Natural,
+        healths,
+        "这是哪？\n/quit\n",
+        "economy_off",
+        false,
+    );
+    assert_eq!(
+        seen_off.lock().unwrap().len(),
+        3,
+        "默认路径每次选人都问 director LLM：{seen:?}",
+        seen = seen_off.lock().unwrap()
+    );
+    assert_eq!(
+        speakers(&out_off, &f.ids()),
+        vec![1, 1, 1],
+        "{out_off}"
     );
 }

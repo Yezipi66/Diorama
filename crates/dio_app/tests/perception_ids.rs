@@ -133,7 +133,9 @@ impl Fixture {
             queue: None,
             cards_dir: "",
             settings: Self::test_settings(),
-        }
+
+            card_request_available: &false,
+    }
     }
 
     /// 把画师搬到某个位置，然后扫四周。
