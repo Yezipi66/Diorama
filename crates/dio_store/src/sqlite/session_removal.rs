@@ -318,7 +318,10 @@ impl SqliteCharacterMemoryRepository {
                 "DELETE FROM unanswered_user_turns WHERE session = ?1",
             ),
             //  v43：发言的私密记录（私语名单、心声读者）。
-            ("turn_privacy", "DELETE FROM turn_privacy WHERE session = ?1"),
+            (
+                "turn_privacy",
+                "DELETE FROM turn_privacy WHERE session = ?1",
+            ),
         ] {
             out.other_rows += run(&tx, label, sql)?;
         }

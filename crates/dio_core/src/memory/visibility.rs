@@ -543,7 +543,10 @@ mod tests {
     #[test]
     fn a_hidden_residents_line_is_dropped_for_a_bystander_in_the_same_room() {
         use crate::memory::privacy::{PrivacyRow, TurnPrivacy};
-        let turns = vec![turn(1, A, "world/tavern/hall"), turn(2, USER, "world/tavern/hall")];
+        let turns = vec![
+            turn(1, A, "world/tavern/hall"),
+            turn(2, USER, "world/tavern/hall"),
+        ];
         let privacy = TurnPrivacy::new([(
             "T-1".to_string(),
             PrivacyRow {

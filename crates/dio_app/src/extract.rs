@@ -530,6 +530,9 @@ where
         .recent_turns(session, BACKLOG_FETCH_LIMIT)
         .map_err(|e| AppError::Memory(format!("cannot read the conversation: {e}")))?;
     let reached_limit = turns.len() >= BACKLOG_FETCH_LIMIT;
+    //  私语与心声：这个角色没听见的私语不进它的记忆，读不到的心声剥掉。
+    //  量完窗口有多满之后再筛 —— `reached_limit` 问的是存储，不是视角。
+    let turns = trail.perceive(character, turns);
 
     let (segment, through) = match segment_for(&turns, watermark, character, reached_limit, trail) {
         Segment::Skip(outcome) => return Ok(outcome),

@@ -76,6 +76,7 @@ pub mod chat;
 /// reader, its writer, and the outcome mapping a host can branch on.
 pub mod chat_session;
 pub mod chat_tools;
+pub mod companion;
 pub mod config;
 pub mod director;
 pub mod director_llm;

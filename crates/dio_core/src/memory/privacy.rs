@@ -202,6 +202,32 @@ impl TurnPrivacy {
             })
             .collect()
     }
+
+    /// 旁观者的视角：不是任何一个角色，而是「这件事公开地发生了什么」。
+    ///
+    /// 给导演这类站在幕后的读者：私语整条去掉（导演不该安排别人接一句别人
+    /// 听不见的话），心声全部剥掉（没有任何旁观者读得到心声）。
+    #[must_use]
+    pub fn public_view(&self, turns: Vec<TurnRecord>) -> Vec<TurnRecord> {
+        turns
+            .into_iter()
+            .filter(|t| {
+                self.rows
+                    .get(t.id.as_str())
+                    .and_then(|r| r.audience.as_ref())
+                    .is_none()
+            })
+            .filter_map(|mut t| {
+                if t.kind == SourceType::UserMessage && has_inner_voice(&t.body) {
+                    t.body = strip_inner_voice(&t.body);
+                    if t.body.is_empty() {
+                        return None;
+                    }
+                }
+                Some(t)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -313,6 +339,25 @@ mod tests {
         assert!(privacy.may_hear(&line, &c(GHOST)), "自己的话自己听得见");
         assert!(!privacy.may_hear(&line, &c(OTHER)));
         assert!(privacy.perceive(&c(OTHER), vec![line]).is_empty());
+    }
+
+    #[test]
+    fn the_public_view_has_no_private_lines_and_no_inner_voice() {
+        let lines = vec![
+            turn("T-1", USER, "请坐。#这人不对劲#"),
+            turn("T-2", GHOST, "小子，别信他。"),
+            turn("T-3", USER, "#药老？#"),
+        ];
+        let privacy = TurnPrivacy::new([(
+            "T-2".to_string(),
+            PrivacyRow {
+                audience: Some(vec![c(USER)]),
+                inner_readers: Vec::new(),
+            },
+        )]);
+        let public = privacy.public_view(lines);
+        assert_eq!(public.len(), 1);
+        assert_eq!(public[0].body, "请坐。");
     }
 
     #[test]

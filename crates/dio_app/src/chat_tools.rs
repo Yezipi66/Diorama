@@ -1210,6 +1210,42 @@ pub fn chat_tool_definitions_gated(card_tool: bool) -> Vec<dio_llm::ToolDefiniti
         .collect()
 }
 
+/// `set_own_companion`：追随者结束追随、寄宿者现身 / 隐去。
+///
+/// 不在 [`chat_tool_specs`] 的固定清单里：只有此刻真能用它的角色（追随着且主人
+/// 允许离开，或寄宿着且主人允许自行现身）才看得见它 —— 见
+/// [`crate::companion::self_tool_available`]。广告与线协议都从这一份派生。
+pub fn companion_tool_spec() -> ToolSpec {
+    ToolSpec::with_params(
+        crate::companion::SELF_TOOL_NAME,
+        "改你自己的随身状态：leave = 不再跟随；manifest = 现身（在场的人看得见、听得见你）；hide = 隐去（只有宿主看得见、听得见你）。只能改你自己。",
+        vec![
+            ParamSpec {
+                name: "action",
+                description: "leave / manifest / hide".into(),
+                required: true,
+                kind: ParamKind::String,
+            },
+            ParamSpec {
+                name: "reason",
+                description: "你为什么这么做".into(),
+                required: false,
+                kind: ParamKind::String,
+            },
+        ],
+    )
+}
+
+/// [`companion_tool_spec`] 的线协议形状。
+pub fn companion_tool_definition() -> dio_llm::ToolDefinition {
+    let spec = companion_tool_spec();
+    dio_llm::ToolDefinition {
+        name: spec.name.to_owned(),
+        description: spec.description.clone(),
+        parameters: parameters_schema(&spec.params),
+    }
+}
+
 /// JSON Schema for one tool's arguments.
 ///
 /// `required` lists only the mandatory parameters, because a provider reads
@@ -1354,6 +1390,12 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
         // Stage 1d: the card tool submits to its own lane, exactly like the
         // role-world tool above — the model loop runs in `bg_jobs`, not here.
         crate::card_gen_tool::TOOL_NAME => crate::card_gen_tool::execute(ctx, call),
+        //  追随 / 寄宿 / 现身的自我决定。直接写库（随身关系没有 kernel 副本），
+        //  只能改 `ctx.self_id` 自己，受主人的两个开关约束。
+        crate::companion::SELF_TOOL_NAME => match call.arg_str("action") {
+            Some(action) => crate::companion::self_decide(ctx.repo, ctx.session, ctx.self_id, action),
+            None => (false, "缺少 action 参数（leave / manifest / hide）".into()),
+        },
         other => (false, format!("未知工具：{other}")),
     }
 }
@@ -1364,11 +1406,28 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
 /// the room scan and through a direct question is described the same way. That
 /// matters more than it looks: two tools that disagreed on what a stranger looks
 /// like would be a way to smuggle a second, looser visibility rule back in.
+/// 这个世界的随身关系，读不出来就当作空表。
+///
+/// 空表的方向：没有隐身寄宿者 —— 那会让一个隐身者暂时被看见，而不是让谁凭空
+/// 消失。读失败是存储的问题，不是剧情，所以只打一行日志。
+fn companion_book(ctx: &ChatToolContext<'_>) -> dio_core::session::CompanionBook {
+    ctx.repo.all_companion_states(ctx.session).unwrap_or_else(|e| {
+        eprintln!("⚠ 读取随身关系失败：{e}");
+        Default::default()
+    })
+}
+
 fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
     let self_pos = ctx.kernel.position(ctx.self_id).ok();
+    let book = companion_book(ctx);
     let mut lines = Vec::new();
     for (id, card, pos, health) in ctx.roster {
         if id == ctx.self_id {
+            continue;
+        }
+        //  隐身寄宿者对宿主以外的人不存在：扫四周扫不到它，连「一个身影」
+        //  都没有。
+        if !book.can_perceive(ctx.self_id, id) {
             continue;
         }
         // No observer position → nobody is perceived, not everybody.
@@ -1533,10 +1592,16 @@ fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
             ),
         );
     }
-    let Some((_, card, pos, health)) = ctx.roster.iter().find(|(id, ..)| id.as_str() == target)
+    let Some((target_id, card, pos, health)) =
+        ctx.roster.iter().find(|(id, ..)| id.as_str() == target)
     else {
         return (false, format!("没有这个角色：{target}"));
     };
+    //  隐身寄宿者：和「不在感知范围内」同一句话 —— 不能用另一种措辞暗示
+    //  「这里有一个你看不见的人」。
+    if !companion_book(ctx).can_perceive(ctx.self_id, target_id) {
+        return (false, format!("{target} 不在你的感知范围内"));
+    }
     let Some(self_pos) = ctx.kernel.position(ctx.self_id).ok() else {
         return (false, "你没有确定的位置，无法观察".into());
     };
@@ -1967,6 +2032,27 @@ fn set_own_position(
     detail: Option<&str>,
     reason: &str,
 ) -> (bool, String) {
+    //  拴在玩家身上的角色不能自己走开：寄宿者的位置就是宿主的位置；追随者要
+    //  主人开了「可自行离开」才能走 —— 走了就不再追随。
+    match ctx.repo.load_companion_state(ctx.session, ctx.self_id) {
+        Ok(mut bond) => {
+            if bond.reside.is_some() {
+                return (
+                    false,
+                    "你寄宿在宿主身上，宿主在哪里你就在哪里，不能自己走开".to_string(),
+                );
+            }
+            if bond.follow.is_some() {
+                if bond.leave_by_self().is_err() {
+                    return (false, "你正跟在别人身边，不能自行离开".to_string());
+                }
+                if let Err(e) = ctx.repo.save_companion_state(ctx.session, ctx.self_id, &bond) {
+                    return (false, format!("没能记下你的离开：{e}"));
+                }
+            }
+        }
+        Err(e) => eprintln!("⚠ 读取随身关系失败：{e}"),
+    }
     let action = SelfPositionAction {
         character: ctx.self_id.clone(),
         realm: realm.trim().to_string(),
@@ -2362,11 +2448,12 @@ fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
     }
 
     // Find characters in the target scene (same zone only).
+    let book = companion_book(ctx);
     let target_others: Vec<_> = ctx
         .roster
         .iter()
         .filter_map(|(id, card, pos, health)| {
-            if id == ctx.self_id {
+            if id == ctx.self_id || !book.can_perceive(ctx.self_id, id) {
                 return None;
             }
             if pos.realm == self_pos.realm
@@ -2584,6 +2671,73 @@ mod tests {
         );
         assert!(!text.contains("药师"), "no identity across scenes: {text}");
     }
+    /// 隐身寄宿者对第三人不存在：扫四周扫不到（连身影都没有），单独观察也
+    /// 只得到和「不在感知范围内」一样的话。现身之后一切照常。随身关系的标签
+    /// 在哪一个工具结果里都不出现。
+    #[test]
+    fn a_hidden_resident_is_not_perceived_by_a_third_character() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let healer = CharacterId::new("char_00000102");
+        let mut bond = dio_core::session::CompanionState::default();
+        bond.set_residence(CharacterId::new("user_00000001"));
+        repo.save_companion_state(&session, &healer, &bond).unwrap();
+
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+        let (ok, text) = execute_chat_tool(&mut c, &call("perceive_nearby", json!({})));
+        assert!(ok);
+        assert!(!text.contains("身影") && !text.contains("药师"), "{text}");
+        assert!(!text.contains("寄宿") && !text.contains("追随"), "{text}");
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("observe_target", json!({"target_id": "char_00000102"})),
+        );
+        assert!(!ok);
+        assert!(text.contains("不在你的感知范围内"), "{text}");
+        assert!(!text.contains("寄宿"), "{text}");
+
+        // 现身之后，旁人照常看得见（同区域不同场景 → 一个身影）。
+        bond.set_manifested(true).unwrap();
+        repo.save_companion_state(&session, &healer, &bond).unwrap();
+        let (_, text) = execute_chat_tool(&mut c, &call("perceive_nearby", json!({})));
+        assert!(text.contains("身影"), "{text}");
+        assert!(!text.contains("寄宿") && !text.contains("现身"), "{text}");
+    }
+
+    /// 追随者想自己走开：主人没允许就被拒；允许了就能走，走了就不再追随。
+    /// 寄宿者永远不能自己走开。
+    #[test]
+    fn a_follower_leaves_only_when_the_owner_allows_it() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let mut bond = dio_core::session::CompanionState::default();
+        bond.set_follow(CharacterId::new("user_00000001"));
+        repo.save_companion_state(&session, &painter, &bond).unwrap();
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+        let walk = call(
+            "set_own_position",
+            json!({"realm": "长安", "zone": "酒馆", "scene": "后院", "reason": "去看看"}),
+        );
+        let (ok, text) = execute_chat_tool(&mut c, &walk);
+        assert!(!ok, "{text}");
+        let (ok, _) = execute_chat_tool(&mut c, &call("set_own_companion", json!({"action": "leave"})));
+        assert!(!ok);
+
+        bond.may_leave = true;
+        repo.save_companion_state(&session, &painter, &bond).unwrap();
+        let (ok, text) = execute_chat_tool(&mut c, &walk);
+        assert!(ok, "{text}");
+        assert!(repo.load_companion_state(&session, &painter).unwrap().follow.is_none());
+
+        let mut resident = dio_core::session::CompanionState::default();
+        resident.set_residence(CharacterId::new("user_00000001"));
+        repo.save_companion_state(&session, &painter, &resident).unwrap();
+        let (ok, _) = execute_chat_tool(&mut c, &walk);
+        assert!(!ok, "寄宿者不能自己走开");
+    }
+
     #[test]
     fn observe_target_rejects_unknown_id() {
         let (repo, kernel, roster) = setup();

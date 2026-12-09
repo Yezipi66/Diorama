@@ -837,6 +837,9 @@ fn turn_inputs(
 /// 排出来的位置正是 slot 60。
 const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
 
+/// 追随 / 寄宿 / 现身那一段的标签。只出现在当事人自己的提示里。
+const BOND_SEGMENT_LABEL: &str = "character.companion_bond";
+
 /// ❷ 工具清单末尾那句：说清角色卡**不在**提示里。
 ///
 /// 原先这里是按轮次分的两句，前 5 轮那句「你的角色卡已注入提示」是**假话**
@@ -2129,6 +2132,47 @@ fn can_speak(kernel: &SessionKernel, id: &CharacterId) -> bool {
         .map_or(true, dio_core::session::position::is_communicative)
 }
 
+/// 让追随者 / 寄宿者站到玩家身边，并把移动同步进 kernel。
+///
+/// 幂等：每轮开头、以及聊天进程自己挪过玩家之后各调一次。绑定的角色按 kernel
+/// 的位置判（kernel 是本进程里的现在），没绑定的按库里的。失败只打一行：
+/// 一次没对齐，下一轮还会再对齐，不值得为此中断一段对话。
+fn sync_companions(
+    repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    kernel: &mut SessionKernel,
+) -> Vec<(CharacterId, CharacterPosition)> {
+    let moved = {
+        let kernel_ref = &*kernel;
+        let current = |id: &CharacterId| -> Option<(CharacterPosition, HealthStatus)> {
+            if kernel_ref.is_bound(id) {
+                Some((
+                    kernel_ref.position(id).ok()?,
+                    kernel_ref.health(id).unwrap_or(HealthStatus::Normal),
+                ))
+            } else {
+                repo.load_character_state(session, id)
+                    .ok()
+                    .flatten()
+                    .map(|(h, p)| (p, h))
+            }
+        };
+        match crate::companion::reconcile(repo, session, &current) {
+            Ok(moved) => moved,
+            Err(e) => {
+                eprintln!("⚠ 追随者没能跟上：{e}");
+                Vec::new()
+            }
+        }
+    };
+    for (id, pos) in &moved {
+        if kernel.is_bound(id) {
+            let _ = kernel.set_position(id, pos.clone());
+        }
+    }
+    moved
+}
+
 /// Multi-character conversation loop.
 ///
 /// Runs a conversation where multiple characters share the same session.
@@ -2946,6 +2990,65 @@ where
                         .unwrap_or_else(|| "未知".into()),
                 )
                 .map_err(io_failed)?;
+                //  随身关系：`/status` 是主人的视角（operator），当事双方之外
+                //  的规矩管的是角色的提示词，不管主人。
+                let bond = repo.load_companion_state(&resolved.session, id).unwrap_or_default();
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(u) = &bond.follow {
+                    parts.push(format!("追随 {u}"));
+                }
+                if let Some(u) = &bond.reside {
+                    parts.push(format!(
+                        "寄宿于 {u}（{}）",
+                        if bond.manifested { "已现身" } else { "未现身" }
+                    ));
+                }
+                if bond.may_leave {
+                    parts.push("可自行离开".into());
+                }
+                if bond.may_manifest {
+                    parts.push("可自行现身".into());
+                }
+                if !parts.is_empty() {
+                    writeln!(out, "    随身：{}", parts.join(" · ")).map_err(io_failed)?;
+                }
+            }
+            continue;
+        }
+
+        //  追随 / 寄宿 / 现身 / 可自行开关。解析在 `slash::parse_companion`，
+        //  落库在 `companion::apply_command`，与设置页走同一个函数。
+        if let Some(parsed) = slash::parse_companion(said) {
+            match parsed {
+                Err(e) => {
+                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                }
+                Ok(command) => {
+                    let roster_rows = repo
+                        .all_character_states(&resolved.session)
+                        .map_err(|e| AppError::Turn(format!("cannot read the roster: {e}")))?;
+                    match crate::companion::apply_command(
+                        &repo,
+                        &resolved.session,
+                        &command,
+                        &roster_rows,
+                    ) {
+                        Ok(lines) => {
+                            for line in lines {
+                                writeln!(out, "{line}").map_err(io_failed)?;
+                            }
+                            let _ = repo.note_state_change(&resolved.session);
+                            for (id, pos) in sync_companions(&repo, &resolved.session, &mut kernel)
+                            {
+                                writeln!(out, "→ {id} 跟到了 {}", pos.scene_path())
+                                    .map_err(io_failed)?;
+                            }
+                        }
+                        Err(why) => {
+                            writeln!(out, "⚠ {why}").map_err(io_failed)?;
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -3010,6 +3113,10 @@ where
             .map_err(|e| AppError::Turn(format!("cannot record move history: {e}")))?;
             let _ = repo.note_state_change(&resolved.session);
             writeln!(out, "→ {target} 移动成功").map_err(io_failed)?;
+            //  挪的是玩家（或者把追随者挪走了）：追随者立刻跟上 / 被拉回。
+            for (id, pos) in sync_companions(&repo, &resolved.session, &mut kernel) {
+                writeln!(out, "→ {id} 跟到了 {}", pos.scene_path()).map_err(io_failed)?;
+            }
             continue;
         }
 
@@ -4175,8 +4282,18 @@ where
                 line,
             )
             .map_err(|e| AppError::Turn(format!("无法记录代演的台词: {e}")))?;
-            repo.append_turn(character_turn)
+            let as_turn_id = repo
+                .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("无法记录代演的台词: {e}")))?;
+            //  代演的台词同样按说话人此刻的随身关系判：隐身寄宿者替写的一句
+            //  也只有宿主听得见。
+            if let Ok(book) = repo.all_companion_states(&resolved.session) {
+                let row = crate::companion::speaker_privacy(&book, actor);
+                if let Err(e) = repo.save_turn_privacy(&resolved.session, as_turn_id.as_str(), &row)
+                {
+                    eprintln!("⚠ 私语记录写入失败：{e}");
+                }
+            }
             recorded += 1;
 
             //  The counters. Same two sites as a model-authored reply, and
@@ -4435,6 +4552,27 @@ where
         //  本轮正在回答的那条用户话（redo 时就是被重写的那一行）。窗口组装
         //  之后要按它把重复的那条从 `recent_context` 里去掉 —— 按行、不按
         //  位置（理由见窗口组装处）。
+        //  追随者先跟上，再写这句话。
+        //
+        //  顺序要紧：跟随移动记在 `state_history` 的当前 seq 上，而「那一刻
+        //  在哪」用的是严格早于（`SceneTrail::scene_at`）。先写用户话再对齐，
+        //  跟着玩家进门的人会被判成「这句话说的时候还没到」，于是听不见玩家
+        //  进门后说的第一句。
+        //
+        //  玩家可能是被设置页、地图审批或别的路径挪走的；不管是谁挪的，对齐
+        //  都在这里发生一次。
+        for (id, pos) in sync_companions(&repo, &resolved.session, &mut kernel) {
+            writeln!(out, "→ {id} 跟到了 {}", pos.scene_path()).map_err(io_failed)?;
+        }
+        //  本轮的随身关系与私密记录：每个候选的视角都从这两份读。随身关系
+        //  每轮读一次（设置页可能刚改过），私密记录在写完这句之后再读。
+        let companion_book = repo
+            .all_companion_states(&resolved.session)
+            .unwrap_or_else(|e| {
+                eprintln!("⚠ 读取随身关系失败：{e}");
+                Default::default()
+            });
+
         let mut answering: Option<TurnId> = redone.as_ref().map(|(_, id)| id.clone());
         match &redone {
             Some((_, turn_id)) => {
@@ -4511,6 +4649,25 @@ where
             }
         }
 
+        //  心声：这句话里 `#…#` 的部分谁读得到（此刻的寄宿者），整句都是心声
+        //  时谁听得见这句话。冻结在写入这一刻 —— 之后才寄宿的人读不到它。
+        if let Some(turn_id) = answering.as_ref() {
+            let row = crate::companion::user_line_privacy(&companion_book, &args.user, said);
+            if let Err(e) = repo.save_turn_privacy(&resolved.session, turn_id.as_str(), &row) {
+                eprintln!("⚠ 心声记录写入失败：{e}");
+            }
+        }
+        let turn_privacy = repo
+            .load_turn_privacy(&resolved.session)
+            .unwrap_or_else(|e| {
+                eprintln!("⚠ 读取私密记录失败：{e}");
+                Default::default()
+            });
+        //  这句话对谁来说只有心声（剥掉之后什么都不剩）：除了寄宿者，谁都没有
+        //  听见一句话，也就没有一句话可接。
+        let said_is_only_inner_voice = dio_core::memory::has_inner_voice(said)
+            && dio_core::memory::strip_inner_voice(said).is_empty();
+
         //  Mentions that name nobody on stage are dropped here, so an
         // unresolvable `@` cannot force a bypass that leads nowhere.
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
@@ -4553,7 +4710,8 @@ where
                                 .unwrap_or_default();
                             Some((
                                 id.clone(),
-                                dio_core::memory::SceneTrail::new(stops, present),
+                                dio_core::memory::SceneTrail::new(stops, present)
+                                    .with_privacy(turn_privacy.clone()),
                             ))
                         }
                         Err(e) => {
@@ -4623,6 +4781,12 @@ where
                         return true;
                     }
                     if !can_speak(&kernel, id) {
+                        return false;
+                    }
+                    //  整句心声：只有寄宿在玩家身上的人「听见」了。走轨迹判定
+                    //  时私语名单已经挡住了别人；这一条挡的是「此刻」判据那条
+                    //  兜底路径（重发、找不到用户行）。
+                    if said_is_only_inner_voice && !companion_book.get(id).resides_in(&args.user) {
                         return false;
                     }
                     let listener = kernel.position(id).ok();
@@ -4705,9 +4869,14 @@ where
                         (id.clone(), card.clone(), health, replies)
                     })
                     .collect();
-                let recent_turns: Vec<String> = repo
-                    .recent_turns(&resolved.session, 5)
-                    .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?
+                //  导演看的是「公开发生了什么」：隐身寄宿者对宿主的私语不在里面
+                //  （否则导演会安排别人去接一句别人听不见的话），玩家的心声也剥
+                //  掉。随身关系的标签更不进导演提示 —— 它只属于当事双方。
+                let recent_turns: Vec<String> = turn_privacy
+                    .public_view(
+                        repo.recent_turns(&resolved.session, 5)
+                            .map_err(|e| AppError::Memory(format!("cannot read history: {e}")))?,
+                    )
                     .iter()
                     .map(|t| format!("{}: {}", t.speaker, t.body))
                     .collect();
@@ -4746,10 +4915,23 @@ where
                     } else {
                         None
                     };
-                    let decision = (if director_retry {
-                        llm.decide_after_rejection(&candidates, &recent_turns, said, card_gen)
+                    //  导演听见的是这句话公开的那一半。整句都是心声时只说「玩家在
+                    //  心里说了一句话」—— 候选池此时只剩寄宿者，导演要知道这一轮
+                    //  为什么只有这几个人可选，但不该读到心声本身。
+                    let said_for_director = if said_is_only_inner_voice {
+                        "（玩家在心里说了一句话，只有寄宿在玩家身上的角色听得见）".to_string()
                     } else {
-                        llm.decide(&candidates, &recent_turns, said, card_gen)
+                        dio_core::memory::strip_inner_voice(said)
+                    };
+                    let decision = (if director_retry {
+                        llm.decide_after_rejection(
+                            &candidates,
+                            &recent_turns,
+                            &said_for_director,
+                            card_gen,
+                        )
+                    } else {
+                        llm.decide(&candidates, &recent_turns, &said_for_director, card_gen)
                     })
                     .and_then(|id| {
                             if able_ids.contains(&id) {
@@ -5015,7 +5197,9 @@ where
                     .position(&target_character)
                     .map(|p| p.scene_path())
                     .unwrap_or_default();
+                //  私语与心声：场景之外的那道闸跟着轨迹走（见 `dio_core::memory::privacy`）。
                 dio_core::memory::SceneTrail::new(stops, present)
+                    .with_privacy(turn_privacy.clone())
             };
             //  # 读多少行：按需要读，不按我估的固定跨度
             //
@@ -5036,6 +5220,11 @@ where
                 //  这是唯一可靠的「到底了」信号 —— 下面那个 `more_before` 说
                 //  的是「窗口在切片里砍掉了东西」，不是「前面没有东西」。
                 let reached_start = fetched.len() < span;
+                //  先过私密那道闸：隐身寄宿者对宿主的私语不在旁人的流里，玩家
+                //  的心声只有寄宿者读得到（其他人拿到剥掉心声的版本；整句心声
+                //  的那一行对他们不存在）。放在「数轮数」之前 —— 一句没听见的
+                //  话不该占一个人窗口的名额。
+                let fetched = trail.perceive(&target_character, fetched);
                 //  # 先数后筛（owner 2026-11-19）：窗口判定范围，经历判定看不看
                 //  ①② 数轮数、切点吸附用户话都在**未筛**的流上：轮数与消息帽
                 //  数的是对话本身的轮 —— 别人在另一间屋子的话占范围的名额、
@@ -5138,6 +5327,9 @@ where
                                 //  自己漏了什么。窗口就是他听过的全部。
                                 history
                             } else {
+                                //  窗外的旧行同一道私密闸：总结器不能把心声或
+                                //  私语从后门塞回提示。
+                                let heard = trail.perceive(&target_character, heard);
                                 let summary = writer.summarize(&heard).ok();
                                 WindowedHistory { summary, ..history }
                             }
@@ -5199,7 +5391,24 @@ where
                 None => Vec::new(),
             };
 
-            let mut inputs = turn_inputs(&card, said, &past)?;
+            //  当前这句话在这个角色耳朵里是什么样：寄宿者原样读到心声，其他人
+            //  拿到剥掉心声的那一半。判据是这一行的私密记录（写入那一刻的寄宿者），
+            //  记录缺席时按「没有读者」剥掉。
+            let said_for_target: String = match answering.as_ref() {
+                Some(turn_id)
+                    if dio_core::memory::has_inner_voice(said)
+                        && !turn_privacy
+                            .row(turn_id.as_str())
+                            .is_some_and(|r| r.inner_readers.contains(&target_character)) =>
+                {
+                    dio_core::memory::strip_inner_voice(said)
+                }
+                None if dio_core::memory::has_inner_voice(said) => {
+                    dio_core::memory::strip_inner_voice(said)
+                }
+                _ => said.to_string(),
+            };
+            let mut inputs = turn_inputs(&card, &said_for_target, &past)?;
             //  Fill each turn's cluster provenance. The composer uses it to
             //  decide where a new segment starts and which marker to write; a
             //  line the store cannot answer for keeps an empty string, and the
@@ -5310,7 +5519,7 @@ where
                 .collect();
 
             let retrieval_query =
-                RetrievalQuery::new(memory_scope, said, cooldown_memory_ids, penalty_memory_ids);
+                RetrievalQuery::new(memory_scope, &said_for_target, cooldown_memory_ids, penalty_memory_ids);
 
             //  feat/worldview slice 5: read the character's current reading once
             // per turn, before the render, and hand it to whichever branch runs.
@@ -5374,8 +5583,14 @@ where
                 seen
             };
 
-            let tool_list =
-                crate::tool_call::render_tools_section(&crate::chat_tools::chat_tool_specs_gated(
+            //  `set_own_companion` 只给此刻真能用它的人（追随且允许离开、寄宿且
+            //  允许自行现身）。读这一刻的库：这一轮里它可能刚被设置页改过。
+            let own_bond = repo
+                .load_companion_state(&resolved.session, &target_character)
+                .unwrap_or_default();
+            let companion_tool = crate::companion::self_tool_available(&own_bond);
+            let tool_list = {
+                let mut specs = crate::chat_tools::chat_tool_specs_gated(
                     //  The turn this reply belongs to. `user_turns_so_far`
                     // counts what is already on disk, and this reply's user turn
                     // is persisted before the model is called, so it is already
@@ -5385,7 +5600,12 @@ where
                     //  The card tool is withheld here and in the native list by
                     // the same predicate, so the prompt and the wire agree.
                     settings.card_tool_enabled && card_request_available,
-                ));
+                );
+                if companion_tool {
+                    specs.push(crate::chat_tools::companion_tool_spec());
+                }
+                crate::tool_call::render_tools_section(&specs)
+            };
 
             //  ❷+❸ 工具清单的末尾：`### 指代他人` 小节 + 卡缺席那句。
             //
@@ -5438,10 +5658,16 @@ where
             // asked to carry what it already knows into how it speaks; the
             // state tools remain the path for a state that genuinely changed,
             // exactly as before.
+            //  「有没有别人在场」不算隐身寄宿者：对这个角色来说它不在场。
+            let perceivable_positions: std::collections::HashMap<_, _> = kernel
+                .character_positions()
+                .into_iter()
+                .filter(|(id, _)| companion_book.can_perceive(&target_character, id))
+                .collect();
             if let Some(line) = dio_core::self_check::pre_speech_self_check(
                 &target_character,
                 kernel.position(&target_character).ok().as_ref(),
-                &kernel.character_positions(),
+                &perceivable_positions,
             ) {
                 inputs.self_check = Some(Annotated::new(
                     dio_core::runtime_input::PreSpeechSelfCheck { text: line },
@@ -5561,6 +5787,32 @@ where
                 speaking_state.as_ref(),
                 target_character.as_str(),
             );
+            //  追随 / 寄宿 / 现身：只进当事人自己的提示（`bond_lines` 走
+            //  `Perspective`，第三人那里是 `None`）。插在身份段之后、状态段
+            //  之前 —— 它和健康一样是「你此刻是什么处境」。
+            if let Some(text) = crate::companion::bond_lines(
+                &target_character,
+                &target_character,
+                &own_bond,
+                &|id: &CharacterId| {
+                    dio_core::placeholder::reference(id, reference_names.label_for(id))
+                },
+            ) {
+                let at = render
+                    .rendered
+                    .segments
+                    .iter()
+                    .position(|seg| seg.label == "character.character_state")
+                    .unwrap_or(render.rendered.segments.len());
+                render.rendered.segments.insert(
+                    at,
+                    dio_core::render::RenderedSegment {
+                        label: BOND_SEGMENT_LABEL.into(),
+                        text,
+                        speaker: None,
+                    },
+                );
+            }
 
             recent_memory_ids.retain(|(_, turn)| current_turn - *turn <= penalty_turns);
 
@@ -5701,6 +5953,7 @@ where
                         .chain([
                             crate::self_write::WRITE_OWN_MEMORY.to_owned(),
                             crate::role_world_tool::TOOL_NAME.to_owned(),
+                            crate::companion::SELF_TOOL_NAME.to_owned(),
                         ])
                         .collect();
                 let leak_tool_names: Vec<&str> =
@@ -5760,9 +6013,16 @@ where
                     } else {
                         ChatRequest::new(&rendered)
                             .with_names(&reference_names)
-                            .with_tools(crate::chat_tools::chat_tool_definitions_gated(
-                                settings.card_tool_enabled && card_request_available,
-                            ))
+                            .with_tools({
+                                let mut defs = crate::chat_tools::chat_tool_definitions_gated(
+                                    settings.card_tool_enabled && card_request_available,
+                                );
+                                //  与文字清单同一个判据（`companion_tool`）。
+                                if companion_tool {
+                                    defs.push(crate::chat_tools::companion_tool_definition());
+                                }
+                                defs
+                            })
                             .with_tool_exchange(wire_calls.clone(), wire_results.clone())
                     };
 
@@ -6518,8 +6778,14 @@ where
             //
             //  候选集是**本回合说话人够得着的人**（见 [`referable_cast`]），
             //  不是整个世界，更不是角色库。
+            //  隐身寄宿者不在旁人能指代的人里：看不见的人叫不出名字。
+            let perceivable_cast: Vec<_> = characters
+                .iter()
+                .filter(|(id, ..)| companion_book.can_perceive(&target_character, id))
+                .cloned()
+                .collect();
             let referable = referable_cast(
-                &characters,
+                &perceivable_cast,
                 kernel.position(&target_character).ok().as_ref(),
                 &target_character,
                 &args.user,
@@ -6539,6 +6805,20 @@ where
             let character_turn_id = repo
                 .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            //  隐身寄宿者的话是私语：只有宿主（与同住的寄宿者）听得见。按说完
+            //  这一刻的状态判 —— 它可能刚在这一轮里用工具现身或隐去，所以重读
+            //  一次库，而不是用本轮开头那份。
+            {
+                let fresh = repo
+                    .all_companion_states(&resolved.session)
+                    .unwrap_or_else(|_| companion_book.clone());
+                let row = crate::companion::speaker_privacy(&fresh, &target_character);
+                if let Err(e) =
+                    repo.save_turn_privacy(&resolved.session, character_turn_id.as_str(), &row)
+                {
+                    eprintln!("⚠ 私语记录写入失败：{e}");
+                }
+            }
             //  这句话说在哪。从刚写下的行里读回，而不是拿 kernel 再算一遍：
             //  `append_turn` 里的 `snapshot_coordinates` 是唯一写入点，第二个
             //  公式就是第二个真相。空串照原样下发 —— 没有位置不是「到处都是」。
@@ -6964,7 +7244,11 @@ where
                                     .position(character)
                                     .map(|p| p.scene_path())
                                     .unwrap_or_default();
+                                let privacy = repo
+                                    .load_turn_privacy(&resolved.session)
+                                    .unwrap_or_default();
                                 dio_core::memory::SceneTrail::new(stops, present)
+                                    .with_privacy(privacy)
                             };
                             let repo_clone = repo.clone();
                             let session = resolved.session.clone();

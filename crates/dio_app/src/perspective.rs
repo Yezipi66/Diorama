@@ -429,15 +429,32 @@ mod tests {
         let follower = someone();
         let player = CharacterId::new("user_00000001");
         let bystander = other();
-        for field in [StateField::Following, StateField::Residence, StateField::Manifest] {
+        for field in [
+            StateField::Following,
+            StateField::Residence,
+            StateField::Manifest,
+        ] {
             assert!(field.is_parties_only(), "{field:?}");
-            assert!(Perspective::character(follower.clone())
-                .can_read_with_counterpart(&follower, field, Some(&player)));
-            assert!(Perspective::character(player.clone())
-                .can_read_with_counterpart(&follower, field, Some(&player)));
             assert!(
-                !Perspective::character(bystander.clone())
-                    .can_read_with_counterpart(&follower, field, Some(&player)),
+                Perspective::character(follower.clone()).can_read_with_counterpart(
+                    &follower,
+                    field,
+                    Some(&player)
+                )
+            );
+            assert!(
+                Perspective::character(player.clone()).can_read_with_counterpart(
+                    &follower,
+                    field,
+                    Some(&player)
+                )
+            );
+            assert!(
+                !Perspective::character(bystander.clone()).can_read_with_counterpart(
+                    &follower,
+                    field,
+                    Some(&player)
+                ),
                 "{field:?} leaked to a third character"
             );
             assert!(!Perspective::character(bystander.clone()).can_read(&follower, field));
