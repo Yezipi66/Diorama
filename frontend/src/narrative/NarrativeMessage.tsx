@@ -19,6 +19,11 @@ import type { MessageAttachment } from "../types/Message";
  * 这是既有可见性约定的显示侧，与后端「内心不进别人上下文」同源。星号标记的
  * 内容是旁人看得见的，不随视角隐藏。
  *
+ * 心声（玩家发言里的 `#…#` / `＃…＃`）：斜体、弱化的前景色，井号不显示。
+ * 不用「听不到的」那两种颜色 —— 那两种是模型写的标记，心声是玩家自己的
+ * 一句没出口的话，旁人永远听不到（后端剥掉，见 `dio_core::memory::privacy`）。
+ * 只在玩家发言里解析：角色台词里的井号后端不当心声，旁人照样听得见。
+ *
  * 机器信息（工具 JSON、检索归因、队列、心跳）一律不在这里出现。
  */
 
@@ -50,6 +55,9 @@ export interface NarrativeMessageProps {
 const UNHEARD_CLASS =
   "border-l-2 border-border pl-2.5 my-1 font-serif text-[13.5px] italic leading-relaxed";
 
+/** 心声：斜体、弱化色，没有左边线（不是「听不到的」那一族标记）。 */
+const INNER_CLASS = "my-1 italic text-muted-foreground whitespace-pre-wrap break-words";
+
 /** 两种标记各自的颜色。 */
 const UNHEARD_COLOR: Record<"star" | "paren", string> = {
   star: "text-unheard-star",
@@ -75,7 +83,8 @@ export function NarrativeMessage({
   const isUser = speakerId == null && characterName === null;
 
   // 两条路径共用同一套解析 —— 用户输入不留特殊分支（owner 裁决）。
-  const segments = parseNarrative(text);
+  //  心声只在玩家发言里解析（见文件头）。
+  const segments = parseNarrative(text, { innerVoice: isUser });
 
   if (isUser) {
     return (
@@ -87,6 +96,10 @@ export function NarrativeMessage({
           {segments.map((segment, i) =>
             segment.kind === "spoken" ? (
               <p key={i} className="whitespace-pre-wrap break-words">
+                {segment.text}
+              </p>
+            ) : segment.kind === "inner" ? (
+              <p key={i} data-segment="inner" className={INNER_CLASS}>
                 {segment.text}
               </p>
             ) : (
@@ -142,6 +155,11 @@ export function NarrativeMessage({
             key={i}
             className="font-serif text-[15.5px] leading-[1.85] whitespace-pre-wrap break-words"
           >
+            {segment.text}
+          </p>
+        ) : segment.kind === "inner" ? (
+          //  角色台词不解析心声，这一支只为类型完整。
+          <p key={i} data-segment="inner" className={INNER_CLASS}>
             {segment.text}
           </p>
         ) : (

@@ -269,6 +269,19 @@ export async function updateCharacterPosition(
   return invoke<void>("update_character_position", { characterId, realm, zone, scene, detail });
 }
 
+/**
+ * 角色状态页的随身关系动作。对象是**当前世界的玩家**：追随玩家、寄宿在玩家
+ * 身上。规矩（现身从属于寄宿等）与斜杠命令同一套，违反时整条命令报错、库不动。
+ * `on` 只对 `allow_leave` / `allow_manifest` 有意义。
+ */
+export async function updateCharacterCompanion(
+  characterId: string,
+  action: CompanionAction,
+  on?: boolean,
+): Promise<void> {
+  return invoke<void>("update_character_companion", { characterId, action, on });
+}
+
 export async function updateCharacterHealth(
   characterId: string,
   health: string,
@@ -1417,8 +1430,39 @@ export interface RelationshipViewDto {
   summary: string;
 }
 
+/**
+ * 追随 / 寄宿 / 现身与两个「可自行」开关（角色状态页的随身关系）。
+ *
+ * 读的是主人视角：库里这一行全部给出。对局里只有当事双方读得到（后端
+ * `StateReadPolicy::PartiesOnly`），这里不是对局里的任何一方。
+ */
+export interface CompanionDto {
+  /** 追随谁（角色 / 玩家 id）；不追随为 null。 */
+  follow: string | null;
+  /** 寄宿在谁身上；不寄宿为 null。 */
+  reside: string | null;
+  /** 寄宿时是否现身；不寄宿时恒为 false。 */
+  manifested: boolean;
+  /** 可自行离开（自己结束追随；寄宿只由主人解除）。 */
+  may_leave: boolean;
+  /** 可自行现身 / 隐去。 */
+  may_manifest: boolean;
+}
+
+/** 角色状态页随身关系的动作，与 Tauri `update_character_companion` 的 `action` 同名。 */
+export type CompanionAction =
+  | "follow"
+  | "unfollow"
+  | "reside"
+  | "unreside"
+  | "manifest"
+  | "hide"
+  | "allow_leave"
+  | "allow_manifest";
+
 export interface RuntimeStateDto {
   health: string;
+  companion: CompanionDto;
   realm: string;
   zone: string;
   scene: string;
