@@ -576,10 +576,11 @@ pub struct Settings {
     /// rule-based round-robin.
     ///
     /// Exponential backoff with jitter is applied between attempts, capped at
-    /// 8 seconds. The schedule matches `dio_llm::hub::backoff_delay`.
+    /// 25 seconds. The schedule matches `dio_llm::hub::backoff_delay`
+    /// (1s / 5s / 25s at the default base delay).
     pub director_max_retries: u32,
-    /// Base delay for the first retry. Each subsequent retry doubles this value
-    /// (capped at 8s, with ±25% jitter).
+    /// Base delay for the first retry. Each subsequent retry quintuples this
+    /// value (capped at 25s, with jitter that only shortens).
     pub director_retry_base_delay: Duration,
     /// Optional endpoint for the state LLM role. When `Some`, the state
     /// role is registered in the hub and the state LLM decision layer is
@@ -592,8 +593,10 @@ pub struct Settings {
     /// Maximum retry attempts for the state LLM before falling back to
     /// rule-based round-robin.
     pub state_max_retries: u32,
-    /// Base delay for the first retry. Each subsequent retry doubles this value
-    /// (capped at 8s, with ±25% jitter).
+    /// Base retry delay for state-lane jobs. Handed to the background queue
+    /// as the state lane's backoff base; growth and ceiling follow the queue's
+    /// own retry semantics (`dio_bg_queue` ×2 backoff, jobs never dropped),
+    /// not the 5× chat schedule — state work is not pacing a user's turn.
     pub state_retry_base_delay: Duration,
     /// Optional endpoint for the card-generation role. When `Some` together
     /// with [`Self::card_model`], [`Self::build_hub`] registers
@@ -780,12 +783,12 @@ impl Default for Settings {
             director_model: None,
             director_timeout: None,
             director_max_retries: 3,
-            director_retry_base_delay: Duration::from_millis(500),
+            director_retry_base_delay: Duration::from_secs(1),
             state_endpoint: None,
             state_model: None,
             state_timeout: None,
             state_max_retries: 3,
-            state_retry_base_delay: Duration::from_millis(500),
+            state_retry_base_delay: Duration::from_secs(1),
             card_endpoint: None,
             card_model: None,
             card_timeout: None,

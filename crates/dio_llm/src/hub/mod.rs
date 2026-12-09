@@ -349,17 +349,20 @@ pub fn chat_retry_advice(err: &ChatModelError) -> Retry {
 }
 
 /// Attempts to make in total, i.e. one call plus [`MAX_RETRIES`] retries.
-pub const MAX_ATTEMPTS: u32 = 3;
+pub const MAX_ATTEMPTS: u32 = 4;
 
-/// Retries after the first attempt. Matches the OpenAI and Anthropic SDK
-/// defaults, which both ship `2`.
+/// Retries after the first attempt. The schedule is 1s / 5s / 25s (5× growth):
+/// a rate-limit window is counted in seconds, and the old SDK-aligned 0.5s/1s
+/// pair spent both retries inside the very window that produced the 429.
+/// Owner-requested (2026-12-09); judge and chat share it via
+/// [`backoff_delay`], so the two roles cannot disagree about pacing.
 pub const MAX_RETRIES: u32 = MAX_ATTEMPTS - 1;
 
 /// Delay before the first retry.
-pub const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(500);
+pub const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// Ceiling on the exponential growth, before jitter.
-pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(8);
+pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(25);
 
 /// Longest `Retry-After` we will honour.
 ///
@@ -372,9 +375,14 @@ pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// How long to wait before attempt number `attempt` (1-based: `attempt = 1` is
 /// the delay before the *first retry*).
 ///
-/// `min(0.5s * 2^(attempt-1), 8s)`, then multiplied by jitter. `jitter` is the
+/// `min(1s * 5^(attempt-1), 25s)`, then multiplied by jitter. `jitter` is the
 /// caller's random draw in `0.75..=1.0`, passed in rather than sampled here so
 /// the schedule is a pure function and can be tested without a clock or an RNG.
+///
+/// The 5× ratio (not the SDKs' 2×) is deliberate: a 429 window lasts seconds,
+/// so the first wait must already clear most short windows, and each further
+/// wait must cost the provider meaningfully more than the last. 1s → 5s → 25s
+/// covers 31 seconds of window; the old 0.5s → 1s pair covered 1.5.
 ///
 /// Jitter only ever *shortens*. Spreading downward keeps the worst case bounded
 /// by `MAX_RETRY_DELAY`; jittering upward would let a tail of retries drift past
@@ -390,7 +398,7 @@ pub fn backoff_delay(attempt: u32, jitter: f64, retry_after: Option<Duration>) -
         }
     }
     let shift = attempt.saturating_sub(1).min(16);
-    let grown = INITIAL_RETRY_DELAY.saturating_mul(1u32 << shift);
+    let grown = INITIAL_RETRY_DELAY.saturating_mul(u32::saturating_pow(5, shift));
     let capped = grown.min(MAX_RETRY_DELAY);
     capped.mul_f64(jitter.clamp(0.75, 1.0))
 }
@@ -1168,14 +1176,13 @@ mod tests {
     }
 
     #[test]
-    fn backoff_doubles_then_flattens_at_the_ceiling() {
+    fn backoff_grows_fivefold_then_flattens_at_the_ceiling() {
         // Jitter pinned to 1.0 to read the undisturbed schedule.
-        assert_eq!(backoff_delay(1, 1.0, None), Duration::from_millis(500));
-        assert_eq!(backoff_delay(2, 1.0, None), Duration::from_secs(1));
-        assert_eq!(backoff_delay(3, 1.0, None), Duration::from_secs(2));
-        assert_eq!(backoff_delay(4, 1.0, None), Duration::from_secs(4));
-        assert_eq!(backoff_delay(5, 1.0, None), MAX_RETRY_DELAY);
-        // Far past the ceiling, including where `2^n` would overflow a naive
+        assert_eq!(backoff_delay(1, 1.0, None), Duration::from_secs(1));
+        assert_eq!(backoff_delay(2, 1.0, None), Duration::from_secs(5));
+        assert_eq!(backoff_delay(3, 1.0, None), Duration::from_secs(25));
+        assert_eq!(backoff_delay(4, 1.0, None), MAX_RETRY_DELAY);
+        // Far past the ceiling, including where `5^n` would overflow a naive
         // implementation.
         assert_eq!(backoff_delay(60, 1.0, None), MAX_RETRY_DELAY);
     }
@@ -1187,10 +1194,10 @@ mod tests {
         let full = backoff_delay(3, 1.0, None);
         let jittered = backoff_delay(3, 0.75, None);
         assert!(jittered < full);
-        assert_eq!(jittered, Duration::from_millis(1500));
+        assert_eq!(jittered, Duration::from_millis(18_750));
         // Out-of-range draws are clamped, never amplified.
         assert_eq!(backoff_delay(3, 9.0, None), full);
-        assert_eq!(backoff_delay(3, 0.0, None), Duration::from_millis(1500));
+        assert_eq!(backoff_delay(3, 0.0, None), Duration::from_millis(18_750));
     }
 
     #[test]
@@ -1208,19 +1215,19 @@ mod tests {
         // ...but past MAX_RETRY_AFTER we stop rather than hang the turn.
         assert_eq!(
             backoff_delay(1, 1.0, Some(MAX_RETRY_AFTER + Duration::from_secs(1))),
-            Duration::from_millis(500)
+            Duration::from_secs(1)
         );
         // Zero is not an instruction to spin.
         assert_eq!(
             backoff_delay(1, 1.0, Some(Duration::ZERO)),
-            Duration::from_millis(500)
+            Duration::from_secs(1)
         );
     }
 
     #[test]
-    fn the_attempt_budget_is_one_call_plus_two_retries() {
-        assert_eq!(MAX_ATTEMPTS, 3);
-        assert_eq!(MAX_RETRIES, 2);
+    fn the_attempt_budget_is_one_call_plus_three_retries() {
+        assert_eq!(MAX_ATTEMPTS, 4);
+        assert_eq!(MAX_RETRIES, 3);
     }
 
     #[test]

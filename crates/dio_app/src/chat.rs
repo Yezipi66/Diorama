@@ -4812,10 +4812,12 @@ where
                         Err(e) => {
                             last_err_msg = e.to_string();
                             if attempt + 1 < max_retries {
-                                // Exponential backoff: base_delay * 2^attempt, capped at 8s
+                                // Exponential backoff: base_delay * 5^attempt,
+                                // capped at 25s — same 1/5/25 schedule as
+                                // `dio_llm::hub::backoff_delay`.
                                 let delay_ms = (base_delay.as_millis() as u64)
-                                    .saturating_mul(2u64.saturating_pow(attempt))
-                                    .min(8000);
+                                    .saturating_mul(5u64.saturating_pow(attempt))
+                                    .min(25000);
                                 eprintln!(
                                     "⚠ 导演 LLM 失败（第 {}/{} 次），{}ms 后重试: {}",
                                     attempt + 1,
