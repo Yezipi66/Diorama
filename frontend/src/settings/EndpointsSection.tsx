@@ -1,9 +1,10 @@
-import { Eye, EyeOff } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
 import {
   listEndpoints,
   probeEndpointModels,
@@ -200,6 +201,114 @@ function probeSummary(draft: EndpointDraft): string {
         ? `已存 ${draft.models.length} 个模型。`
         : "尚未获取模型列表，模型名可直接填写。";
   }
+}
+
+interface LaneModelPickerProps {
+  lane: LaneMeta;
+  cards: EndpointDraft[];
+  endpointId: string;
+  model: string;
+  onPick: (endpointId: string, model: string) => void;
+}
+
+/**
+ * 一路的「选已存模型」弹出列表。
+ *
+ * # 为什么不用 `<datalist>`
+ *
+ * 以前模型名框挂的是 `<datalist>`：桌面 WebView 会在框右侧画一个小三角，点开就是
+ * 端点的模型清单。安卓 WebView 没有实现 datalist 的下拉 —— 三角照样画出来，点了
+ * 没有任何反应，已存的模型在手机上根本选不到，只能一个字一个字敲。
+ *
+ * 换成一个真按钮 + Popover：点击由按钮自己处理，不依赖浏览器内建的下拉；列表
+ * 经 Portal 挂到 body，不会被设置对话框的滚动容器裁掉。列表按端点分组列出所有
+ * 已存模型，选一项同时定下这一路的端点与模型，省掉「先选端点、再选模型」两步。
+ * 模型名框仍可手填 —— 有的网关不报模型清单。
+ *
+ * `modal`：设置对话框本身锁了滚动，非模态的弹层挂在对话框外，手指在列表里滑不动；
+ * 模态弹层自带一层滚动锁，长列表才能在手机上滚。
+ */
+function LaneModelPicker({ lane, cards, endpointId, model, onPick }: LaneModelPickerProps) {
+  const [open, setOpen] = useState(false);
+  /** 选了一条没有模型清单的端点：关掉列表后把光标交给模型名框，接着手填。 */
+  const focusModel = useRef(false);
+
+  const pick = (card: EndpointDraft, picked: string) => {
+    focusModel.current = picked === "";
+    onPick(card.id, picked);
+    setOpen(false);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen} modal>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="size-8 shrink-0 p-0"
+          aria-label={`${lane.label}选择模型`}
+          title="从已存端点的模型中选"
+          disabled={cards.length === 0}
+        >
+          <ChevronDown className="size-3.5" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        collisionPadding={8}
+        onCloseAutoFocus={(e) => {
+          if (!focusModel.current) return;
+          focusModel.current = false;
+          e.preventDefault();
+          document.getElementById(`lane-model-${lane.id}`)?.focus();
+        }}
+        className="max-h-[min(60dvh,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain p-1"
+      >
+        <div role="listbox" aria-label={`${lane.label}可选模型`}>
+          {cards.map((card) => {
+            const name = card.name || card.base_url || "未命名端点";
+            return (
+              <div key={card.id} role="group" aria-label={name} className="py-0.5">
+                <p className="truncate px-2 pb-1 pt-1.5 text-[10px] text-muted-foreground">
+                  {name}
+                </p>
+                {card.models.length > 0 ? (
+                  card.models.map((m) => {
+                    const selected = card.id === endpointId && m === model;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => pick(card, m)}
+                        className="flex min-h-9 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+                      >
+                        <span className="min-w-0 flex-1 break-all">{m}</span>
+                        {selected ? <Check className="size-3.5 shrink-0" /> : null}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={card.id === endpointId}
+                    onClick={() => pick(card, card.id === endpointId ? model : "")}
+                    className="flex min-h-9 w-full items-center gap-2 rounded-sm px-2 text-left text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+                  >
+                    <span className="min-w-0 flex-1">未获取模型列表，选此端点后手填模型名</span>
+                    {card.id === endpointId ? <Check className="size-3.5 shrink-0" /> : null}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export interface EndpointsSectionProps {
@@ -629,19 +738,33 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                   </div>
                   <div className="min-w-0 space-y-1">
                     <Label className="whitespace-nowrap text-[10px] text-muted-foreground">模型名</Label>
-                    <Input
-                      aria-label={`${lane.label}模型名`}
-                      list={`lane-models-${lane.id}`}
-                      value={draft.model}
-                      onChange={(e) => changeLane(lane.id, { model: e.target.value })}
-                      disabled={draft.endpointId === ""}
-                      className="h-8 text-xs"
-                    />
-                    <datalist id={`lane-models-${lane.id}`}>
-                      {options.map((model) => (
-                        <option key={model} value={model} />
-                      ))}
-                    </datalist>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        id={`lane-model-${lane.id}`}
+                        aria-label={`${lane.label}模型名`}
+                        value={draft.model}
+                        onChange={(e) => changeLane(lane.id, { model: e.target.value })}
+                        disabled={draft.endpointId === ""}
+                        placeholder={
+                          draft.endpointId === ""
+                            ? "未绑定端点"
+                            : options.length > 0
+                              ? "从列表选或手填"
+                              : "手填模型名"
+                        }
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        className="h-8 min-w-0 text-xs"
+                      />
+                      <LaneModelPicker
+                        lane={lane}
+                        cards={cards ?? []}
+                        endpointId={draft.endpointId}
+                        model={draft.model}
+                        onPick={(endpointId, model) => changeLane(lane.id, { endpointId, model })}
+                      />
+                    </div>
                   </div>
                   <div className="min-w-0 space-y-1">
                     <Label className="whitespace-nowrap text-[10px] text-muted-foreground">超时（秒）</Label>
