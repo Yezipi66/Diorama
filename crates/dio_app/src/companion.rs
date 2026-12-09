@@ -460,6 +460,82 @@ pub fn speaker_privacy(book: &CompanionBook, speaker: &CharacterId) -> PrivacyRo
     }
 }
 
+/// [`reconcile`]，角色此刻的位置从库里读（设置页的视角：没有 kernel）。
+pub fn reconcile_from_store(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Result<Vec<(CharacterId, CharacterPosition)>, StoreError> {
+    let current = |id: &CharacterId| {
+        repo.load_character_state(session, id)
+            .ok()
+            .flatten()
+            .map(|(h, p)| (p, h))
+    };
+    reconcile(repo, session, &current)
+}
+
+/// 设置页「角色状态」的一个动作，转成命令执行，再对齐一次位置。
+///
+/// `action`：`follow` / `unfollow` / `reside` / `unreside` / `manifest` / `hide` /
+/// `allow_leave` / `allow_manifest`（后两者用 `on`）。玩家是当前世界的玩家
+/// （`--user`）—— 设置页上没有第二个玩家可选。
+///
+/// 放在这里而不是 Tauri 那一侧：桌面端那个 crate 在没有图形库的环境里编不
+/// 起来，规矩写在那里就测不到。
+pub fn apply_ui_action(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    user: &CharacterId,
+    character: &CharacterId,
+    action: &str,
+    on: bool,
+) -> Result<Vec<String>, String> {
+    let command = match action {
+        "follow" => CompanionCommand::Follow {
+            user: user.clone(),
+            target: Some(character.clone()),
+        },
+        "unfollow" => CompanionCommand::Unfollow {
+            user: user.clone(),
+            target: Some(character.clone()),
+        },
+        "reside" => CompanionCommand::Reside {
+            user: user.clone(),
+            target: character.clone(),
+        },
+        "unreside" => CompanionCommand::Unreside {
+            user: user.clone(),
+            target: Some(character.clone()),
+        },
+        "manifest" => CompanionCommand::Manifest {
+            target: character.clone(),
+            on: true,
+        },
+        "hide" => CompanionCommand::Manifest {
+            target: character.clone(),
+            on: false,
+        },
+        "allow_leave" => CompanionCommand::Allow {
+            target: character.clone(),
+            switch: SelfSwitch::Leave,
+            on,
+        },
+        "allow_manifest" => CompanionCommand::Allow {
+            target: character.clone(),
+            switch: SelfSwitch::Manifest,
+            on,
+        },
+        other => return Err(format!("不认识的动作：{other}")),
+    };
+    let roster = repo
+        .all_character_states(session)
+        .map_err(|e| format!("读名册失败：{e}"))?;
+    let report = apply_command(repo, session, &command, &roster)?;
+    let _ = repo.note_state_change(session);
+    reconcile_from_store(repo, session).map_err(|e| format!("对齐位置失败：{e}"))?;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +783,28 @@ mod tests {
         );
         assert_eq!(speaker_privacy(&book, &c(A)).audience, Some(vec![c(USER)]));
         assert_eq!(speaker_privacy(&book, &c(B)).audience, None);
+    }
+
+    #[test]
+    fn the_state_page_actions_route_to_the_same_rules() {
+        let (_d, repo, session) = setup();
+        let user = c(USER);
+        assert!(apply_ui_action(&repo, &session, &user, &c(A), "manifest", true).is_err());
+        apply_ui_action(&repo, &session, &user, &c(C), "follow", true).unwrap();
+        // 后院的 C 被拉到玩家所在的大厅。
+        let (_, pos) = repo.load_character_state(&session, &c(C)).unwrap().unwrap();
+        assert_eq!(pos.scene.as_str(), "大厅");
+        apply_ui_action(&repo, &session, &user, &c(C), "allow_leave", true).unwrap();
+        assert!(
+            repo.load_companion_state(&session, &c(C))
+                .unwrap()
+                .may_leave
+        );
+        apply_ui_action(&repo, &session, &user, &c(A), "reside", true).unwrap();
+        apply_ui_action(&repo, &session, &user, &c(A), "manifest", true).unwrap();
+        apply_ui_action(&repo, &session, &user, &c(A), "unreside", true).unwrap();
+        let s = repo.load_companion_state(&session, &c(A)).unwrap();
+        assert!(s.reside.is_none() && !s.manifested);
+        assert!(apply_ui_action(&repo, &session, &user, &c(A), "fly", true).is_err());
     }
 }

@@ -8245,8 +8245,47 @@ async fn update_character_position(
             repo.append_state_history(&session_id, &character, health, &position, "手动修改位置");
     }
     let _ = repo.note_state_change(&session_id);
+    //  挪的是玩家：追随者 / 寄宿者跟上。聊天进程下一轮开口前也会再对齐一次，
+    //  这里先对齐是为了让名册立刻显示他们在哪。
+    if let Err(e) = dio_app::companion::reconcile_from_store(&repo, &session_id) {
+        eprintln!("⚠ 追随者没能跟上：{e}");
+    }
 
     Ok(())
+}
+
+/// 追随 / 寄宿 / 现身，以及两个「可自行」开关（角色状态页）。
+///
+/// 规矩全在 `dio_app::companion::apply_ui_action`（与斜杠命令同一套）；这里只
+/// 取当前世界与玩家。随身关系以库为准，聊天进程每轮开头重读，所以不必重启对话。
+#[tauri::command]
+async fn update_character_companion(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    action: String,
+    on: Option<bool>,
+) -> Result<(), String> {
+    let user = state
+        .config
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|c| c.user.clone())
+        .ok_or(NO_ACTIVE_SESSION)?;
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    let repo = store_for(&state)?;
+    let user = dio_core::session::CharacterId::try_new(&user).map_err(|e| e.to_string())?;
+    let character =
+        dio_core::session::CharacterId::try_new(&character_id).map_err(|e| e.to_string())?;
+    dio_app::companion::apply_ui_action(
+        &repo,
+        &session_id,
+        &user,
+        &character,
+        &action,
+        on.unwrap_or(true),
+    )
+    .map(|_| ())
 }
 
 /// ⭐ 一个角色在**这个世界里**的全部运行状态。
@@ -8258,6 +8297,8 @@ async fn update_character_position(
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeStateView {
     pub health: String,
+    /// 追随 / 寄宿 / 现身与两个「可自行」开关。主人的视角（operator）读得到全部。
+    pub companion: CompanionView,
     pub realm: String,
     pub zone: String,
     pub scene: String,
@@ -8266,6 +8307,15 @@ pub struct RuntimeStateView {
     pub relationships: Vec<RelationshipView>,
     pub interior: InteriorView,
     pub cold_start: Option<ColdStartStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CompanionView {
+    pub follow: Option<String>,
+    pub reside: Option<String>,
+    pub manifested: bool,
+    pub may_leave: bool,
+    pub may_manifest: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -8356,8 +8406,20 @@ fn get_character_runtime_state(
         })
     })();
 
+    let bond = repo
+        .load_companion_state(&session, &character)
+        .map_err(|e| format!("read companion state: {e}"))?;
+    let companion = CompanionView {
+        follow: bond.follow.as_ref().map(|c| c.to_string()),
+        reside: bond.reside.as_ref().map(|c| c.to_string()),
+        manifested: bond.manifested,
+        may_leave: bond.may_leave,
+        may_manifest: bond.may_manifest,
+    };
+
     Ok(RuntimeStateView {
         health: health.to_string(),
+        companion,
         realm: position.realm.to_string(),
         zone: position.zone.to_string(),
         scene: position.scene.to_string(),
@@ -10007,6 +10069,7 @@ pub fn run() {
             update_memory,
             update_character_position,
             update_character_health,
+            update_character_companion,
             get_character_runtime_state,
             update_character_emotional_state,
             update_character_relationship,

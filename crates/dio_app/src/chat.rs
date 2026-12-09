@@ -1749,6 +1749,18 @@ fn persist_retrieval_attributions(
     Ok(written)
 }
 
+/// 结算（状态模型）看到的一行正文：玩家的心声剥掉。
+///
+/// 心声不是发生过的事 —— 没说出口、也没做出来。结算判的是世界里发生了什么，
+/// 所以 `#…#` 不进它的提示。没有心声的行原样给，一个字都不动。
+fn settlement_body(turn: &dio_core::transcript::TurnRecord) -> String {
+    if turn.kind == SourceType::UserMessage && dio_core::memory::has_inner_voice(&turn.body) {
+        dio_core::memory::strip_inner_voice(&turn.body)
+    } else {
+        turn.body.clone()
+    }
+}
+
 /// Build the state-LLM settlement payload for one completed chat round.
 ///
 /// The transcript and the live roster are the whole input: settlement is
@@ -1812,7 +1824,7 @@ fn state_settlement_payload(
             serde_json::json!({
                 "turn_id": turn.id.as_str(),
                 "speaker": turn.speaker.as_str(),
-                "body": turn.body,
+                "body": settlement_body(turn),
             })
         })
         .collect();
@@ -9091,7 +9103,7 @@ fn current_transcript(
             serde_json::json!({
                 "turn_id": turn.id.as_str(),
                 "speaker": turn.speaker.as_str(),
-                "body": turn.body,
+                "body": settlement_body(turn),
             })
         })
         .collect();
