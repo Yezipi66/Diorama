@@ -4253,6 +4253,11 @@ where
         // (write gate flag is born here, false for each new turn)
         #[allow(unused_assignments)]
         let mut write_triggered_this_turn = false;
+        //  Director 省话模式（settings.director_economy_mode）的每轮游标：
+        //  本轮第一次问 director LLM 后置 true，之后的选人走本地
+        //  round-robin。默认关闭 —— 所有者 2026-12-09 裁决：后续角色仍可能
+        //  需要被导演指定，省话只做成可选，不改变默认行为。
+        let mut first_director_pick_done = false;
 
         //  BUG-9 fix: degradation is per-turn. A new user turn clears the
         // flag, so the director LLM (which never moved out of its Option)
@@ -4699,10 +4704,15 @@ where
             } else if let Some(llm) = director_llm
                 .as_ref()
                 .filter(|_| !director_degraded_this_turn)
+                //  省话模式：本轮已问过一次 director LLM 就不再问（后续选人
+                //  落到最后的 round-robin 分支）。默认关闭，见
+                //  `first_director_pick_done` 处的注释。
+                .filter(|_| !(settings.director_economy_mode && first_director_pick_done))
             {
                 //  BUG-9: skip the LLM call while degraded THIS TURN — the
                 // Box stays in its Option, the flag clears on next user turn.
                 director_should_have_decided = true;
+                first_director_pick_done = true;
                 // Decay allows another response → ask the director LLM
                 let candidates: Vec<_> = characters
                     .iter()

@@ -4,9 +4,9 @@
 40.0 | system.output_format_contract
 50.0 | world.world_canon
 60.0 | character.character_core
-80.0 | character.character_memory_candidates[0]
 110.0 | conversation.recent_context[0]
 110.1 | conversation.recent_context[1]
+118.0 | character.character_memory_candidates[0]
 120.0 | conversation.conversation_cue
 150.0 | user.current_user_input
 170.0 | generation_policy

@@ -25,10 +25,6 @@
       "text": "Aya, tsundere shopkeeper; never betrays an ally."
     },
     {
-      "label": "character.character_memory_candidates[0]",
-      "text": "User prefers tea over coffee."
-    },
-    {
       "label": "conversation.recent_context[0]",
       "text": "It rained the whole afternoon.",
       "speaker": {
@@ -43,6 +39,10 @@
         "kind": "character",
         "id": "char_00000001"
       }
+    },
+    {
+      "label": "character.character_memory_candidates[0]",
+      "text": "User prefers tea over coffee."
     },
     {
       "label": "conversation.conversation_cue",
