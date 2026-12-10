@@ -123,17 +123,14 @@ pub fn build_input(ctx: &ReplyContext, want: usize) -> RenderedInput {
         transcript.push('\n');
     }
 
-    let instruction = format!(
-        "你在帮一部互动小说重写一句角色台词。\n\n\
-         说话人是「{}」。下面是他/她说到那句话之前发生的事。\n\n\
-         请写出 {want} 个**不同**的版本：同一角色、同一情境、同一时刻可能说出的另一句话。\n\
-         - 保留这个角色的语气与立场；不要改变已经发生的事实；\n\
-         - 各版本之间要有明显差别（切入角度、语气、长短），不要写成同义改写；\n\
-         - 不要替玩家说话，不要写旁白或心理旁白之外的说明。\n\n\
-         现在这一句（要换掉的，不要照抄它）：\n{}\n\n\
-         只输出 {want} 行，每行一句话：不加序号，不加引号，不加角色名前缀。",
-        ctx.speaker,
-        ctx.current.trim(),
+    let want_text = want.to_string();
+    let instruction = crate::prompt_templates::render_fresh(
+        &crate::prompt_templates::REPLY_REWRITE,
+        &[
+            ("speaker", ctx.speaker.as_str()),
+            ("want", want_text.as_str()),
+            ("current", ctx.current.trim()),
+        ],
     );
 
     RenderedInput {

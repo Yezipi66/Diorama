@@ -56,6 +56,7 @@ use dio_store::SqliteCharacterMemoryRepository;
 use serde::{Deserialize, Serialize};
 
 use crate::cards::CardLibrary;
+use crate::prompt_templates::{template, LONG_TERM_SYSTEM};
 use crate::divergence::LongTermEvaluationRequest;
 use crate::state_llm::StateError;
 
@@ -120,71 +121,24 @@ impl LongTermContext {
     /// OpenAI-compatible providers reject a system-only request with HTTP 400.
     #[must_use]
     pub fn prompt(&self) -> LongTermPrompt {
-        let mut system = String::new();
-        system.push_str(
-            "You are the long-term evaluator of an RPG character. A character's card \
-             is their own slow-moving self-model; the state is that model projected \
-             onto the current moment. A field has now stayed away from the value its \
-             card authored for a long, continuous stretch, and you are the only one \
-             asked whether the card is out of date.\n\n",
-        );
-        system.push_str(&format!(
-            "## Context\n\
-             - Character: {} ({}), card version {}\n\
-             - Divergent field: {}\n\
-             - Consecutive divergent observations: {} (threshold {})\n\
-             - The trigger's own reading: {}\n\n",
-            self.card.core.name,
-            self.card.character_id,
-            self.card_version,
-            self.request.field,
-            self.request.observations,
-            self.request.threshold,
-            self.request.detail,
-        ));
-
-        system.push_str(
-            "## What you are deciding\n\
-             - Whether the CHARACTER'S OWN LONG-TERM MODEL has genuinely changed, or \
-             whether one event just moved the current state.\n\
-             - Reach for a candidate only when the interval shows a durable change. \
-             Drift for a single evening is not a change of self.\n\
-             - A counter reaching its threshold is a scheduling fact, not a \
-             diagnosis. The card is not presumed wrong.\n\n",
-        );
-
-        system.push_str(
-            "## Boundaries\n\
-             - You must not propose any relationship change. A relationship is the \
-             character's own account of its own feeling, written by the character's \
-             own words; you read those feelings below as evidence and you may not \
-             rewrite them. A divergent `relationship_state` is a reason to look, \
-             never a field to edit.\n\
-             - You may not propose changing a field the card has not declared \
-             mutable (`dynamic_field_declarations`).\n\
-             - You may not touch identity: name, species, core identity, \
-             cold-start material, and extensions are locked.\n\
-             - Every candidate needs a reason in your own words and at least one \
-             source turn id from the interval below.\n\
-             - You do not write anything. You propose; the system decides whether a \
-             proposal is allowed.\n\n",
-        );
-
-        system.push_str(
-            "## Decision required\n\
-             Reply with EXACTLY ONE JSON object and nothing else:\n\n\
-             If the long-term model still stands:\n\
-             {{\"type\": \"no_change\", \"reason\": \"<one line>\"}}\n\n\
-             If it no longer does:\n\
-             {{\"type\": \"candidate\", \"summary\": \"<one line>\", \"candidates\": [\n  \
-               {{\"character\": \"char_xxxx\", \"field\": \"<declared field path>\",\n   \
-                \"before\": \"<the value the card has now>\",\n   \
-                \"after\": \"<the value it should have>\",\n   \
-                \"reason\": \"<why the interval shows this is durable>\",\n   \
-                \"source_turn_ids\": [\"turn_xxxx\"]}}\n]}}\n\n\
-             `field` must be one of the declared mutable fields listed below, \
-             spelled exactly as listed. `before` must equal the card's current \
-             value, quoted exactly.\n",
+        let name = self.card.core.name.to_string();
+        let character_id = self.card.character_id.to_string();
+        let version = self.card_version.to_string();
+        let field = self.request.field.to_string();
+        let observations = self.request.observations.to_string();
+        let threshold = self.request.threshold.to_string();
+        let detail = self.request.detail.to_string();
+        let system = template::render(
+            &LONG_TERM_SYSTEM,
+            &[
+                ("name", name.as_str()),
+                ("character_id", character_id.as_str()),
+                ("card_version", version.as_str()),
+                ("field", field.as_str()),
+                ("observations", observations.as_str()),
+                ("threshold", threshold.as_str()),
+                ("detail", detail.as_str()),
+            ],
         );
 
         let mut user = String::new();

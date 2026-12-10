@@ -27,7 +27,11 @@ use dio_llm::{ChatModel, ChatRequest, ToolCallRequest, ToolDefinition, ToolResul
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::prompt_templates::{template, WORLD_PLAN_SYSTEM};
+use crate::prompt_templates::{
+    render_fresh, WORLD_PLAN_FOLLOW_UP_DECLINED, WORLD_PLAN_FOLLOW_UP_EXHAUSTED,
+    WORLD_PLAN_FOLLOW_UP_OFF, WORLD_PLAN_FOLLOW_UP_OPEN, WORLD_PLAN_SYSTEM, WORLD_PLAN_TASK_ASK,
+    WORLD_PLAN_TASK_PLAIN,
+};
 
 /// 只读：现有角色卡。
 pub const LIBRARY_TOOL: &str = "character_library";
@@ -480,21 +484,34 @@ fn system_prompt(request: &WorldPlanRequest) -> String {
     let asked = request.follow_ups.len();
     let limit = request.follow_up_rounds();
     let follow_up = if request.may_follow_up() {
-        format!(
-            "\n## 追问\n作者允许追问，最多 {limit} 次，已问 {asked} 次，这是第 {next} 次机会（含本次还剩 {left} 次）。只有在回答过于模糊、而且答案会明显改变方案时，才调用 ask_follow_up 提出简短问题（先问再读工具，问完本次即结束）；否则直接提交方案。问几个由你判断，只问会明显改变方案的，最要紧的放在前面一次问完，不要为凑次数或凑数量而问。问过的问题不要重复问；作者留空的题目表示没有想法，由你决定。问题不要用「你」「您」称呼作者，写成「想让……」「希望……」这样的句式。\n",
-            next = asked + 1,
-            left = limit - asked,
+        let (limit, asked, next, left) = (
+            limit.to_string(),
+            asked.to_string(),
+            (asked + 1).to_string(),
+            (limit - asked).to_string(),
+        );
+        render_fresh(
+            &WORLD_PLAN_FOLLOW_UP_OPEN,
+            &[
+                ("limit", limit.as_str()),
+                ("asked", asked.as_str()),
+                ("next", next.as_str()),
+                ("left", left.as_str()),
+            ],
         )
     } else if request.allow_follow_up && asked > 0 {
-        format!(
-            "\n## 追问\n追问次数已用完（{asked}/{limit}）：不要再问，作者留空的地方自行补全，直接提交方案。\n"
+        let (limit, asked) = (limit.to_string(), asked.to_string());
+        render_fresh(
+            &WORLD_PLAN_FOLLOW_UP_EXHAUSTED,
+            &[("asked", asked.as_str()), ("limit", limit.as_str())],
         )
     } else if asked > 0 {
-        "\n## 追问\n作者选择不再追问：留空的地方自行补全，直接提交方案。\n".to_owned()
+        render_fresh(&WORLD_PLAN_FOLLOW_UP_DECLINED, &[])
     } else {
-        "\n## 追问\n本次不允许追问：信息不够时自行补全，直接提交方案。\n".to_owned()
+        render_fresh(&WORLD_PLAN_FOLLOW_UP_OFF, &[])
     };
-    template::render(
+    // 在应用里一次性调用，不在某局对话里：直接读盘上的改写，刚保存的马上生效。
+    render_fresh(
         &WORLD_PLAN_SYSTEM,
         &[
             ("answers", answers.as_str()),
@@ -505,9 +522,9 @@ fn system_prompt(request: &WorldPlanRequest) -> String {
 
 fn user_prompt(may_follow_up: bool) -> String {
     if may_follow_up {
-        format!("请根据问卷为新世界写方案。确有必要追问时，直接调用 {FOLLOW_UP_TOOL}（先问，不必先读工具）；否则需要时先读工具，最后调用 {PLAN_TOOL} 提交完整方案。")
+        render_fresh(&WORLD_PLAN_TASK_ASK, &[])
     } else {
-        format!("请根据问卷为新世界写方案。需要时先读工具；最后调用 {PLAN_TOOL} 提交完整方案。")
+        render_fresh(&WORLD_PLAN_TASK_PLAIN, &[])
     }
 }
 

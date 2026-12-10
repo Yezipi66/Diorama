@@ -672,11 +672,9 @@ fn count_protocol_closes(line: &str) -> i32 {
 /// Bilingual-ready: the section is Chinese today; the wording is kept in
 /// one function so a future i18n layer has a single place to swap.
 pub fn render_tools_section(specs: &[ToolSpec]) -> String {
-    let mut out = String::from(
-        "## 可用工具\n\
-         需要额外信息时，在回复中单独一行输出 JSON 调用工具，然后停止生成：\n\
-         {\"tool\": \"工具名\", \"args\": {...参数...}}\n\
-         系统会执行并把结果返回给你，你再继续。最多 3 轮。不要编造工具结果，不要在对话中提及工具。\n\n",
+    let mut out = crate::prompt_templates::template::render(
+        &crate::prompt_templates::TOOL_PROTOCOL,
+        &[],
     );
     for spec in specs {
         out.push_str(&format!("- **{}**: {}\n", spec.name, spec.description));

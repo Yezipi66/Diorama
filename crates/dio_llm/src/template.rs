@@ -36,17 +36,22 @@
 //!
 //! # Where the active text comes from
 //!
-//! [`install`] reads the owner's directory once, when a process starts, and
-//! every render after that uses what it found. A process that never calls it
-//! — every test, every tool that is not the chat — renders the built-ins.
-//! That is deliberate: a test that asserts on a prompt's wording must not
-//! depend on what happens to be in somebody's prompt directory.
+//! [`install`] reads the owner's directory when a conversation starts, and
+//! every [`render`] after that uses what it found until the next start. A
+//! process that never calls it — every test, every tool that is not the chat —
+//! renders the built-ins. That is deliberate: a test that asserts on a
+//! prompt's wording must not depend on what happens to be in somebody's prompt
+//! directory.
+//!
+//! One-shot calls that run outside any conversation (AI world creation, the
+//! drafted reply, the line rewrite) use [`render_fresh`] instead: they read the
+//! directory on every call, so a rewrite saved a moment ago is the one used.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use sha2::{Digest, Sha256};
 
@@ -344,15 +349,17 @@ pub fn fill(text: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-static ACTIVE: OnceLock<HashMap<&'static str, Loaded>> = OnceLock::new();
+static ACTIVE: RwLock<Option<HashMap<&'static str, Loaded>>> = RwLock::new(None);
 
-/// Read every template's rewrite from `dir`, once, for the rest of the
-/// process. Returns what the owner should know, per template id.
+/// Read every template's rewrite from `dir` and make it the active text.
+/// Returns what the owner should know, per template id.
 ///
-/// Called a second time it changes nothing and returns nothing: the prompts
-/// a running conversation is using do not change under it. A rewrite takes
-/// effect from the next start, which is when the chat process is restarted
-/// anyway.
+/// Called once per conversation start. It used to be once per process, which
+/// was right while every conversation was its own `diorama chat` child; with
+/// the conversation running inside the app, once per process meant a rewrite
+/// saved after the first conversation never took effect until the app
+/// restarted. Each call now replaces the active set, so a rewrite takes effect
+/// from the next conversation start, as the settings page says.
 pub fn install(
     dir: &Path,
     specs: &[&'static TemplateSpec],
@@ -366,15 +373,14 @@ pub fn install(
         }
         active.insert(spec.id, loaded);
     }
-    if ACTIVE.set(active).is_err() {
-        return Vec::new();
-    }
+    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = Some(active);
     report
 }
 
 /// The text `spec` renders from in this process.
 pub fn active(spec: &TemplateSpec) -> (String, TemplateSource) {
-    match ACTIVE.get().and_then(|m| m.get(spec.id)) {
+    let guard = ACTIVE.read().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref().and_then(|m| m.get(spec.id)) {
         Some(loaded) => (loaded.text.clone(), loaded.source.clone()),
         None => (spec.builtin.to_owned(), TemplateSource::Builtin),
     }
@@ -383,6 +389,16 @@ pub fn active(spec: &TemplateSpec) -> (String, TemplateSource) {
 /// Render `spec` with `values`, from the active text.
 pub fn render(spec: &TemplateSpec, values: &[(&str, &str)]) -> String {
     fill(&active(spec).0, values)
+}
+
+/// Render `spec` from the rewrite on disk right now, ignoring what a
+/// conversation installed. For one-shot calls outside a conversation.
+/// No prompt directory → the built-in.
+pub fn render_fresh(spec: &TemplateSpec, values: &[(&str, &str)]) -> String {
+    match default_dir() {
+        Some(dir) => fill(&load_from(&dir, spec).text, values),
+        None => fill(spec.builtin, values),
+    }
 }
 
 /// Where the owner's rewrites live: the config root's `prompts/`.

@@ -140,7 +140,7 @@ describe("系统页数值控件接线", () => {
     expect(description).toContain("从下一次新建世界或切换世界起生效");
   });
 
-  it("提示词模板只出现在所属模型的设置页", async () => {
+  it("全部提示词收在「高级」页，按通道分组", async () => {
     listPromptTemplates.mockResolvedValue([
       {
         id: "chat_role_contract",
@@ -163,14 +163,21 @@ describe("系统页数值控件接线", () => {
     ]);
 
     await openPage("对话");
-    const chatPage = screen.getByTestId("settings-page-chat");
-    expect(within(chatPage).getByLabelText("编辑「对话角色约束」的提示词")).toBeTruthy();
-    expect(within(chatPage).queryByLabelText("编辑「导演选角」的提示词")).toBeNull();
+    // 通道页只放日常参数，不再有提示词编辑框。
+    for (const page of ["chat", "director", "state", "write", "card"]) {
+      expect(within(screen.getByTestId(`settings-page-${page}`)).queryByLabelText(/的提示词$/)).toBeNull();
+    }
 
-    fireEvent.click(screen.getByRole("button", { name: "导演" }));
-    const directorPage = screen.getByTestId("settings-page-director");
-    expect(within(directorPage).getByLabelText("编辑「导演选角」的提示词")).toBeTruthy();
-    expect(within(directorPage).queryByLabelText("编辑「对话角色约束」的提示词")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    const advanced = screen.getByTestId("settings-page-advanced");
+    // 按通道分组折叠，组里只有本通道的模板。
+    const chatGroup = within(advanced).getByTestId("prompt-group-chat");
+    expect(within(chatGroup).getByLabelText("编辑「对话角色约束」的提示词")).toBeTruthy();
+    expect(within(chatGroup).queryByLabelText("编辑「导演选角」的提示词")).toBeNull();
+    const directorGroup = within(advanced).getByTestId("prompt-group-director");
+    expect(within(directorGroup).getByLabelText("编辑「导演选角」的提示词")).toBeTruthy();
+    // 没有模板的通道不出组。
+    expect(within(advanced).queryByTestId("prompt-group-state")).toBeNull();
   });
 
   it("导演页展示已生效的重试与调度旋钮", async () => {
