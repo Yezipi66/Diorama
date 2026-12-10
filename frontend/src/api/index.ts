@@ -1828,7 +1828,7 @@ export interface WorldPlanRequestDto {
   answers: WorldPlanQuestionAnswerDto[];
   follow_ups: WorldPlanQuestionAnswerDto[][];
   allow_follow_up: boolean;
-  /** 追问轮数上限；缺省 2，后端钳到 1–5。 */
+  /** 追问次数；缺省 2，至少 1，不设上限。 */
   max_follow_up_rounds?: number;
 }
 

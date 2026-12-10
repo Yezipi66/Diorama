@@ -176,7 +176,7 @@ describe("第 1 步：AI 创建世界", () => {
     const form = await openQuestionnaire();
     expect(within(form).queryByLabelText("最多追问次数")).toBeNull();
     fireEvent.click(within(form).getByRole("checkbox"));
-    const rounds = within(form).getByLabelText("最多追问次数") as HTMLSelectElement;
+    const rounds = within(form).getByLabelText("最多追问次数") as HTMLInputElement;
     expect(rounds.value).toBe("2");
     fireEvent.change(rounds, { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "生成世界方案" }));
@@ -188,6 +188,22 @@ describe("第 1 步：AI 创建世界", () => {
 
     await screen.findByTestId("world-plan-applied");
     expect(planWorldMock.mock.calls[1][1].allow_follow_up).toBe(false);
+  });
+
+  it("追问次数不设上限：填多少传多少，乱填回到默认", async () => {
+    planWorldMock.mockResolvedValue({ kind: "plan", plan: PLAN });
+    render(<WorldCreationWizard {...props()} />);
+    const form = await openQuestionnaire();
+    fireEvent.click(within(form).getByRole("checkbox"));
+    const rounds = within(form).getByLabelText("最多追问次数") as HTMLInputElement;
+    fireEvent.change(rounds, { target: { value: "0" } });
+    fireEvent.blur(rounds);
+    expect(rounds.value).toBe("2");
+
+    fireEvent.change(rounds, { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "生成世界方案" }));
+    await waitFor(() => expect(planWorldMock).toHaveBeenCalledTimes(1));
+    expect(planWorldMock.mock.calls[0][1].max_follow_up_rounds).toBe(12);
   });
 
   it("跳过追问：不再允许追问，直接生成", async () => {
