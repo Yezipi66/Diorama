@@ -91,6 +91,12 @@ pub struct SceneTrail {
     /// 拿着它。默认是空表：没有私语、没有心声读者，于是 [`judge_turns`] 的判定
     /// 与加这一格之前完全一样，而心声（在 [`Self::perceive`] 里）对谁都剥掉。
     privacy: super::privacy::TurnPrivacy,
+    /// 这个世界是不是一屋：地图完全为空（[`crate::session::scene_map`]）。
+    ///
+    /// 为真时 [`judge_turns`] 不再比较地点 —— 地图上没有地方，就没有「在别处」
+    /// 可言，站位列里那些地图之外的地点一律不算。私密那道闸与「昏着听不见」
+    /// 照旧：它们不是地点。默认为假，判定与加这一格之前完全一样。
+    one_room: bool,
 }
 
 impl SceneTrail {
@@ -99,6 +105,19 @@ impl SceneTrail {
     pub fn with_privacy(mut self, privacy: super::privacy::TurnPrivacy) -> Self {
         self.privacy = privacy;
         self
+    }
+
+    /// 标上「这个世界是一屋」（地图完全为空）。见 [`Self::is_one_room`]。
+    #[must_use]
+    pub fn with_one_room(mut self, one_room: bool) -> Self {
+        self.one_room = one_room;
+        self
+    }
+
+    /// 这条轨迹是不是在一屋里判：地图完全为空，地点不参与判定。
+    #[must_use]
+    pub fn is_one_room(&self) -> bool {
+        self.one_room
     }
 
     /// 这条轨迹带着的私密记录。
@@ -135,6 +154,7 @@ impl SceneTrail {
             stops,
             fallback,
             privacy: Default::default(),
+            one_room: false,
         }
     }
 
@@ -257,6 +277,12 @@ pub fn judge_turns<'a>(
                 // 这条进不了它的记忆。醒来之后那一段整段没有，与「离开期间
                 // 整段没有」同一条规矩。
                 return (t, Verdict::Dropped);
+            }
+            if trail.one_room {
+                // 地图完全为空：这个世界只有一间屋子。站位列里写着的地点（状态
+                // 结算编的、卡上带的、玩家被挪过的）都不在地图上，场景页上看
+                // 不见，不能拿来把人隔开。私语与昏迷已经在上面判过了。
+                return (t, Verdict::Full);
             }
             let here = trail.scene_at(t.seq);
             if t.scene_id.is_empty() && trail.was_never_placed() {
@@ -559,5 +585,60 @@ mod tests {
         assert_eq!(heard[0].1, Verdict::Dropped, "私语对旁人不存在");
         assert_eq!(heard[1].1, Verdict::Full, "玩家的话照常听得见");
         assert_eq!(judge_turns(&id(A), &turns, &trail)[0].1, Verdict::Own);
+    }
+
+    // ─── 一屋：地图完全为空 ─────────────────────────────────────────────────
+
+    /// 地图完全为空时没有「在别处」：站位列里那些地图之外的地点（状态结算
+    /// 编的、玩家被挪过的）不能把人隔开。owner：「如果场景完全为空（无实际
+    /// 有意义的内容），就没有任何视角阻断了」。
+    ///
+    /// 复现的形状：玩家没落位（用户行 `scene_id` 为空），B 被结算挪到了一个
+    /// 地图上不存在的「酒馆」，A 被挪到「巷子」。修之前 B 听不见玩家
+    /// （`Unknown`）、也听不见 A（`Dropped`）。
+    #[test]
+    fn an_empty_map_is_one_room_whatever_the_position_columns_say() {
+        let turns = vec![
+            turn(1, USER, ""),
+            turn(2, A, "world/alley/back"),
+            turn(3, USER, ""),
+        ];
+        let trail = SceneTrail::new(vec![(0, "world/tavern/hall".to_string(), true)], "")
+            .with_one_room(true);
+        let judged = judge_turns(&id(B), &turns, &trail);
+        assert!(
+            judged.iter().all(|(_, verdict)| *verdict == Verdict::Full),
+            "一屋里谁说的都听得见：{judged:?}"
+        );
+
+        //  同一份轨迹不标一屋，就是原来的规则：说明上面放行的确实是这一格。
+        let walled = SceneTrail::new(vec![(0, "world/tavern/hall".to_string(), true)], "");
+        let judged = judge_turns(&id(B), &turns, &walled);
+        assert_eq!(judged[0].1, Verdict::Unknown);
+        assert_eq!(judged[1].1, Verdict::Dropped);
+    }
+
+    /// 一屋不绕过私语与心声：那不是地点。昏着听不见也照旧 —— 那是身体。
+    #[test]
+    fn one_room_keeps_the_privacy_gate_and_the_body() {
+        use crate::memory::privacy::{PrivacyRow, TurnPrivacy};
+        let turns = vec![turn(1, A, ""), turn(2, USER, ""), turn(5, USER, "")];
+        let privacy = TurnPrivacy::new([(
+            "T-1".to_string(),
+            PrivacyRow {
+                audience: Some(vec![id(USER)]),
+                inner_readers: Vec::new(),
+            },
+        )]);
+        let trail = SceneTrail::new(
+            vec![(0, "".to_string(), true), (3, "".to_string(), false)],
+            "",
+        )
+        .with_privacy(privacy)
+        .with_one_room(true);
+        let judged = judge_turns(&id(B), &turns, &trail);
+        assert_eq!(judged[0].1, Verdict::Dropped, "私语对旁人仍然不存在");
+        assert_eq!(judged[1].1, Verdict::Full);
+        assert_eq!(judged[2].1, Verdict::Dropped, "昏过去之后仍然听不见");
     }
 }

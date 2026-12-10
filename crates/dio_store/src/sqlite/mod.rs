@@ -2599,6 +2599,22 @@ impl SqliteCharacterMemoryRepository {
         Ok(out)
     }
 
+    /// 这个会话的地图是不是「完全为空」：一个有内容的存活节点都没有。
+    ///
+    /// 为真时这个世界是一屋，所有按地点的视角闸都放行。判据本身在
+    /// [`dio_core::session::scene_map::scene_map_is_empty`]，这里只负责把节点
+    /// 读出来交给它 —— 一条规则，一处实现。
+    pub fn scene_map_is_empty(&self, session: &str) -> Result<bool, StoreError> {
+        let nodes = self.list_map_nodes(session)?;
+        Ok(dio_core::session::scene_map::scene_map_is_empty(
+            nodes.iter().map(|node| dio_core::session::scene_map::MapNodeContent {
+                name: &node.name,
+                description: &node.description,
+                status: &node.status,
+            }),
+        ))
+    }
+
     pub fn list_map_by_layer(
         &self,
         session: &str,

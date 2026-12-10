@@ -39,6 +39,7 @@ pub mod phase;
 pub mod position;
 pub use position::{CharacterPosition, HealthStatus};
 pub mod recording;
+pub mod scene_map;
 pub mod world_name;
 
 use std::collections::BTreeMap;

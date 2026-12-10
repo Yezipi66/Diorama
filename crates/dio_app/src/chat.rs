@@ -2044,7 +2044,12 @@ fn latest_user_turn_record(
 /// who left and came back is audible again even though the line was said while
 /// it was away. Falling back to `hears_now` is deliberate — a missing user
 /// record or a trail that could not be read must not empty the pool.
+///
+/// `one_room`：这个世界的地图完全为空（[`dio_core::session::scene_map`]）。
+/// 轨迹那一支由轨迹自己带着这一格（`SceneTrail::with_one_room`）；兜底那一支
+/// 在这里放行 —— 地图上没有地方，「此刻在不在场」也就无从谈起。
 fn heard_when_user_spoke(
+    one_room: bool,
     character: &CharacterId,
     user_turn: Option<&dio_core::transcript::TurnRecord>,
     trail: Option<&dio_core::memory::SceneTrail>,
@@ -2060,7 +2065,7 @@ fn heard_when_user_spoke(
         // No user line to judge against, or no trail for this character:
         // keep the old "can it hear the player now" rule rather than
         // silently emptying the candidate pool.
-        _ => dio_core::session::position::hears_now(player_pos, listener),
+        _ => one_room || dio_core::session::position::hears_now(player_pos, listener),
     }
 }
 
@@ -2083,7 +2088,13 @@ fn heard_when_user_spoke(
 /// `Some(CharacterPosition { realm: "", zone: "", scene: "" })`、verdict=false）。
 /// 两侧都真实落点时仍然严格按同场判，owner 要的「此刻不在场的人不再接话」
 /// 不受影响。
+///
+/// **一屋**（`one_room`：地图完全为空，见 [`dio_core::session::scene_map`]）里
+/// 两条路都不比地点：重答直接放行，新说的话交给轨迹（它带着同一格）判，只剩
+/// 私语 / 心声与昏迷那两道与地点无关的闸。站位列里那些地图之外的地点
+/// （状态结算编的、玩家被挪过的）不能把人隔开 —— 场景页上一个地方都没有。
 fn can_answer_line(
+    one_room: bool,
     rejudge_now: bool,
     character: &CharacterId,
     user_turn: Option<&dio_core::transcript::TurnRecord>,
@@ -2092,6 +2103,9 @@ fn can_answer_line(
     listener: Option<&CharacterPosition>,
 ) -> bool {
     if rejudge_now {
+        if one_room {
+            return true;
+        }
         return match (player_pos, listener) {
             (Some(player), Some(listener)) if player.is_placed() && listener.is_placed() => {
                 player.shares_scene(listener)
@@ -2100,7 +2114,7 @@ fn can_answer_line(
             _ => true,
         };
     }
-    heard_when_user_spoke(character, user_turn, trail, player_pos, listener)
+    heard_when_user_spoke(one_room, character, user_turn, trail, player_pos, listener)
 }
 
 /// The `@note` text for a round nobody answered, if that round ended because
@@ -4732,6 +4746,12 @@ where
         //  rule. A missing user row or an unreadable trail is a reason to be
         //  conservative, not a reason to empty the pool.
         let user_echo = latest_user_turn_record(&repo, &resolved.session);
+        //  地图完全为空 = 一屋：谁都听得见谁（私语与心声除外）。每个用户回合
+        //  读一次 —— 审批过的新地点会在回合之间落到地图上。读不出来按「有地图」
+        //  算：那是原来的规则，不是新放开的口子。
+        let one_room = repo
+            .scene_map_is_empty(resolved.session.as_str())
+            .unwrap_or(false);
         let listening_trails: std::collections::HashMap<CharacterId, dio_core::memory::SceneTrail> =
             match user_echo.as_ref() {
                 Some(_) => known
@@ -4746,7 +4766,8 @@ where
                             Some((
                                 id.clone(),
                                 dio_core::memory::SceneTrail::new(stops, present)
-                                    .with_privacy(turn_privacy.clone()),
+                                    .with_privacy(turn_privacy.clone())
+                                    .with_one_room(one_room),
                             ))
                         }
                         Err(e) => {
@@ -4826,6 +4847,7 @@ where
                     }
                     let listener = kernel.position(id).ok();
                     can_answer_line(
+                        one_room,
                         rejudge_now,
                         id,
                         user_echo.as_ref(),
@@ -5240,8 +5262,14 @@ where
                     .map(|p| p.scene_path())
                     .unwrap_or_default();
                 //  私语与心声：场景之外的那道闸跟着轨迹走（见 `dio_core::memory::privacy`）。
+                //  地图完全为空时这是一屋：窗口、总结、审计（视角高亮读的那张表）
+                //  都不按地点筛。
                 dio_core::memory::SceneTrail::new(stops, present)
                     .with_privacy(turn_privacy.clone())
+                    .with_one_room(
+                        repo.scene_map_is_empty(resolved.session.as_str())
+                            .unwrap_or(false),
+                    )
             };
             //  # 读多少行：按需要读，不按我估的固定跨度
             //
@@ -5706,11 +5734,23 @@ where
                 .into_iter()
                 .filter(|(id, _)| companion_book.can_perceive(&target_character, id))
                 .collect();
-            if let Some(line) = dio_core::self_check::pre_speech_self_check(
-                &target_character,
-                kernel.position(&target_character).ok().as_ref(),
-                &perceivable_positions,
-            ) {
+            //  一屋（地图完全为空）里名册上的每个别人都在场。
+            let self_check_line = if repo
+                .scene_map_is_empty(resolved.session.as_str())
+                .unwrap_or(false)
+            {
+                dio_core::self_check::pre_speech_self_check_in_one_room(
+                    &target_character,
+                    &perceivable_positions,
+                )
+            } else {
+                dio_core::self_check::pre_speech_self_check(
+                    &target_character,
+                    kernel.position(&target_character).ok().as_ref(),
+                    &perceivable_positions,
+                )
+            };
+            if let Some(line) = self_check_line {
                 inputs.self_check = Some(Annotated::new(
                     dio_core::runtime_input::PreSpeechSelfCheck { text: line },
                     //  与 185 号行同一对值；自检句是不可改写的整句。
@@ -6827,6 +6867,8 @@ where
                 .cloned()
                 .collect();
             let referable = referable_cast(
+                repo.scene_map_is_empty(resolved.session.as_str())
+                    .unwrap_or(false),
                 &perceivable_cast,
                 kernel.position(&target_character).ok().as_ref(),
                 &target_character,
@@ -7291,6 +7333,10 @@ where
                                     .unwrap_or_default();
                                 dio_core::memory::SceneTrail::new(stops, present)
                                     .with_privacy(privacy)
+                                    .with_one_room(
+                                        repo.scene_map_is_empty(resolved.session.as_str())
+                                            .unwrap_or(false),
+                                    )
                             };
                             let repo_clone = repo.clone();
                             let session = resolved.session.clone();
@@ -9855,7 +9901,14 @@ fn is_plural_suffix(after: &str) -> bool {
 /// 但玩家是每个人都在说话的那一方，模型当然可以指代他。
 /// 只是**裸名字**不转：「旅人」「鬼差」这类词本身就是泛称，转过去等于
 /// 把一句泛指安到一个具体的人身上。
+///
+/// # 一屋
+///
+/// `one_room`（地图完全为空，见 [`dio_core::session::scene_map`]）时名册上的
+/// 每个人都够得着：没有地点就没有「隔一道墙」。站位列为空（`shares_zone`
+/// 对空位置一律不认）或写着地图之外的地点，都不能把人从可指代的名单里拿掉。
 fn referable_cast(
+    one_room: bool,
     roster: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
     speaker_pos: Option<&CharacterPosition>,
     speaker: &CharacterId,
@@ -9867,10 +9920,11 @@ fn referable_cast(
         if id == speaker {
             continue;
         }
-        let perceived = match speaker_pos {
-            Some(sp) => sp.shares_zone(pos),
-            None => false,
-        };
+        let perceived = one_room
+            || match speaker_pos {
+                Some(sp) => sp.shares_zone(pos),
+                None => false,
+            };
         if perceived {
             cast.add(id.clone(), card.core.name.clone(), true);
         }
@@ -9897,7 +9951,7 @@ pub fn referable_cast_for_test(
     user: &CharacterId,
     persona_name: &str,
 ) -> ReferableCast {
-    referable_cast(roster, speaker_pos, speaker, user, persona_name)
+    referable_cast(false, roster, speaker_pos, speaker, user, persona_name)
 }
 
 #[cfg(test)]
@@ -10649,7 +10703,7 @@ mod tests {
         );
 
         assert!(
-            !heard_when_user_spoke(&character, Some(&record), Some(&trail), None, None),
+            !heard_when_user_spoke(false, &character, Some(&record), Some(&trail), None, None),
             "此刻在场不等于那句话说出时在场"
         );
     }
@@ -10668,7 +10722,7 @@ mod tests {
         );
 
         assert!(
-            heard_when_user_spoke(&character, Some(&record), Some(&trail), None, None),
+            heard_when_user_spoke(false, &character, Some(&record), Some(&trail), None, None),
             "听见了就是听见了，后来的移动不能改写这一点"
         );
     }
@@ -10681,16 +10735,16 @@ mod tests {
         let record = a_user_line(10, "冥界/渡口/石阶");
 
         assert!(
-            heard_when_user_spoke(&character, None, None, Some(&here), Some(&here)),
+            heard_when_user_spoke(false, &character, None, None, Some(&here), Some(&here)),
             "找不到用户那条消息 → 旧判据说此刻听得见"
         );
         assert!(
-            heard_when_user_spoke(&character, Some(&record), None, Some(&here), Some(&here)),
+            heard_when_user_spoke(false, &character, Some(&record), None, Some(&here), Some(&here)),
             "没有轨迹 → 旧判据说此刻听得见"
         );
         let elsewhere = CharacterPosition::new("冥界", "渡口", "岸边");
         assert!(
-            !heard_when_user_spoke(&character, None, None, Some(&here), Some(&elsewhere)),
+            !heard_when_user_spoke(false, &character, None, None, Some(&here), Some(&elsewhere)),
             "旧判据仍然区分两个场景"
         );
     }
@@ -10715,6 +10769,7 @@ mod tests {
         assert!(
             !can_answer_line(
                 false,
+                false,
                 &character,
                 Some(&record),
                 Some(&trail),
@@ -10725,6 +10780,7 @@ mod tests {
         );
         assert!(
             can_answer_line(
+                false,
                 true,
                 &character,
                 Some(&record),
@@ -10737,6 +10793,7 @@ mod tests {
         let elsewhere = CharacterPosition::new("天界", "云海", "圣殿");
         assert!(
             !can_answer_line(
+                false,
                 true,
                 &character,
                 Some(&record),
@@ -10752,6 +10809,7 @@ mod tests {
         // 放行 —— 重答总得有人接。
         assert!(
             can_answer_line(
+                false,
                 true,
                 &character,
                 Some(&record),
@@ -10766,6 +10824,7 @@ mod tests {
         let blank = CharacterPosition::new("", "", "");
         assert!(
             can_answer_line(
+                false,
                 true,
                 &character,
                 Some(&record),
@@ -10775,6 +10834,126 @@ mod tests {
             ),
             "重答旧话：两侧都是空落点（无地图会话）照样一屋"
         );
+    }
+
+    /// 地图完全为空（一屋）：站位列里写着地图之外的地点也不隔人。
+    ///
+    /// 复现：玩家没落位，角色被状态结算挪到了「人间/长安/酒馆」—— 地图上没有
+    /// 这个地方。修之前新说的话判成 `Unknown`（一侧落位一侧没有），重答判成
+    /// 不同场，两条路都把它挤出候选池：「此刻没有可回应的角色」。
+    #[test]
+    fn an_empty_map_lets_everyone_answer_whatever_the_position_columns_say() {
+        let character = CharacterId::new("char_00000002");
+        let record = a_user_line(5, "");
+        let off_map = CharacterPosition::new("人间", "长安", "酒馆");
+        let player = CharacterPosition::new("", "", "");
+        let trail = || {
+            dio_core::memory::SceneTrail::new(vec![(1, "人间/长安/酒馆".to_owned(), true)], "")
+        };
+
+        //  修之前的规则（不标一屋）：两条路都听不见。
+        assert!(!can_answer_line(
+            false,
+            false,
+            &character,
+            Some(&record),
+            Some(&trail()),
+            Some(&player),
+            Some(&off_map)
+        ));
+        let elsewhere = CharacterPosition::new("人间", "洛阳", "客栈");
+        assert!(!can_answer_line(
+            false,
+            true,
+            &character,
+            Some(&record),
+            Some(&trail()),
+            Some(&elsewhere),
+            Some(&off_map)
+        ));
+
+        //  一屋：新说的话、重答、兜底，三条路都放行。
+        let one_room_trail = trail().with_one_room(true);
+        assert!(can_answer_line(
+            true,
+            false,
+            &character,
+            Some(&record),
+            Some(&one_room_trail),
+            Some(&player),
+            Some(&off_map)
+        ));
+        assert!(can_answer_line(
+            true,
+            true,
+            &character,
+            Some(&record),
+            Some(&one_room_trail),
+            Some(&elsewhere),
+            Some(&off_map)
+        ));
+        assert!(heard_when_user_spoke(
+            true,
+            &character,
+            None,
+            None,
+            Some(&elsewhere),
+            Some(&off_map)
+        ));
+    }
+
+    /// 一屋不绕过心声：整句心声只有寄宿者「听见」—— 轨迹带着的私密闸照旧。
+    #[test]
+    fn an_empty_map_does_not_open_the_inner_voice() {
+        use dio_core::memory::privacy::{PrivacyRow, TurnPrivacy};
+        let character = CharacterId::new("char_00000002");
+        let record = a_user_line(5, "");
+        let privacy = TurnPrivacy::new([(
+            record.id.as_str().to_owned(),
+            PrivacyRow {
+                audience: Some(vec![CharacterId::new("char_00000009")]),
+                inner_readers: Vec::new(),
+            },
+        )]);
+        let trail = dio_core::memory::SceneTrail::new(vec![], "")
+            .with_privacy(privacy)
+            .with_one_room(true);
+        assert!(!can_answer_line(
+            true,
+            false,
+            &character,
+            Some(&record),
+            Some(&trail),
+            None,
+            None
+        ));
+    }
+
+    /// 一屋里名册上的人都可指代：空站位不再把 `{{id:名字}}` 降级。
+    #[test]
+    fn an_empty_map_makes_the_whole_roster_referable() {
+        let speaker = CharacterId::new("char_00000002");
+        let other = CharacterId::new("char_00000003");
+        let card: CharacterCard = serde_json::from_value(serde_json::json!({
+            "schema_version": "v0",
+            "character_id": "char_00000003",
+            "core": {
+                "name": "药师",
+                "species": "人类",
+                "core_identity": "游方药师",
+                "core_personality": ["沉静"],
+                "core_principles": ["不伤人"],
+                "role_anchors": ["药师"]
+            }
+        }))
+        .unwrap();
+        let nowhere = CharacterPosition::new("", "", "");
+        let roster = vec![(other.clone(), card, nowhere.clone(), HealthStatus::Normal)];
+        let user = CharacterId::new("user_00000001");
+        let walled = referable_cast(false, &roster, Some(&nowhere), &speaker, &user, "旅人");
+        let open = referable_cast(true, &roster, Some(&nowhere), &speaker, &user, "旅人");
+        assert!(!walled.contains(&other), "原规则：空站位够不着任何人");
+        assert!(open.contains(&other), "一屋：名册上的人都够得着");
     }
 
     /// 系统提示只属于「池子空且没人说话」这一种沉默。

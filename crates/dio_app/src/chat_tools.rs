@@ -1417,7 +1417,19 @@ fn companion_book(ctx: &ChatToolContext<'_>) -> dio_core::session::CompanionBook
     })
 }
 
+/// 这个世界是不是一屋：地图完全为空（[`dio_core::session::scene_map`]）。
+///
+/// 一屋里扫四周、观察、可指代的距离都不按地点算 —— 场景页上一个地方都没有，
+/// 站位列里那些地图之外的地点（或者空站位）不能把人隔开。读不出地图按「有
+/// 地图」算：那是原来的规则，不是新放开的口子。
+fn is_one_room(ctx: &ChatToolContext<'_>) -> bool {
+    ctx.repo
+        .scene_map_is_empty(ctx.session.as_str())
+        .unwrap_or(false)
+}
+
 fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
+    let one_room = is_one_room(ctx);
     let self_pos = ctx.kernel.position(ctx.self_id).ok();
     let book = companion_book(ctx);
     let mut lines = Vec::new();
@@ -1431,7 +1443,13 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
             continue;
         }
         // No observer position → nobody is perceived, not everybody.
-        let Some(sp) = self_pos.as_ref() else { break };
+        // 一屋除外：没有地点可站，所有人本来就在一起。
+        let nowhere = CharacterPosition::new("", "", "");
+        let sp = match self_pos.as_ref() {
+            Some(sp) => sp,
+            None if one_room => &nowhere,
+            None => break,
+        };
         //  看得清脸的人，给出**世界名册里的写法**：id + 名字。
         //
         //  这是「认得出的人」与「认不出的人」的分界：同一场景里你看得见脸，
@@ -1448,6 +1466,7 @@ fn perceive_nearby(ctx: &ChatToolContext<'_>) -> (bool, String) {
             Some(card.core.name.as_str()),
         ));
         if let Some(seen) = observe(
+            one_room,
             sp,
             pos,
             *health,
@@ -1533,7 +1552,12 @@ struct Observation {
 /// scene it had just said was not legible, so a character could walk to the
 /// exact room it had never entered. A degradation step that still prints the
 /// detail it is degrading is not a degradation step.
+///
+/// 一屋（`one_room`，地图完全为空）里所有人都「就在你面前」：没有地点就没有
+/// 距离。位置一栏不写 —— 站位列在这时要么是空的，要么是地图之外的地点，写出来
+/// 就是把一个场景页上不存在的地方当成事实交给模型。
 fn observe(
+    one_room: bool,
     observer: &CharacterPosition,
     target: &CharacterPosition,
     health: HealthStatus,
@@ -1543,7 +1567,13 @@ fn observe(
     // An empty species is "not known", not "no species": rendering `种族：` with
     // nothing after it would be a blank fact.
     let species = species.map(str::trim).filter(|s| !s.is_empty());
-    let (line, reference) = if observer.shares_scene(target) {
+    let (line, reference) = if one_room {
+        let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
+        (
+            format!("{species}状态：{health} | 就在你面前，看得清"),
+            reference,
+        )
+    } else if observer.shares_scene(target) {
         let species = species.map(|s| format!("种族：{s} | ")).unwrap_or_default();
         (
             format!("{species}状态：{health} | 位置：{target} | 就在你面前，看得清"),
@@ -1602,8 +1632,12 @@ fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
     if !companion_book(ctx).can_perceive(ctx.self_id, target_id) {
         return (false, format!("{target} 不在你的感知范围内"));
     }
-    let Some(self_pos) = ctx.kernel.position(ctx.self_id).ok() else {
-        return (false, "你没有确定的位置，无法观察".into());
+    let one_room = is_one_room(ctx);
+    let self_pos = match ctx.kernel.position(ctx.self_id).ok() {
+        Some(p) => p,
+        //  一屋里不需要知道自己站在哪：所有人都在一起。
+        None if one_room => CharacterPosition::new("", "", ""),
+        None => return (false, "你没有确定的位置，无法观察".into()),
     };
     // Only the species is read out of the target's card, and only because it
     // is observable. Nothing else on that card is reachable from here, which is
@@ -1617,6 +1651,7 @@ fn observe_target(ctx: &ChatToolContext<'_>, target: &str) -> (bool, String) {
     //  用占位符指代这个人。规格定的路径是「扫四周 → 拿到 id+名字 →
     //  再逐个观察」，这条路是通的。
     match observe(
+        one_room,
         &self_pos,
         pos,
         *health,
@@ -2437,6 +2472,14 @@ fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String
 fn listen_to(ctx: &ChatToolContext<'_>, target_scene: &str) -> (bool, String) {
     use rand::Rng;
 
+    //  一屋（地图完全为空）：没有别处可听，所有人都在这里。
+    if is_one_room(ctx) {
+        return (
+            false,
+            "这里没有别的地方可听：所有人都在同一处，直接\"观察周围\"即可".into(),
+        );
+    }
+
     let self_pos = match ctx.kernel.position(ctx.self_id).ok() {
         Some(p) => p,
         None => return (false, "你没有确定的位置，无法尝试聆听".into()),
@@ -2579,6 +2622,9 @@ mod tests {
         let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
         // The tempdir must outlive the repo's pool; leak it for the test.
         std::mem::forget(dir);
+        //  地图上有这两个地方：这些测试判的是「有地图时」的距离。地图完全
+        //  为空是一屋，另有测试（`an_empty_map_*`）。
+        seed_tavern_map(&repo);
 
         let mut ids = dio_core::session::SequentialIds::new();
         let mut kernel = SessionKernel::new("s1", &mut ids);
@@ -2613,6 +2659,25 @@ mod tests {
             ),
         ];
         (repo, kernel, roster)
+    }
+
+    fn seed_tavern_map(repo: &SqliteCharacterMemoryRepository) {
+        use dio_store::map_path::{LAYER_REALM, LAYER_SCENE, LAYER_ZONE};
+        ensure_session(repo);
+        repo.insert_map_state("s1", LAYER_REALM, "r", None, "长安", None, "test")
+            .unwrap();
+        repo.insert_map_state("s1", LAYER_ZONE, "z", Some("r"), "酒馆", None, "test")
+            .unwrap();
+        for (id, name) in [("s_hall", "大厅"), ("s_yard", "后院")] {
+            repo.insert_map_state("s1", LAYER_SCENE, id, Some("z"), name, None, "test")
+                .unwrap();
+        }
+    }
+
+    fn ensure_session(repo: &SqliteCharacterMemoryRepository) {
+        let mut repo = repo.clone();
+        dio_core::transcript::TranscriptStore::ensure_session(&mut repo, &SessionId::new("s1"), "世界1")
+            .unwrap();
     }
 
     /// A shared default configuration for the fixture. `OnceLock` so the
@@ -2671,6 +2736,91 @@ mod tests {
         );
         assert!(!text.contains("药师"), "no identity across scenes: {text}");
     }
+    /// 地图完全为空的世界（只有空白 / 占位节点）里的一套站位：画师被状态结算
+    /// 挪到了地图之外的「长安/酒馆/大厅」，药师在「洛阳/客栈/客房」，
+    /// 学徒根本没有位置。
+    fn setup_with_an_empty_map() -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
+        std::mem::forget(dir);
+        //  只有一个没名字的占位节点：场景页上仍然一个地方都没有。
+        ensure_session(&repo);
+        repo.insert_map_state("s1", dio_store::map_path::LAYER_REALM, "blank", None, " ", None, "test")
+            .unwrap();
+
+        let mut ids = dio_core::session::SequentialIds::new();
+        let mut kernel = SessionKernel::new("s1", &mut ids);
+        kernel.start().unwrap();
+        let cast = [
+            ("char_00000101", "画师", CharacterPosition::new("长安", "酒馆", "大厅")),
+            ("char_00000102", "药师", CharacterPosition::new("洛阳", "客栈", "客房")),
+            ("char_00000103", "学徒", CharacterPosition::new("", "", "")),
+        ];
+        let mut roster = Vec::new();
+        for (id, name, pos) in cast {
+            let id = CharacterId::new(id);
+            kernel
+                .bind_character(id.clone(), LifecycleMode::Manual, pos.clone())
+                .unwrap();
+            roster.push((id, card(name), pos, HealthStatus::Normal));
+        }
+        (repo, kernel, roster)
+    }
+
+    /// owner：「如果场景完全为空（无实际有意义的内容），就没有任何视角阻断了」。
+    /// 修之前画师扫四周得到「周围没有你能感知到的人」（药师在别的 zone，学徒
+    /// 没位置），学徒连自己都定不了位。
+    #[test]
+    fn an_empty_map_lets_everyone_perceive_everyone() {
+        let (repo, kernel, roster) = setup_with_an_empty_map();
+        let session = SessionId::new("s1");
+        for (me, others) in [
+            ("char_00000101", ["药师", "学徒"]),
+            ("char_00000103", ["画师", "药师"]),
+        ] {
+            let me = CharacterId::new(me);
+            let mut c = ctx(&repo, &kernel, &roster, &session, &me);
+            let (ok, text) = execute_chat_tool(&mut c, &call("perceive_nearby", json!({})));
+            assert!(ok);
+            for other in others {
+                assert!(text.contains(other), "{me} 应该看得见 {other}：{text}");
+            }
+            assert!(!text.contains("身影"), "一屋里没有隔墙的身影：{text}");
+            assert!(!text.contains("洛阳"), "地图之外的地点不当事实给出：{text}");
+        }
+
+        let apprentice = CharacterId::new("char_00000103");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &apprentice);
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("observe_target", json!({"target_id": "char_00000102"})),
+        );
+        assert!(ok, "{text}");
+        assert!(text.contains("就在你面前"), "{text}");
+
+        let (ok, text) =
+            execute_chat_tool(&mut c, &call("listen_to", json!({"target_scene": "客房"})));
+        assert!(!ok);
+        assert!(text.contains("观察周围"), "{text}");
+    }
+
+    /// 一屋不绕过隐身寄宿：看不见的人仍然看不见。
+    #[test]
+    fn an_empty_map_still_hides_a_hidden_resident() {
+        let (repo, kernel, roster) = setup_with_an_empty_map();
+        let session = SessionId::new("s1");
+        let mut bond = dio_core::session::CompanionState::default();
+        bond.set_residence(CharacterId::new("user_00000001"));
+        repo.save_companion_state(&session, &CharacterId::new("char_00000102"), &bond)
+            .unwrap();
+        let painter = CharacterId::new("char_00000101");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+        let (ok, text) = execute_chat_tool(&mut c, &call("perceive_nearby", json!({})));
+        assert!(ok);
+        assert!(text.contains("学徒"), "{text}");
+        assert!(!text.contains("药师"), "隐身寄宿者对旁人不存在：{text}");
+    }
+
     /// 隐身寄宿者对第三人不存在：扫四周扫不到（连身影都没有），单独观察也
     /// 只得到和「不在感知范围内」一样的话。现身之后一切照常。随身关系的标签
     /// 在哪一个工具结果里都不出现。
@@ -3275,6 +3425,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
         std::mem::forget(dir);
+        seed_tavern_map(&repo);
 
         let mut ids = dio_core::session::SequentialIds::new();
         let mut kernel = SessionKernel::new("s1", &mut ids);

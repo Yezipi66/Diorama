@@ -1297,7 +1297,12 @@ pub(crate) fn handle_write<X: WriteModel>(
         //  私语与心声同一道闸：一个角色的记忆里不能有它没听见的私语，也不能有
         //  它读不到的心声。读不出私密记录时是空表 —— 心声仍然对它剥掉。
         let privacy = repo.load_turn_privacy(&session).unwrap_or_default();
-        dio_core::memory::SceneTrail::new(stops, present).with_privacy(privacy)
+        //  地图完全为空 = 一屋：记忆不按地点筛（私语与心声照旧）。读不出地图
+        //  按「有地图」算，那是原来的规则。
+        let one_room = repo.scene_map_is_empty(session.as_str()).unwrap_or(false);
+        dio_core::memory::SceneTrail::new(stops, present)
+            .with_privacy(privacy)
+            .with_one_room(one_room)
     };
 
     // The cast this job may name, on the two lanes: this world's roster and
