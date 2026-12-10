@@ -8722,6 +8722,32 @@ fn generate_user_card(
     Ok(id.as_str().to_string())
 }
 
+/// 新建世界向导第 1 步的「AI 创建世界」：问卷进，一轮追问或一份世界方案出。
+///
+/// 走角色卡通道（`Role::card`），模型先用只读工具看角色库与旧世界，再交方案。
+/// 方案只回填向导草稿，这里不写任何存储；方案里待生成的角色由作者在第 2 步
+/// 逐个点「生成」，走 `request_card_generation` / `generate_user_card`。
+///
+/// 一次调用可能跑几十秒：放进 blocking 线程池，不占界面线程。
+#[tauri::command]
+async fn plan_world(
+    state: tauri::State<'_, AppState>,
+    cards_dir: String,
+    request: dio_app::world_plan::WorldPlanRequest,
+) -> Result<serde_json::Value, String> {
+    // 旧世界与 `list_sessions` 读同一个库：有对话在跑时读那一局的库，否则读默认库。
+    let store = lore_store_for(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let tool = dio_app::world_plan::StoreWorldPlanTool::new(cards_dir, store);
+        let outcome =
+            dio_app::world_plan::plan_world_with_settings(&chat_settings(), &tool, &request)
+                .map_err(|e| e.to_string())?;
+        serde_json::to_value(&outcome).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 把一张草稿变成成品 —— 两阶段里**唯一花钱且不可逆**的动作。
 ///
 /// 角色提的请求先落成草稿；用户点「生成」时才走到这里。作者自己点生成走的是
@@ -10020,6 +10046,7 @@ pub fn run() {
             stage_card_draft,
             fill_card_draft,
             generate_user_card,
+            plan_world,
             list_pending_changes,
             approve_map_change,
             list_pending_state_changes,

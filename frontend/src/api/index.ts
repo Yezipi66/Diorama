@@ -1815,6 +1815,64 @@ export async function generateUserCard(
   });
 }
 
+// ─── AI 创建世界（新建世界向导第 1 步） ───
+
+/** 一问一答。答案为空 = 跳过了这一题。 */
+export interface WorldPlanQuestionAnswerDto {
+  question: string;
+  answer: string;
+}
+
+/** 一次「AI 创建世界」请求：问卷、已答的追问轮、是否允许追问。 */
+export interface WorldPlanRequestDto {
+  answers: WorldPlanQuestionAnswerDto[];
+  follow_ups: WorldPlanQuestionAnswerDto[][];
+  allow_follow_up: boolean;
+}
+
+/** 方案里的一名角色。`existing_id` 有值 = 复用现有卡，否则是待生成的意图。 */
+export interface WorldPlanCharacterDto {
+  name: string;
+  intent: string;
+  species?: string | null;
+  importance: CardProposalDto["importance"];
+  is_player: boolean;
+  existing_id?: string | null;
+  /** 出场地点：方案场景树里的一条路径（`界/域/场/处`）。 */
+  location?: string | null;
+}
+
+export interface WorldPlanChapterDto {
+  title: string;
+  entries: Array<{ name: string; content: string; keys: string[] }>;
+}
+
+/** 整理过的世界方案：上限都已执行，可以直接回填向导草稿。 */
+export interface WorldPlanDto {
+  world_name: string;
+  summary: string;
+  characters: WorldPlanCharacterDto[];
+  /** 场景节点路径，父节点在前。 */
+  scenes: string[];
+  lore: WorldPlanChapterDto[];
+}
+
+export type WorldPlanOutcomeDto =
+  | { kind: "follow_up"; questions: string[] }
+  | { kind: "plan"; plan: WorldPlanDto };
+
+/**
+ * AI 创建世界：问卷进，一轮追问或一份世界方案出。
+ *
+ * 走角色卡通道；模型先读角色库与旧世界（只读），再交方案。不写任何存储。
+ */
+export async function planWorld(
+  cardsDir: string,
+  request: WorldPlanRequestDto,
+): Promise<WorldPlanOutcomeDto> {
+  return invoke<WorldPlanOutcomeDto>("plan_world", { cardsDir, request });
+}
+
 /**
  * 列待处理的车卡提案（草稿与成品都在）。
  *
