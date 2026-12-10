@@ -76,10 +76,10 @@
  * 的换行保留 —— 那是模型写的分段，不是标记的残留。
  */
 
-export type SegmentKind = "spoken" | "star" | "paren";
+export type SegmentKind = "spoken" | "star" | "paren" | "inner";
 
 export interface Segment {
-  /** 说出来的话 / 星号标记的 / 括号标记的。 */
+  /** 说出来的话 / 星号标记的 / 括号标记的 / 心声（`#…#`，只在玩家发言里解析）。 */
   kind: SegmentKind;
   text: string;
 }
@@ -96,8 +96,24 @@ const BRACKET_OPEN = new Map([
  *
  * **用户输入走同一套解析**（owner 裁决）：用户自己敲的括号与星号也是标记，
  * 上同样的色。不给用户输入留一条特殊路径 —— 那会变成第二份真相。
+ *
+ * # 心声（`#…#` / `＃…＃`）
+ *
+ * 唯一的例外是心声，而它的例外来自后端：心声是**玩家**的记号
+ * （`dio_core::memory::privacy`），角色台词里的 `#` 后端不当心声处理、旁人
+ * 照样听得见 —— 把它画成心声就是在界面上说一句不真的话。所以只有
+ * `innerVoice: true`（玩家发言）才解析。
+ *
+ * 配对规则与后端 `inner_voice_parts` 逐字一致：半角、全角井号互相配对；
+ * 落单的最后一个井号原样留作文字；心声里的括号、星号不再解析（整段是一句
+ * 没说出口的话）。心声先于括号与星号切出来 —— 后端剥心声时不看括号，界面
+ * 画出来的「旁人听不到的那段」必须和后端剥掉的是同一段。井号本身不显示，
+ * 与星号、括号的处理一致：标记换成样式。
  */
-export function parseNarrative(text: string): Segment[] {
+export function parseNarrative(
+  text: string,
+  options: { innerVoice?: boolean } = {},
+): Segment[] {
   //  第一趟：占位符 → 名字。**在排版之前**（规格定的顺序）。
   //
   //  名字先放进一个占位记号而不是直接进正文：名字里可能有括号或星号
@@ -105,9 +121,58 @@ export function parseNarrative(text: string): Segment[] {
   const { text: withoutReferences, names } = resolveReferences(text);
 
   const segments: Segment[] = [];
+  let cursor = 0;
+  for (const [start, end] of options.innerVoice ? innerVoiceRanges(withoutReferences) : []) {
+    parseRange(withoutReferences, cursor, start, segments);
+    const inner = withoutReferences.slice(start + 1, end - 1);
+    //  空心声（`##`）后端也算心声，但画出来是一段空白 —— 不画。
+    if (inner.trim().length > 0) push(segments, "inner", inner);
+    cursor = end;
+  }
+  parseRange(withoutReferences, cursor, withoutReferences.length, segments);
+
+  return segments
+    .map((segment) => ({
+      ...segment,
+      text: restoreNames(stripEdgeNewlines(segment.text), names),
+    }))
+    .filter((segment) => segment.text.length > 0);
+}
+
+/**
+ * 心声区间 `[开头井号, 收尾井号之后)`，按出现顺序。与后端 `inner_voice_parts`
+ * 同一套配对：从左往右，一个井号找下一个井号（半角全角不分），找不到就是落单。
+ */
+function innerVoiceRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  const isMark = (c: string) => c === "#" || c === "＃";
+  let open = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (!isMark(text[i])) continue;
+    if (open === -1) {
+      open = i;
+    } else {
+      ranges.push([open, i + 1]);
+      open = -1;
+    }
+  }
+  return ranges;
+}
+
+/**
+ * 在 `[from, to)` 里按括号与星号切段，追加到 `segments`。
+ *
+ * 闭合标记只在区间内找：区间外是心声，括号不能跨过一段心声去配对。行首 /
+ * 整行的判断看**整条**正文，所以心声后面紧跟的星号不会被误当成行首。
+ */
+function parseRange(text: string, from: number, to: number, segments: Segment[]): void {
+  const find = (needle: string, start: number) => {
+    const at = text.indexOf(needle, start);
+    return at === -1 || at >= to ? -1 : at;
+  };
   /** 攒着的普通文字：正文，以及从强调里剥下来的词。 */
   let plain = "";
-  let i = 0;
+  let i = from;
 
   const flushPlain = () => {
     if (plain.length > 0) {
@@ -116,12 +181,12 @@ export function parseNarrative(text: string): Segment[] {
     }
   };
 
-  while (i < withoutReferences.length) {
-    const ch = withoutReferences[i];
+  while (i < to) {
+    const ch = text[i];
 
     const bracketClose = BRACKET_OPEN.get(ch);
     if (bracketClose !== undefined) {
-      const end = withoutReferences.indexOf(bracketClose, i + 1);
+      const end = find(bracketClose, i + 1);
       if (end === -1) {
         // 没有闭合的括号是普通文字，不是标记。吞掉它会静默丢掉用户看得见的
         // 内容。
@@ -129,7 +194,7 @@ export function parseNarrative(text: string): Segment[] {
         i += 1;
         continue;
       }
-      const inner = withoutReferences.slice(i + 1, end);
+      const inner = text.slice(i + 1, end);
       if (inner.trim().length > 0) {
         flushPlain();
         push(segments, "paren", inner);
@@ -140,14 +205,14 @@ export function parseNarrative(text: string): Segment[] {
     }
 
     if (ch === "*") {
-      const end = withoutReferences.indexOf("*", i + 1);
+      const end = find("*", i + 1);
       if (end === -1) {
         // 单个星号是普通文字（乘法、脚注……），不当作标记把它后面的全吞掉。
         plain += ch;
         i += 1;
         continue;
       }
-      const inner = withoutReferences.slice(i + 1, end);
+      const inner = text.slice(i + 1, end);
       const bracketed = inner.trim().startsWith("[") && inner.trim().endsWith("]");
       //  三种星号形态，三种去处：
       //
@@ -168,8 +233,8 @@ export function parseNarrative(text: string): Segment[] {
       //  （环境描写），那是作者要读者单独看的一行。
       if (
         bracketed ||
-        isWholeLine(withoutReferences, i, end + 1) ||
-        isAtLineStart(withoutReferences, i)
+        isWholeLine(text, i, end + 1) ||
+        isAtLineStart(text, i)
       ) {
         flushPlain();
         push(segments, "star", bracketed ? inner.trim().slice(1, -1) : inner);
@@ -187,12 +252,6 @@ export function parseNarrative(text: string): Segment[] {
   }
 
   flushPlain();
-  return segments
-    .map((segment) => ({
-      ...segment,
-      text: restoreNames(stripEdgeNewlines(segment.text), names),
-    }))
-    .filter((segment) => segment.text.length > 0);
 }
 
 /**

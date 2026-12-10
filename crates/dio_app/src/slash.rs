@@ -190,6 +190,43 @@ pub struct AsArgs {
     pub line: String,
 }
 
+/// `/follow`、`/unfollow`、`/unreside` 的解析结果：玩家必填，角色可省。
+#[derive(Debug, Clone, PartialEq)]
+pub struct BondArgs {
+    /// 玩家（人格）id，`user_…`。
+    pub user: CharacterId,
+    /// 角色 id；省略 = 「玩家当前场景里所有角色」（/follow）或「所有相关角色」
+    /// （/unfollow、/unreside）。
+    pub target: Option<CharacterId>,
+}
+
+/// `/reside <玩家ID> <角色ID>`：两个都必填 —— 寄宿是一对一的决定。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResideArgs {
+    /// 宿主（玩家）id。
+    pub user: CharacterId,
+    /// 寄宿者（角色）id。
+    pub target: CharacterId,
+}
+
+/// `/manifest <角色ID>`、`/hide <角色ID>`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetArgs {
+    /// 角色 id。
+    pub target: CharacterId,
+}
+
+/// `/allow <角色ID> <离开|现身> <开|关>`：「可自行离开 / 可自行现身」开关。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AllowArgs {
+    /// 角色 id。
+    pub target: CharacterId,
+    /// 哪一个开关。
+    pub switch: crate::companion::SelfSwitch,
+    /// 开还是关。
+    pub on: bool,
+}
+
 /// /status、/pending、/quit 无参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoArgs;
@@ -501,6 +538,147 @@ impl AsArgs {
     }
 }
 
+// ── 追随 / 寄宿 / 现身 ───────────────────────────────────────────────
+
+/// 玩家 id 解析失败的标准文案。
+pub fn bad_user(id: &str) -> CmdError {
+    CmdError::BadValue(format!("无效的玩家 ID：{id}（格式: user_00000001）"))
+}
+
+fn parse_user(raw: &str) -> Result<CharacterId, CmdError> {
+    match CharacterId::try_new(raw) {
+        Ok(id) if id.as_str().starts_with("user_") => Ok(id),
+        _ => Err(bad_user(raw)),
+    }
+}
+
+fn after_keyword<'a>(said: &'a str, keyword: &str) -> &'a str {
+    said.strip_prefix(keyword)
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+impl BondArgs {
+    /// `/follow <玩家ID> [角色ID]`（`/unfollow`、`/unreside` 同形）。
+    ///
+    /// `keyword` 是带斜杠的命令字面，`usage` 是报错回显的用法模板。
+    pub fn parse(said: &str, keyword: &str, usage: &'static str) -> Result<Self, CmdError> {
+        let mut parts = after_keyword(said, keyword).split_whitespace();
+        let Some(user) = parts.next() else {
+            return Err(CmdError::Usage(usage));
+        };
+        let user = parse_user(user)?;
+        let target = match parts.next() {
+            Some(raw) => Some(CharacterId::try_new(raw).map_err(|_| bad_id(raw))?),
+            None => None,
+        };
+        if parts.next().is_some() {
+            return Err(CmdError::Usage(usage));
+        }
+        Ok(Self { user, target })
+    }
+}
+
+impl ResideArgs {
+    /// `/reside <玩家ID> <角色ID>`。
+    pub fn parse(said: &str) -> Result<Self, CmdError> {
+        const USAGE: &str = "/reside <玩家ID> <角色ID>";
+        let parts: Vec<&str> = after_keyword(said, "/reside").split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err(CmdError::Usage(USAGE));
+        }
+        Ok(Self {
+            user: parse_user(parts[0])?,
+            target: CharacterId::try_new(parts[1]).map_err(|_| bad_id(parts[1]))?,
+        })
+    }
+}
+
+impl TargetArgs {
+    /// `/manifest <角色ID>`、`/hide <角色ID>`。
+    pub fn parse(said: &str, keyword: &str, usage: &'static str) -> Result<Self, CmdError> {
+        let parts: Vec<&str> = after_keyword(said, keyword).split_whitespace().collect();
+        if parts.len() != 1 {
+            return Err(CmdError::Usage(usage));
+        }
+        Ok(Self {
+            target: CharacterId::try_new(parts[0]).map_err(|_| bad_id(parts[0]))?,
+        })
+    }
+}
+
+impl AllowArgs {
+    /// `/allow <角色ID> <离开|现身> <开|关>`（也认 leave/manifest、on/off）。
+    pub fn parse(said: &str) -> Result<Self, CmdError> {
+        const USAGE: &str = "/allow <角色ID> <离开|现身> <开|关>";
+        let parts: Vec<&str> = after_keyword(said, "/allow").split_whitespace().collect();
+        if parts.len() != 3 {
+            return Err(CmdError::Usage(USAGE));
+        }
+        let target = CharacterId::try_new(parts[0]).map_err(|_| bad_id(parts[0]))?;
+        let switch = match parts[1].to_lowercase().as_str() {
+            "离开" | "leave" => crate::companion::SelfSwitch::Leave,
+            "现身" | "manifest" => crate::companion::SelfSwitch::Manifest,
+            _ => return Err(CmdError::BadValue("开关只能是「离开」或「现身」".into())),
+        };
+        let on = match parts[2].to_lowercase().as_str() {
+            "开" | "on" | "是" | "true" => true,
+            "关" | "off" | "否" | "false" => false,
+            _ => return Err(CmdError::BadValue("只能是「开」或「关」".into())),
+        };
+        Ok(Self { target, switch, on })
+    }
+}
+
+/// 把一行斜杠输入认成随身关系命令；不是这几条命令时 `None`。
+///
+/// 一个入口认全部七条，聊天主循环里只占一个分支：命令字面只在这里写一遍，
+/// 与下面的注册表一起，补全菜单与解析不会认两套写法。
+pub fn parse_companion(said: &str) -> Option<Result<crate::companion::CompanionCommand, CmdError>> {
+    use crate::companion::CompanionCommand as C;
+    let head = said.split_whitespace().next().unwrap_or_default();
+    Some(match head {
+        "/follow" => {
+            BondArgs::parse(said, "/follow", "/follow <玩家ID> [角色ID]").map(|a| C::Follow {
+                user: a.user,
+                target: a.target,
+            })
+        }
+        "/unfollow" => {
+            BondArgs::parse(said, "/unfollow", "/unfollow <玩家ID> [角色ID]").map(|a| C::Unfollow {
+                user: a.user,
+                target: a.target,
+            })
+        }
+        "/reside" => ResideArgs::parse(said).map(|a| C::Reside {
+            user: a.user,
+            target: a.target,
+        }),
+        "/unreside" => {
+            BondArgs::parse(said, "/unreside", "/unreside <玩家ID> [角色ID]").map(|a| C::Unreside {
+                user: a.user,
+                target: a.target,
+            })
+        }
+        "/manifest" => {
+            TargetArgs::parse(said, "/manifest", "/manifest <角色ID>").map(|a| C::Manifest {
+                target: a.target,
+                on: true,
+            })
+        }
+        "/hide" => TargetArgs::parse(said, "/hide", "/hide <角色ID>").map(|a| C::Manifest {
+            target: a.target,
+            on: false,
+        }),
+        "/allow" => AllowArgs::parse(said).map(|a| C::Allow {
+            target: a.target,
+            switch: a.switch,
+            on: a.on,
+        }),
+        _ => return None,
+    })
+}
+
 // ── 注册表：单一事实源 ────────────────────────────────────────────────
 
 /// 注册表里的命令身份 —— 关键字、帮助、补全都从这里派生。
@@ -532,6 +710,20 @@ pub enum SlashName {
     Lore,
     /// /as —— 替某角色写一句台词（不经模型）。
     As,
+    /// /follow —— 让角色追随玩家。
+    Follow,
+    /// /unfollow —— 取消追随。
+    Unfollow,
+    /// /reside —— 让角色寄宿在玩家身上。
+    Reside,
+    /// /unreside —— 结束寄宿。
+    Unreside,
+    /// /manifest —— 寄宿者现身。
+    Manifest,
+    /// /hide —— 寄宿者隐去。
+    Hide,
+    /// /allow —— 「可自行离开 / 可自行现身」开关。
+    Allow,
 }
 
 impl SlashName {
@@ -551,6 +743,13 @@ impl SlashName {
             SlashName::Continue => "continue",
             SlashName::Lore => "lore",
             SlashName::As => "as",
+            SlashName::Follow => "follow",
+            SlashName::Unfollow => "unfollow",
+            SlashName::Reside => "reside",
+            SlashName::Unreside => "unreside",
+            SlashName::Manifest => "manifest",
+            SlashName::Hide => "hide",
+            SlashName::Allow => "allow",
         }
     }
 }
@@ -581,6 +780,13 @@ pub fn all() -> Vec<SlashMeta> {
         SlashMeta { name: SlashName::Continue, summary: "不新增发言，让角色接着往下说", usage: "/continue" },
         SlashMeta { name: SlashName::Lore, summary: "让某角色下一轮重新读设定/注入内容", usage: "/lore <角色ID> [@文件 | 文本]" },
         SlashMeta { name: SlashName::As, summary: "替某角色写一句台词（不经模型）", usage: "/as <角色ID> <台词>" },
+        SlashMeta { name: SlashName::Follow, summary: "让角色追随玩家，玩家走到哪跟到哪；不写角色则当前场景里的角色都追随", usage: "/follow <玩家ID> [角色ID]" },
+        SlashMeta { name: SlashName::Unfollow, summary: "取消追随；不写角色则所有追随者都停下", usage: "/unfollow <玩家ID> [角色ID]" },
+        SlashMeta { name: SlashName::Reside, summary: "让角色寄宿在玩家身上（内在世界），未现身时旁人看不见也听不见", usage: "/reside <玩家ID> <角色ID>" },
+        SlashMeta { name: SlashName::Unreside, summary: "结束寄宿（同时结束现身）；不写角色则全部寄宿者离开", usage: "/unreside <玩家ID> [角色ID]" },
+        SlashMeta { name: SlashName::Manifest, summary: "让寄宿者现身，在场的人看得见、听得见", usage: "/manifest <角色ID>" },
+        SlashMeta { name: SlashName::Hide, summary: "让寄宿者隐去，只有宿主看得见、听得见", usage: "/hide <角色ID>" },
+        SlashMeta { name: SlashName::Allow, summary: "设置角色可否自行离开、可否自行现身", usage: "/allow <角色ID> <离开|现身> <开|关>" },
     ]
 }
 
@@ -698,8 +904,106 @@ mod tests {
     }
 
     #[test]
-    fn all_lists_thirteen() {
-        assert_eq!(all().len(), 13);
+    fn all_lists_twenty() {
+        assert_eq!(all().len(), 20);
+    }
+
+    #[test]
+    fn follow_needs_a_user_and_takes_an_optional_character() {
+        use crate::companion::CompanionCommand as C;
+        let all_in_scene = parse_companion("/follow user_00000001").unwrap().unwrap();
+        assert_eq!(
+            all_in_scene,
+            C::Follow {
+                user: CharacterId::new("user_00000001"),
+                target: None
+            }
+        );
+        let one = parse_companion("/follow user_00000001 char_00000002")
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            one,
+            C::Follow {
+                target: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_companion("/follow"),
+            Some(Err(CmdError::Usage(_)))
+        ));
+        assert!(
+            matches!(
+                parse_companion("/follow char_00000002"),
+                Some(Err(CmdError::BadValue(_)))
+            ),
+            "第一个参数必须是玩家"
+        );
+        assert!(matches!(
+            parse_companion("/unfollow user_00000001").unwrap().unwrap(),
+            C::Unfollow { target: None, .. }
+        ));
+    }
+
+    #[test]
+    fn reside_manifest_hide_and_allow_parse() {
+        use crate::companion::{CompanionCommand as C, SelfSwitch};
+        assert!(matches!(
+            parse_companion("/reside user_00000001 char_00000002")
+                .unwrap()
+                .unwrap(),
+            C::Reside { .. }
+        ));
+        assert!(matches!(
+            parse_companion("/reside user_00000001"),
+            Some(Err(CmdError::Usage(_)))
+        ));
+        assert!(matches!(
+            parse_companion("/unreside user_00000001").unwrap().unwrap(),
+            C::Unreside { target: None, .. }
+        ));
+        assert_eq!(
+            parse_companion("/manifest char_00000002").unwrap().unwrap(),
+            C::Manifest {
+                target: CharacterId::new("char_00000002"),
+                on: true
+            }
+        );
+        assert_eq!(
+            parse_companion("/hide char_00000002").unwrap().unwrap(),
+            C::Manifest {
+                target: CharacterId::new("char_00000002"),
+                on: false
+            }
+        );
+        assert_eq!(
+            parse_companion("/allow char_00000002 离开 开")
+                .unwrap()
+                .unwrap(),
+            C::Allow {
+                target: CharacterId::new("char_00000002"),
+                switch: SelfSwitch::Leave,
+                on: true
+            }
+        );
+        assert!(matches!(
+            parse_companion("/allow char_00000002 manifest off")
+                .unwrap()
+                .unwrap(),
+            C::Allow {
+                switch: SelfSwitch::Manifest,
+                on: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_companion("/allow char_00000002 飞 开"),
+            Some(Err(CmdError::BadValue(_)))
+        ));
+        // 不是这几条命令的输入不归这里管。
+        assert!(parse_companion("/move char_00000002 a:b:c").is_none());
+        assert!(parse_companion("/followme").is_none());
     }
 
     /// `/continue` 有自己的关键字，且不会被 `/retry` 那种「带参数就是误用」的

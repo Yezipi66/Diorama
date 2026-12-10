@@ -1294,7 +1294,10 @@ pub(crate) fn handle_write<X: WriteModel>(
             .get(&character)
             .map(|pos| pos.scene_path())
             .unwrap_or_default();
-        dio_core::memory::SceneTrail::new(stops, present)
+        //  私语与心声同一道闸：一个角色的记忆里不能有它没听见的私语，也不能有
+        //  它读不到的心声。读不出私密记录时是空表 —— 心声仍然对它剥掉。
+        let privacy = repo.load_turn_privacy(&session).unwrap_or_default();
+        dio_core::memory::SceneTrail::new(stops, present).with_privacy(privacy)
     };
 
     // The cast this job may name, on the two lanes: this world's roster and

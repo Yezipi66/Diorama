@@ -4,7 +4,12 @@
 //!
 //! Read this before drawing any conclusion from the code or the tests below.
 //!
-//! **No production code calls anything in this file.** `pub mod perspective;`
+//! **One production caller, and only one:** the 追随 / 寄宿 / 现身 lines
+//! (`crate::companion`) ask [`Perspective::can_read_with_counterpart`] before
+//! putting a bond label into anybody's prompt. Everything below about the rest
+//! of the file still holds for every other method.
+//!
+//! **No other production code calls anything in this file.** `pub mod perspective;`
 //! in `lib.rs` is a module declaration, not a call. `can_read`, `can_read_card`,
 //! `can_read_memory`, `card_for` and `explain_refusal` have zero callers. A
 //! read path that goes looking for a perspective will not find one, and the
@@ -189,6 +194,28 @@ impl Perspective {
             return field.is_self_readable();
         }
         field.is_observable()
+    }
+
+    /// 当事双方的字段（追随 / 寄宿 / 现身）：主人自己，或这段关系的另一方
+    /// （`counterpart`：被追随的玩家、宿主）才读得到；其余字段同 [`Self::can_read`]。
+    ///
+    /// 另一方是谁是关系数据，静态的 [`StateReadPolicy`] 回答不了，所以由调用方
+    /// 递进来。递 `None` 就只剩主人自己 —— 不知道另一方是谁时，安全的一侧是
+    /// 谁都不告诉。
+    #[must_use]
+    pub fn can_read_with_counterpart(
+        &self,
+        subject: &CharacterId,
+        field: StateField,
+        counterpart: Option<&CharacterId>,
+    ) -> bool {
+        if !field.is_parties_only() {
+            return self.can_read(subject, field);
+        }
+        match self {
+            Self::Operator => true,
+            Self::Character { who } => who == subject || counterpart == Some(who),
+        }
     }
 
     /// Whether this perspective may read somebody's card at all.
@@ -393,5 +420,47 @@ mod tests {
         let text = view.explain_refusal(&other());
         assert!(text.contains(&someone().to_string()), "{text}");
         assert!(text.contains("observe_target"), "{text}");
+    }
+
+    /// 追随 / 寄宿 / 现身只有当事双方读得到：第三个角色（B）一律读不到，哪怕
+    /// 它就站在旁边；主人与另一方读得到；不知道另一方时只剩主人。
+    #[test]
+    fn a_bond_is_readable_by_its_two_parties_only() {
+        let follower = someone();
+        let player = CharacterId::new("user_00000001");
+        let bystander = other();
+        for field in [
+            StateField::Following,
+            StateField::Residence,
+            StateField::Manifest,
+        ] {
+            assert!(field.is_parties_only(), "{field:?}");
+            assert!(
+                Perspective::character(follower.clone()).can_read_with_counterpart(
+                    &follower,
+                    field,
+                    Some(&player)
+                )
+            );
+            assert!(
+                Perspective::character(player.clone()).can_read_with_counterpart(
+                    &follower,
+                    field,
+                    Some(&player)
+                )
+            );
+            assert!(
+                !Perspective::character(bystander.clone()).can_read_with_counterpart(
+                    &follower,
+                    field,
+                    Some(&player)
+                ),
+                "{field:?} leaked to a third character"
+            );
+            assert!(!Perspective::character(bystander.clone()).can_read(&follower, field));
+            assert!(!Perspective::character(player.clone())
+                .can_read_with_counterpart(&follower, field, None));
+            assert!(Perspective::operator().can_read_with_counterpart(&follower, field, None));
+        }
     }
 }

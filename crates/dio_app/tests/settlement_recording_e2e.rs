@@ -234,6 +234,11 @@ fn play(f: &Fixture, script: &str, session: &str, move_to: Option<&str>) -> Stri
         session.to_owned(),
         "--characters".to_owned(),
         format!("{}@长安:酒馆:大厅,{}@长安:酒馆:大厅", f.a, f.b),
+        //  结算每轮都要跑：这里验证的是「结算跑了之后记下了什么」，
+        //  不是「静默几轮才触发」。显式钉住 0，生产阈值
+        //  （STATE_LLM_QUIET_ROUNDS）以后怎么调都不会让这里变红。
+        "--state-quiet-rounds".to_owned(),
+        "0".to_owned(),
     ])
     .expect("args parse");
     let _turns = run_chat_multi_char(
@@ -428,6 +433,10 @@ fn a_round_that_never_settles_leaves_the_ruler_absent() {
         "e2e_settlement_nostate".to_owned(),
         "--characters".to_owned(),
         format!("{}@长安:酒馆:大厅,{}@长安:酒馆:大厅", f.a, f.b),
+        //  和上面同样钉住 0：结算本该这一轮就到期，标尺仍然空着，
+        //  才证明是「没有状态通道」挡住了它，而不是静默轮数还没攒够。
+        "--state-quiet-rounds".to_owned(),
+        "0".to_owned(),
     ])
     .expect("args parse");
     let _turns = run_chat_multi_char(

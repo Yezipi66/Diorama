@@ -52,6 +52,15 @@ const CARDS = [
   },
 ];
 
+// Radix 弹层定位要量尺寸；jsdom 没有 ResizeObserver。
+if (!("ResizeObserver" in globalThis)) {
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
 beforeEach(() => {
   listEndpoints.mockReset();
   probeEndpointModels.mockReset();
@@ -319,5 +328,108 @@ describe("连接与模型：保存", () => {
     fireEvent.change(screen.getByLabelText("对话超时"), { target: { value: "abc" } });
     await waitFor(() => expect(screen.getByText("超时须为正整数（秒）。")).toBeTruthy());
     expect(saveButton().hasAttribute("disabled")).toBe(true);
+  });
+});
+
+describe("连接与模型：点开列表选已存模型", () => {
+  const TWO = [
+    ...CARDS,
+    {
+      id: "ep2",
+      name: "B 网关",
+      base_url: "https://b.example/v1",
+      api_key: "",
+      models: ["qwen3", "qwen3-coder"],
+    },
+    {
+      id: "ep3",
+      name: "C 本地",
+      base_url: "http://127.0.0.1:8080/v1",
+      api_key: "",
+      models: [],
+    },
+  ];
+
+  it("模型名框不再挂 datalist（安卓 WebView 点三角没反应）", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    expect(laneModel("对话").getAttribute("list")).toBeNull();
+    expect(document.querySelector("datalist")).toBeNull();
+  });
+
+  it("点按钮弹出按端点分组的已存模型，选一项同时定下端点与模型", async () => {
+    listEndpoints.mockResolvedValue(TWO);
+    mount();
+    await waitFor(() => expect(laneSelect("写入").value).toBe(""));
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    // 没绑端点的一路也能点开：选模型的同时把端点一起定下。
+    fireEvent.click(screen.getByRole("button", { name: "写入选择模型" }));
+    const list = await screen.findByRole("listbox", { name: "写入可选模型" });
+    expect(screen.getByRole("group", { name: "A 网关" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "B 网关" })).toBeTruthy();
+    expect(list.textContent).toContain("gpt-4.1-mini");
+
+    fireEvent.click(screen.getByRole("option", { name: "qwen3-coder" }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(laneSelect("写入").value).toBe("ep2");
+    expect(laneModel("写入").value).toBe("qwen3-coder");
+    expect(laneModel("写入").disabled).toBe(false);
+
+    // 再点开，当前选中的一项带选中标记。
+    fireEvent.click(screen.getByRole("button", { name: "写入选择模型" }));
+    await screen.findByRole("listbox", { name: "写入可选模型" });
+    expect(
+      screen.getByRole("option", { name: "qwen3-coder" }).getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
+  it("选中的模型随保存交出去", async () => {
+    listEndpoints.mockResolvedValue(TWO);
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "导演选择模型" }));
+    await screen.findByRole("listbox", { name: "导演可选模型" });
+    fireEvent.click(screen.getByRole("option", { name: "gpt-4.1-mini" }));
+
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    expect(saveLlmRouting.mock.calls[0][0].lanes[2]).toEqual({
+      lane: "director",
+      endpoint_id: "ep1",
+      model: "gpt-4.1-mini",
+      timeout_secs: null,
+    });
+  });
+
+  it("没有模型清单的端点可整条选中，模型名留给手填", async () => {
+    listEndpoints.mockResolvedValue(TWO);
+    mount();
+    await waitFor(() => expect(laneSelect("状态").value).toBe(""));
+
+    fireEvent.click(screen.getByRole("button", { name: "状态选择模型" }));
+    await screen.findByRole("listbox", { name: "状态可选模型" });
+    fireEvent.click(screen.getByRole("option", { name: /选此端点后手填模型名/ }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(laneSelect("状态").value).toBe("ep3");
+    expect(laneModel("状态").value).toBe("");
+    expect(laneModel("状态").disabled).toBe(false);
+
+    // 仍可手敲模型名。
+    fireEvent.change(laneModel("状态"), { target: { value: "llama3" } });
+    expect(laneModel("状态").value).toBe("llama3");
+  });
+
+  it("还没有端点时按钮不可点", async () => {
+    listEndpoints.mockResolvedValue([]);
+    mount({ ...BASE, chat_endpoint: "", chat_model: "" });
+    await waitFor(() => expect(screen.queryByTestId("endpoints-empty")).not.toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "对话选择模型" }).hasAttribute("disabled"),
+      ).toBe(true),
+    );
   });
 });

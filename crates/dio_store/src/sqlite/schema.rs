@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 42;
+pub const SCHEMA_VERSION: i64 = 43;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1754,6 +1754,84 @@ fn v42_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> 
     Ok(n > 0)
 }
 
+/// v43：追随 / 寄宿 / 现身，以及发言的私密记录（私语名单、心声读者）。
+///
+/// # 随身关系是 `character_states` 上的列，不是新表
+///
+/// 理由与 v30 一样：它是 `(session, character)` 这一绑定的又一个事实，键与寿命
+/// 都和健康、位置相同。另开一张表就是绑定状态的第二个住处，删角色的路径漏掉
+/// 它，就会给一个不在这个世界里的人留下一条「正在追随」。
+///
+/// 五列都带默认值（空串 = 没有、0 = 关），所以旧行一律读成「什么关系都没有」，
+/// 不需要回填。
+///
+/// # 私密记录是一张新表
+///
+/// 它是**一条发言**的属性（谁听得见、谁读得到心声），冻结在写入那一刻 —— 和
+/// `turns.scene_id` 同一性质。不放进 `turns` 是因为绝大多数发言没有这一行：
+/// 只有隐身寄宿者的话与带 `#…#` 的玩家发言才写，表里没有就是公开、无心声读者。
+/// `is_private = 0` 时 `audience` 不读；`= 1` 时 `audience` 是空格分隔的 id
+/// 名单（可以为空：整句心声又没有寄宿者时，谁都听不见）。
+///
+/// 按列与按表各自守卫，理由同 v28/v30：`user_version` 可以被倒回去而表不跟着回去。
+fn apply_v43(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if table_exists(tx, "character_states")? {
+        for (column, decl) in [
+            ("follow_target", "TEXT NOT NULL DEFAULT ''"),
+            ("reside_host", "TEXT NOT NULL DEFAULT ''"),
+            ("manifested", "INTEGER NOT NULL DEFAULT 0"),
+            ("may_leave", "INTEGER NOT NULL DEFAULT 0"),
+            ("may_manifest", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !column_exists(tx, "character_states", column)? {
+                tx.execute(
+                    &format!("ALTER TABLE character_states ADD COLUMN {column} {decl}"),
+                    [],
+                )
+                .map_err(|e| StoreError::Migration(e.to_string()))?;
+            }
+        }
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS turn_privacy (
+             turn          TEXT    NOT NULL PRIMARY KEY,
+             session       TEXT    NOT NULL,
+             is_private    INTEGER NOT NULL DEFAULT 0,
+             audience      TEXT    NOT NULL DEFAULT '',
+             inner_readers TEXT    NOT NULL DEFAULT ''
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_turn_privacy_session ON turn_privacy(session);",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// v43 快路径守卫：版本已是 43，但表或列被外力删掉时仍需补回。
+fn v43_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='turn_privacy'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let states: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='character_states'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    let column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('character_states') WHERE name = 'may_manifest'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(table > 0 && (states == 0 || column > 0))
+}
+
 /// 最早建的世界，没有就 `None`。迁移用它决定旧链的归属。
 fn earliest_session(tx: &rusqlite::Transaction<'_>) -> Result<Option<String>, StoreError> {
     if !table_exists(tx, "sessions")? {
@@ -2585,7 +2663,8 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
             && v18_objects_present(conn)?
             && v39_objects_present(conn)?
             && v41_objects_present(conn)?
-            && v42_objects_present(conn)? =>
+            && v42_objects_present(conn)?
+            && v43_objects_present(conn)? =>
         {
             Ok(())
         }
@@ -2704,6 +2783,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v40(&tx)?;
                     apply_v41(&tx)?;
                     apply_v42(&tx)?;
+                    apply_v43(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

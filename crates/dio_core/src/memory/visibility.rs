@@ -85,9 +85,35 @@ pub struct SceneTrail {
     /// it, a move is a checkout, and being bound mid-story is a tag at that
     /// point. A commit before your tag is on the branch, but it is not yours.
     fallback: String,
+    /// 场景之外的那道闸：私语名单与心声读者（[`super::privacy`]）。
+    ///
+    /// 挂在轨迹上，因为轨迹本来就是「这一个观察者的视角」—— 每个判定点都已经
+    /// 拿着它。默认是空表：没有私语、没有心声读者，于是 [`judge_turns`] 的判定
+    /// 与加这一格之前完全一样，而心声（在 [`Self::perceive`] 里）对谁都剥掉。
+    privacy: super::privacy::TurnPrivacy,
 }
 
 impl SceneTrail {
+    /// 带上这个世界的私密记录（私语名单、心声读者）。
+    #[must_use]
+    pub fn with_privacy(mut self, privacy: super::privacy::TurnPrivacy) -> Self {
+        self.privacy = privacy;
+        self
+    }
+
+    /// 这条轨迹带着的私密记录。
+    #[must_use]
+    pub fn privacy(&self) -> &super::privacy::TurnPrivacy {
+        &self.privacy
+    }
+
+    /// `character` 的视角下这些发言是什么样：私语听不见的去掉，心声读不到的
+    /// 剥掉。场景规则不在这里判 —— 那是 [`judge_turns`] 的事；两道闸各管一件。
+    #[must_use]
+    pub fn perceive(&self, character: &CharacterId, turns: Vec<TurnRecord>) -> Vec<TurnRecord> {
+        self.privacy.perceive(character, turns)
+    }
+
     /// A trail from `(at_seq, scene)` stops, plus what to answer before them.
     ///
     /// `present` is the character's position now, and it is only consulted when
@@ -105,7 +131,11 @@ impl SceneTrail {
             Some(_) => String::new(),
             None => present.into(),
         };
-        Self { stops, fallback }
+        Self {
+            stops,
+            fallback,
+            privacy: Default::default(),
+        }
     }
 
     /// Where the character stood at transcript position `seq`.
@@ -215,6 +245,11 @@ pub fn judge_turns<'a>(
                 // those out would make it forget its own lines — a worse lie
                 // than remembering something it might not have heard.
                 return (t, Verdict::Own);
+            }
+            if !trail.privacy.may_hear(t, character) {
+                // 私语：隐身寄宿者对宿主说的话，或者整句都是心声的玩家发言。
+                // 和「在别处」同一个后果 —— 同处一室也没听见。
+                return (t, Verdict::Dropped);
             }
             if !trail.active_at(t.seq) {
                 // 昏着、睡着、死了：那一刻听不见任何话。它不是「缺数据」
@@ -501,5 +536,28 @@ mod tests {
         );
         assert_eq!(trail.scene_at(5), "world/tavern/hall");
         assert_eq!(trail.scene_at(6), "world/alley/back");
+    }
+
+    /// 隐身寄宿者对宿主说的话：同处一室的第三人也听不见（私语），宿主与它
+    /// 自己照常。场景规则不变，只是多了一道名单闸。
+    #[test]
+    fn a_hidden_residents_line_is_dropped_for_a_bystander_in_the_same_room() {
+        use crate::memory::privacy::{PrivacyRow, TurnPrivacy};
+        let turns = vec![
+            turn(1, A, "world/tavern/hall"),
+            turn(2, USER, "world/tavern/hall"),
+        ];
+        let privacy = TurnPrivacy::new([(
+            "T-1".to_string(),
+            PrivacyRow {
+                audience: Some(vec![id(USER)]),
+                inner_readers: Vec::new(),
+            },
+        )]);
+        let trail = SceneTrail::new(vec![], "world/tavern/hall").with_privacy(privacy);
+        let heard = judge_turns(&id(B), &turns, &trail);
+        assert_eq!(heard[0].1, Verdict::Dropped, "私语对旁人不存在");
+        assert_eq!(heard[1].1, Verdict::Full, "玩家的话照常听得见");
+        assert_eq!(judge_turns(&id(A), &turns, &trail)[0].1, Verdict::Own);
     }
 }

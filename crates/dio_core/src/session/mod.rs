@@ -29,6 +29,7 @@
 
 pub mod binding;
 pub mod branch;
+pub mod companion;
 pub mod error;
 pub mod ids;
 pub mod instance;
@@ -46,6 +47,7 @@ use crate::scope::{CharacterState, DirectedRelationship, EvolvedField};
 
 pub use binding::{CharacterBinding, ColdStartFacts, EvolvedInterior};
 pub use branch::{BranchProvenance, SessionSnapshot};
+pub use companion::{CompanionBook, CompanionError, CompanionState};
 pub use error::{InvalidBranchReason, ManualOpError, SessionError, SessionResult};
 pub use ids::{
     ChapterNodeId, CharacterId, CharacterIdError, IdSource, OutputAttemptId, SequentialIds,

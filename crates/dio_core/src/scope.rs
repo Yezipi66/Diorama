@@ -112,6 +112,15 @@ pub enum StateReadPolicy {
     /// Not a state read at all: assembled by the Composer, under whatever gate
     /// the field carries. Cold start is the only one.
     ComposerOnly,
+    /// 当事双方才知道：状态的主人，以及这段关系的另一方。
+    ///
+    /// 追随、寄宿、现身是**两个人之间**的事：追随者与被追随的玩家知道「在
+    /// 追随」，寄宿者与宿主知道「在寄宿、有没有现身」。第三个角色可以看见有人
+    /// 一直走在玩家身边这个物理事实（位置本身仍是 `Observable`），但永远读不到
+    /// 这个标签 —— `observe_target`、`perceive_nearby`、导演与状态提示词里都
+    /// 没有它。对另一方是谁的判断需要关系数据，所以是
+    /// `Perspective::can_read_with_counterpart` 的事，不是这张静态表的事。
+    PartiesOnly,
 }
 
 /// The category a state field belongs to.
@@ -132,6 +141,8 @@ pub enum StateFieldKind {
     Subjective,
     /// Material that exists to open a story, not to describe a character.
     Initialization,
+    /// 与另一个人之间的随身关系：追随、寄宿、现身。
+    Bond,
 }
 
 /// One field of a character's state, and who may read it.
@@ -167,12 +178,19 @@ pub enum StateField {
     /// The cold-start body. Never stored here; classified so the policy is
     /// stated rather than assumed.
     ColdStart,
+    /// 正在追随哪个玩家（以及「可自行离开」开关）。存在 `CompanionState`，
+    /// 不在这个结构里 —— 与 `ColdStart` 一样，分类是为了把规则写明。
+    Following,
+    /// 寄宿在哪个玩家身上。
+    Residence,
+    /// 寄宿者是否现身（以及「可自行现身」开关）。
+    Manifest,
 }
 
 impl StateField {
     /// Every state field, in a fixed order. Declaration order, so two callers
     /// iterating it produce the same sequence.
-    pub const ROSTER: [StateField; 12] = [
+    pub const ROSTER: [StateField; 15] = [
         StateField::Name,
         StateField::Species,
         StateField::CoreIdentity,
@@ -185,6 +203,9 @@ impl StateField {
         StateField::Relationships,
         StateField::EmotionalState,
         StateField::ColdStart,
+        StateField::Following,
+        StateField::Residence,
+        StateField::Manifest,
     ];
 
     /// The stable storage key for this field.
@@ -203,6 +224,9 @@ impl StateField {
             StateField::Relationships => "relationships",
             StateField::EmotionalState => "emotional_state",
             StateField::ColdStart => "cold_start",
+            StateField::Following => "following",
+            StateField::Residence => "residence",
+            StateField::Manifest => "manifest",
         }
     }
 
@@ -222,6 +246,9 @@ impl StateField {
             b"relationships" => Some(StateField::Relationships),
             b"emotional_state" => Some(StateField::EmotionalState),
             b"cold_start" => Some(StateField::ColdStart),
+            b"following" => Some(StateField::Following),
+            b"residence" => Some(StateField::Residence),
+            b"manifest" => Some(StateField::Manifest),
             _ => None,
         }
     }
@@ -239,6 +266,9 @@ impl StateField {
             StateField::Health | StateField::Position => StateFieldKind::Body,
             StateField::Relationships | StateField::EmotionalState => StateFieldKind::Subjective,
             StateField::ColdStart => StateFieldKind::Initialization,
+            StateField::Following | StateField::Residence | StateField::Manifest => {
+                StateFieldKind::Bond
+            }
         }
     }
 
@@ -259,6 +289,9 @@ impl StateField {
                 StateReadPolicy::Observable
             }
             StateField::ColdStart => StateReadPolicy::ComposerOnly,
+            StateField::Following | StateField::Residence | StateField::Manifest => {
+                StateReadPolicy::PartiesOnly
+            }
         }
     }
 
@@ -272,6 +305,12 @@ impl StateField {
     #[must_use]
     pub const fn is_observable(self) -> bool {
         matches!(self.read_policy(), StateReadPolicy::Observable)
+    }
+
+    /// 是否只有当事双方能读（追随 / 寄宿 / 现身）。
+    #[must_use]
+    pub const fn is_parties_only(self) -> bool {
+        matches!(self.read_policy(), StateReadPolicy::PartiesOnly)
     }
 
     /// Whether this field is the Composer's alone.
@@ -299,6 +338,9 @@ pub const DIRECTED_BY_OWNER: &[StateField] = &[
     StateField::Position,
     StateField::Relationships,
     StateField::EmotionalState,
+    StateField::Following,
+    StateField::Residence,
+    StateField::Manifest,
 ];
 
 /// A character's **current** state in the story being told.

@@ -18,6 +18,8 @@ import {
   editCardField,
   updateCharacterHealth,
   updateCharacterPosition,
+  updateCharacterCompanion,
+  type CompanionAction,
   getPortraitHue,
   retireColdStart,
   getCharacterRuntimeState,
@@ -779,6 +781,22 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     }
   }, [selectedId, sessionId, loadRuntime]);
 
+  /** 随身关系（追随 / 寄宿 / 现身 / 两个「可自行」开关）。规矩在后端，违反时报错、库不动。 */
+  const saveCompanion = useCallback(async (action: CompanionAction, on?: boolean) => {
+    if (!selectedId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await updateCharacterCompanion(selectedId, action, on);
+      //  追随 / 寄宿会把角色挪到玩家身边：名册里的位置一起刷新。
+      await reloadRoster();
+      if (sessionId) await loadRuntime(selectedId, sessionId);
+      setNotice(COMPANION_NOTICE[action]);
+    } catch (e) {
+      setError(`更新随身关系失败：${e}`);
+    }
+  }, [selectedId, reloadRoster, sessionId, loadRuntime]);
+
   /** 把一张未导入的整库卡加进当前世界 —— 登场是显式动作，不是写了卡就自动发生。 */
   const importToWorld = useCallback(async (id: string) => {
     if (!cardsDir) return;
@@ -1305,6 +1323,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                         onDeleteRelationship={removeRelationship}
                         onSaveInterior={saveInterior}
                         onRetireCold={retireCold}
+                        onCompanion={saveCompanion}
                       />
                     ) : (
                       <CardTab
@@ -1675,6 +1694,7 @@ function StateTab({
   onDeleteRelationship,
   onSaveInterior,
   onRetireCold,
+  onCompanion,
 }: {
   entry?: SessionRosterEntryDto;
   hasSession: boolean;
@@ -1695,6 +1715,7 @@ function StateTab({
     role_anchors: string;
   }) => Promise<void>;
   onRetireCold: () => Promise<void>;
+  onCompanion: (action: CompanionAction, on?: boolean) => Promise<void>;
 }) {
   // 位置输入（旧版形式：先改输入框，再按「保存位置」）
   const [realm, setRealm] = useState("");
@@ -1841,6 +1862,9 @@ function StateTab({
         </p>
       </div>
 
+      {/* 随身关系：追随 / 寄宿 / 现身。对象是当前世界的玩家，所以玩家卡上不画。 */}
+      <CompanionSection runtime={runtime} roster={roster} onAction={onCompanion} />
+
       {/* 关系：我对谁现在怎么想。角色自己写；主人可改/删/加 —— 与情绪同一性质 */}
       <RelationshipsSection
         runtime={runtime}
@@ -1894,6 +1918,149 @@ function StateTab({
         </>
       )}
     </>
+  );
+}
+
+// ── 随身关系（追随 / 寄宿 / 现身）──────────────────────────────────────
+
+/** 每个动作成功后的提示。 */
+const COMPANION_NOTICE: Record<CompanionAction, string> = {
+  follow: "已开始追随玩家",
+  unfollow: "已取消追随",
+  reside: "已寄宿于玩家",
+  unreside: "已解除寄宿",
+  manifest: "已现身",
+  hide: "已隐去",
+  allow_leave: "「可自行离开」已更新",
+  allow_manifest: "「可自行现身」已更新",
+};
+
+/** 名册里的名字；名册没有时按 id 前缀给一个称呼，绝不把 id 给人看。 */
+function companionName(id: string, roster: SessionRosterEntryDto[]): string {
+  const hit = roster.find((r) => r.character_id === id);
+  if (hit?.name) return hit.name;
+  return id.startsWith("user_") ? "玩家" : "未知角色";
+}
+
+const COMPANION_HINT_STYLE: React.CSSProperties = {
+  fontSize: 10,
+  color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+  lineHeight: 1.7,
+};
+
+/**
+ * 角色状态页的随身关系。
+ *
+ * 每行一项：名称、现状、动作按钮。窄屏（手机竖屏）纵排，`sm` 以上横排 ——
+ * 与四层位置、模型路由行同一个断点。现身从属于寄宿：不寄宿时按钮禁用，
+ * 而不是点了再报错。两个「可自行」开关即时生效。
+ */
+function CompanionSection({
+  runtime,
+  roster,
+  onAction,
+}: {
+  runtime: RuntimeStateDto | null;
+  roster: SessionRosterEntryDto[];
+  onAction: (action: CompanionAction, on?: boolean) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const c = runtime?.companion;
+  if (!c) return null;
+
+  const run = (action: CompanionAction, on?: boolean) => {
+    setBusy(true);
+    void onAction(action, on).finally(() => setBusy(false));
+  };
+
+  const rows: Array<{
+    key: string;
+    label: string;
+    status: string;
+    button: string;
+    action: CompanionAction;
+    disabled?: boolean;
+    title?: string;
+  }> = [
+    {
+      key: "follow",
+      label: "追随",
+      status: c.follow ? "正在追随 " + companionName(c.follow, roster) : "未追随",
+      button: c.follow ? "取消追随" : "追随玩家",
+      action: c.follow ? "unfollow" : "follow",
+    },
+    {
+      key: "reside",
+      label: "寄宿",
+      status: c.reside ? "寄宿于 " + companionName(c.reside, roster) : "未寄宿",
+      button: c.reside ? "解除寄宿" : "寄宿于玩家",
+      action: c.reside ? "unreside" : "reside",
+    },
+    {
+      key: "manifest",
+      label: "现身",
+      status: !c.reside ? "寄宿后才可现身" : c.manifested ? "已现身" : "隐身中",
+      button: c.manifested ? "隐去" : "现身",
+      action: c.manifested ? "hide" : "manifest",
+      disabled: !c.reside,
+      title: c.reside ? undefined : "现身从属于寄宿",
+    },
+  ];
+
+  const switches: Array<{ key: CompanionAction; label: string; on: boolean }> = [
+    { key: "allow_leave", label: "可自行离开", on: c.may_leave },
+    { key: "allow_manifest", label: "可自行现身", on: c.may_manifest },
+  ];
+
+  return (
+    <div data-testid="companion-section">
+      <SectionTitle>随身关系</SectionTitle>
+      <div className="cm-panel" style={{ padding: "8px 14px" }}>
+        {rows.map((row) => (
+          <div
+            key={row.key}
+            data-testid={"companion-" + row.key}
+            className="flex flex-col gap-1.5 py-1.5 sm:flex-row sm:items-center sm:gap-3"
+          >
+            <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{row.label}</span>
+            <span className="flex-1 min-w-0 break-words" style={{ fontSize: 12 }}>{row.status}</span>
+            <button
+              onClick={() => run(row.action)}
+              disabled={busy || row.disabled}
+              title={row.title}
+              className="cm-btn self-start shrink-0 sm:self-auto"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+            >
+              {row.button}
+            </button>
+          </div>
+        ))}
+        <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:flex-wrap sm:gap-4">
+          {switches.map((sw) => (
+            <div key={sw.key} className="flex items-center gap-2">
+              <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72 }}>{sw.label}</span>
+              <button
+                role="switch"
+                aria-label={sw.label}
+                aria-checked={sw.on}
+                disabled={busy}
+                onClick={() => run(sw.key, !sw.on)}
+                className={sw.on ? "cm-btn-accent" : "cm-btn"}
+                style={{ padding: "4px 12px", fontSize: 12, minWidth: 64 }}
+              >
+                {sw.on ? "已允许" : "未允许"}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <p style={{ ...COMPANION_HINT_STYLE, marginTop: 6 }}>
+        随身关系只有当事双方知道：追随者与被追随者、寄宿者与宿主。玩家的心声只有寄宿在玩家身上的角色听得到。
+      </p>
+      <p style={COMPANION_HINT_STYLE}>
+        可自行离开：角色可自己结束追随。可自行现身：寄宿时角色可自己现身或隐去。
+      </p>
+    </div>
   );
 }
 
