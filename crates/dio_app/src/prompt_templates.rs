@@ -667,6 +667,34 @@ mod tests {
     }
 
     #[test]
+    fn chat_section_builtins_match_the_scaffold() {
+        // 脚手架 JSON 仍在测试与 recall 里用；对话四段的内置文字必须与它一致，
+        // 否则「恢复默认」恢复出的是另一个版本。
+        let scaffold: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/cli_chat_runtime_input.json")).unwrap();
+        for (key, spec) in [
+            ("handshake_protocol", &CHAT_HANDSHAKE),
+            ("rp_system_contract", &CHAT_ROLE_CONTRACT),
+            ("response_policy", &CHAT_RESPONSE_POLICY),
+            ("output_format_contract", &CHAT_OUTPUT_FORMAT),
+        ] {
+            assert_eq!(scaffold["system"][key]["node"].as_str(), Some(spec.builtin), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_builtin_uses_exactly_its_declared_slots() {
+        for spec in all() {
+            assert!(
+                template::check(spec, spec.builtin).is_empty(),
+                "{}: {:?}",
+                spec.id,
+                template::check(spec, spec.builtin)
+            );
+        }
+    }
+
+    #[test]
     fn every_lane_has_at_least_one_prompt() {
         for lane in ["chat", "director", "state", "write", "card"] {
             assert!(
