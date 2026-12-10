@@ -509,7 +509,7 @@ fn system_prompt(request: &WorldPlanRequest) -> String {
 
 fn user_prompt(may_follow_up: bool) -> String {
     if may_follow_up {
-        format!("请根据问卷为新世界写方案。需要时先读工具；最后调用 {PLAN_TOOL} 提交，或在确有必要时调用 {FOLLOW_UP_TOOL} 追问。")
+        format!("请根据问卷为新世界写方案。确有必要追问时，直接调用 {FOLLOW_UP_TOOL}（先问，不必先读工具）；否则需要时先读工具，最后调用 {PLAN_TOOL} 提交完整方案。")
     } else {
         format!("请根据问卷为新世界写方案。需要时先读工具；最后调用 {PLAN_TOOL} 提交完整方案。")
     }

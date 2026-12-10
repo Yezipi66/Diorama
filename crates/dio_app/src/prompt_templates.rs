@@ -253,7 +253,7 @@ pub const WORLD_PLAN_SYSTEM: TemplateSpec = TemplateSpec {
 {%follow_up%}
 
 ## 完成方式
-最后调用 submit_world_plan 恰好一次，提交完整方案；字段不合法时会被退回并说明原因，可修正后再调一次。参数直接作为字段填写，不要再包成字符串。
+最后调用 submit_world_plan 恰好一次，提交完整方案（「追问」一节允许时，也可以改为调用 ask_follow_up，本次即结束）；字段不合法时会被退回并说明原因，可修正后再调一次。参数直接作为字段填写，不要再包成字符串。
 
 ## 文本工具协议（无法原生调用工具时）
 在回复中单独一行输出 JSON 调用工具，然后停止生成：
