@@ -65,7 +65,26 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db: PathBuf = dir.path().join("m.db");
-        let repo = SqliteCharacterMemoryRepository::open(&db).unwrap();
+        let mut repo = SqliteCharacterMemoryRepository::open(&db).unwrap();
+        //  地图上有长安酒馆的大厅与后院：这些测试判的是有地图时的距离。地图完全
+        //  为空是一屋（`dio_core::session::scene_map`），那时谁都「就在你面前」。
+        {
+            use dio_store::map_path::{LAYER_REALM, LAYER_SCENE, LAYER_ZONE};
+            dio_core::transcript::TranscriptStore::ensure_session(
+                &mut repo,
+                &dio_core::session::SessionId::new("s1"),
+                "世界1",
+            )
+            .unwrap();
+            repo.insert_map_state("s1", LAYER_REALM, "r", None, "长安", None, "test")
+                .unwrap();
+            repo.insert_map_state("s1", LAYER_ZONE, "z", Some("r"), "酒馆", None, "test")
+                .unwrap();
+            for (id, name) in [("h", "大厅"), ("y", "后院")] {
+                repo.insert_map_state("s1", LAYER_SCENE, id, Some("z"), name, None, "test")
+                    .unwrap();
+            }
+        }
 
         let mut ids = dio_core::session::SequentialIds::new();
         let mut kernel = SessionKernel::new("s1", &mut ids);
