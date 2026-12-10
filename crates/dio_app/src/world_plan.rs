@@ -7,7 +7,7 @@
 //! （可复用现有卡）、场景树、设定集。方案只回填向导草稿，不写任何存储。
 //!
 //! 追问是可选的（默认关，因为每多一轮就多花一次模型调用）：打开时模型可以
-//! 改调 `ask_follow_up` 提出至多 [`MAX_FOLLOW_UP_QUESTIONS`] 个问题，本次调用
+//! 改调 `ask_follow_up` 提出问题（个数不设上限，由模型按需要定），本次调用
 //! 就此结束、把问题交给界面；作者答完（或跳过）后再调一次，带上这一轮的问答。
 //! 追问轮数由作者设（默认 [`MAX_FOLLOW_UP_ROUNDS`]，不设上限：花多少次模型调用、
 //! 上下文写多长由作者按预算决定），用完之后工具清单里不再有追问工具。
@@ -44,8 +44,6 @@ pub const FOLLOW_UP_TOOL: &str = "ask_follow_up";
 pub const MAX_ROUNDS: usize = 6;
 /// 追问默认最多几轮（作者没设时）。每轮一次模型调用之外还要作者再答一次，所以压得很小。
 pub const MAX_FOLLOW_UP_ROUNDS: usize = 2;
-/// 一轮追问最多几个问题。
-pub const MAX_FOLLOW_UP_QUESTIONS: usize = 3;
 
 /// 世界名上限，与向导的 `nameError` 一致。
 pub const WORLD_NAME_MAX_CHARS: usize = 20;
@@ -255,7 +253,7 @@ pub struct WorldPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorldPlanOutcome {
-    /// 追问：至多三个问题，界面答完后再调一次。
+    /// 追问：问题个数不限，界面答完后再调一次。
     FollowUp {
         /// 要问作者的问题，已去空去重。
         questions: Vec<String>,
@@ -483,7 +481,7 @@ fn system_prompt(request: &WorldPlanRequest) -> String {
     let limit = request.follow_up_rounds();
     let follow_up = if request.may_follow_up() {
         format!(
-            "\n## 追问\n作者允许追问，最多 {limit} 次，已问 {asked} 次，这是第 {next} 次机会（含本次还剩 {left} 次）。只有在回答过于模糊、而且答案会明显改变方案时，才调用 ask_follow_up 提出至多 {MAX_FOLLOW_UP_QUESTIONS} 个简短问题（先问再读工具，问完本次即结束）；否则直接提交方案。把最要紧的问题放在前面一次问完，不要为凑次数而问。问过的问题不要重复问；作者留空的题目表示没有想法，由你决定。问题不要用「你」「您」称呼作者，写成「想让……」「希望……」这样的句式。\n",
+            "\n## 追问\n作者允许追问，最多 {limit} 次，已问 {asked} 次，这是第 {next} 次机会（含本次还剩 {left} 次）。只有在回答过于模糊、而且答案会明显改变方案时，才调用 ask_follow_up 提出简短问题（先问再读工具，问完本次即结束）；否则直接提交方案。问几个由你判断，只问会明显改变方案的，最要紧的放在前面一次问完，不要为凑次数或凑数量而问。问过的问题不要重复问；作者留空的题目表示没有想法，由你决定。问题不要用「你」「您」称呼作者，写成「想让……」「希望……」这样的句式。\n",
             next = asked + 1,
             left = limit - asked,
         )
@@ -591,9 +589,8 @@ fn tool_definitions(may_follow_up: bool) -> Vec<ToolDefinition> {
     if may_follow_up {
         tools.push(ToolDefinition {
             name: FOLLOW_UP_TOOL.to_owned(),
-            description: format!(
-                "向作者追问（终局动作，本次就此结束）。至多 {MAX_FOLLOW_UP_QUESTIONS} 个简短问题。"
-            ),
+            description: "向作者追问（终局动作，本次就此结束）。提出简短问题，只问会明显改变方案的。"
+                .to_owned(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {"questions": {"type": "array", "items": {"type": "string"}}},
@@ -649,7 +646,7 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 // ─── 解析与整理 ───
 
-/// 追问的问题：去空白、去空、去重，至多 [`MAX_FOLLOW_UP_QUESTIONS`] 个。
+/// 追问的问题：去空白、去空、去重；个数不截。
 pub fn parse_follow_up(args: &Map<String, Value>) -> Vec<String> {
     let raw: Vec<String> = match args.get("questions") {
         Some(Value::Array(items)) => items
@@ -666,7 +663,6 @@ pub fn parse_follow_up(args: &Map<String, Value>) -> Vec<String> {
     raw.into_iter()
         .map(|q| q.trim().to_owned())
         .filter(|q| !q.is_empty() && seen.insert(q.clone()))
-        .take(MAX_FOLLOW_UP_QUESTIONS)
         .collect()
 }
 
@@ -1312,7 +1308,12 @@ mod tests {
         assert_eq!(
             outcome,
             WorldPlanOutcome::FollowUp {
-                questions: vec!["想让主角是谁".into(), "偏好的基调".into(), "时代".into()]
+                questions: vec![
+                    "想让主角是谁".into(),
+                    "偏好的基调".into(),
+                    "时代".into(),
+                    "多余".into()
+                ]
             }
         );
         let seen = model.seen.borrow();
