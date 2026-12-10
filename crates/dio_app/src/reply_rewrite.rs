@@ -102,6 +102,70 @@ pub fn replace_reply(
     })
 }
 
+/// 长按菜单「编辑」：手动改一句话的文案（用户的、角色的都行）。
+///
+/// 和 [`replace_reply`] 同一条路：只换文案，坐标沿用；旧文案作为一个版本留着，
+/// 可以切回去。不重跑这一轮 —— 改一句旧话不该让后面的话跟着变。
+pub fn edit_line(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+    new_text: &str,
+) -> Result<ReplaceReport, String> {
+    let text = new_text.trim();
+    if text.is_empty() {
+        return Err("内容不能为空".to_string());
+    }
+    let id = TurnId::new(turn_id);
+    let old = repo
+        .turn(&id)
+        .map_err(|e| format!("cannot read the line to edit: {e}"))?;
+    if !matches!(old.kind, SourceType::CharacterMessage | SourceType::UserMessage) {
+        return Err("只有用户和角色的发言可以编辑".to_string());
+    }
+    if !old.superseded_by.is_empty() {
+        return Err("这句话已经换过版本；刷新之后再改".to_string());
+    }
+    if old.body == text {
+        return Ok(ReplaceReport::default());
+    }
+    let session = old.session.clone();
+    repo.replace_turn_text_in_place(text, &id)
+        .map_err(|e| format!("cannot edit the line: {e}"))?;
+    let outcome = crate::chat::cancel_unstarted_jobs(repo, &session, &[turn_id.to_string()])
+        .map_err(|why| format!("已改好，但后台任务没能取消：{why}"))?;
+    Ok(ReplaceReport {
+        cancelled: outcome.cancelled.len(),
+        kept: outcome.kept.len(),
+    })
+}
+
+/// 版本切换：让一句话的另一个版本回到故事里。
+///
+/// 切换是落库的：下一次发送时模型读到的就是屏幕上显示的这一版（作者
+/// 2026-12-11：「上下文随发送时界面显示的版本」）。退下去的那一版牵出的、
+/// 还没开始的后台任务取消，理由和 [`replace_reply`] 一样。
+pub fn switch_version(
+    repo: &mut SqliteCharacterMemoryRepository,
+    target: &str,
+) -> Result<ReplaceReport, String> {
+    let target_id = TurnId::new(target);
+    let turn = repo
+        .turn(&target_id)
+        .map_err(|e| format!("cannot read the version: {e}"))?;
+    let outgoing = repo
+        .activate_turn_version(&target_id)
+        .map_err(|e| format!("cannot switch the version: {e}"))?;
+    if outgoing == target_id {
+        return Ok(ReplaceReport::default());
+    }
+    let outcome = crate::chat::cancel_unstarted_jobs(repo, &turn.session, &[outgoing.as_str().to_string()])
+        .map_err(|why| format!("已切换，但后台任务没能取消：{why}"))?;
+    Ok(ReplaceReport {
+        cancelled: outcome.cancelled.len(),
+        kept: outcome.kept.len(),
+    })
+}
+
 /// 把上下文拼成一次请求。
 #[must_use]
 pub fn build_input(ctx: &ReplyContext, want: usize) -> RenderedInput {

@@ -1032,4 +1032,220 @@ impl SqliteCharacterMemoryRepository {
         let opens_round = i64::from(turn.kind == SourceType::UserMessage);
         Ok((scene_id, user_turns + opens_round, own_turns + 1))
     }
+
+    /// ⭐ 一句话的所有版本，按写入先后（旧→新）。
+    ///
+    /// # 版本怎么认
+    ///
+    /// 改一句台词（[`Self::replace_turn_text_in_place`]）、`/retry`、`/edit`
+    /// 都不删旧行：旧行 `superseded_by` 指向新行。所以「同一句话的版本」就是
+    /// 沿 `superseded_by` 连起来的那一串行 —— 顺着指过去、反着指回来都算。
+    ///
+    /// `superseded_by` 里写的不是行 id 而是标记（`deleted`、`regenerated`、
+    /// `/retry` 撤回整轮时的标记）的，那是**撤回**不是**换版**：没有一个新版本
+    /// 接着它，不连。
+    ///
+    /// 恰好一个版本 `current` 为真（`superseded_by` 为空的那个）；整串都被撤回
+    /// 了的话一个也没有。
+    pub fn turn_versions(&self, turn: &TurnId) -> TranscriptResult<Vec<TurnVersion>> {
+        let conn = self.conn().map_err(bk)?;
+        let session: String = conn
+            .query_row(
+                "SELECT session FROM turns WHERE id = ?1",
+                params![turn.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn { turn: turn.clone() },
+                other => bk(other),
+            })?;
+        let rows = session_version_rows(&conn, &session)?;
+        let groups = version_groups(&rows);
+        let Some(group) = groups.into_iter().find(|g| g.iter().any(|r| r.id == turn.as_str())) else {
+            return Ok(Vec::new());
+        };
+        Ok(group
+            .into_iter()
+            .map(|r| TurnVersion {
+                id: TurnId::new(r.id.clone()),
+                body: r.body.clone(),
+                current: r.superseded_by.is_empty(),
+            })
+            .collect())
+    }
+
+    /// ⭐ 一个故事里**有不止一个版本**的那些当前行：当前行 id → (第几版, 共几版)。
+    ///
+    /// 界面据此在消息上画「‹ 2/3 ›」；只有一个版本的行不在表里。第几版从 1 数起，
+    /// 按写入先后。
+    pub fn version_positions(&self, session: &SessionId) -> TranscriptResult<HashMap<String, (usize, usize)>> {
+        let conn = self.conn().map_err(bk)?;
+        let rows = session_version_rows(&conn, session.as_str())?;
+        let mut out = HashMap::new();
+        for group in version_groups(&rows) {
+            if group.len() < 2 {
+                continue;
+            }
+            if let Some(index) = group.iter().position(|r| r.superseded_by.is_empty()) {
+                out.insert(group[index].id.clone(), (index + 1, group.len()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// ⭐ 把一句话切换到它的另一个版本：那个版本回到故事里，现在这一版退下去。
+    ///
+    /// # 换的是什么
+    ///
+    /// 只换「这一句说的是什么」。位置（`seq`）由被选中的版本接过去，所以它读在
+    /// 原来那个地方，前后的话一句不动；坐标（场景 / 轮次）每个版本本来就一样
+    /// （改文案时沿用了旧行的坐标）。
+    ///
+    /// # 链怎么改
+    ///
+    /// 被选中的版本 `superseded_by` 清空，现在这一版指向它。其余版本原样指着
+    /// 它们指着的行 —— 顺着走下去最终都落到被选中的那一版，所以「`superseded_by`
+    /// 为空的就是现在这一版」这条读法仍然成立，链上不会出现环（被选中的那一版
+    /// 不再指向任何行）。
+    ///
+    /// 「这一句还没有人回答」的标记若在旧的现行版本上，跟着移到新的现行版本，
+    /// 不然 `/retry` 会找不到这一轮。
+    ///
+    /// 返回退下去的那一版的 id，调用方据此处理依赖它的后台任务。
+    pub fn activate_turn_version(&mut self, target: &TurnId) -> TranscriptResult<TurnId> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+        let session: String = tx
+            .query_row(
+                "SELECT session FROM turns WHERE id = ?1",
+                params![target.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn { turn: target.clone() },
+                other => bk(other),
+            })?;
+        let rows = session_version_rows(&tx, &session)?;
+        let group = version_groups(&rows)
+            .into_iter()
+            .find(|g| g.iter().any(|r| r.id == target.as_str()))
+            .unwrap_or_default();
+        let chosen = group
+            .iter()
+            .find(|r| r.id == target.as_str())
+            .ok_or_else(|| TranscriptError::UnknownTurn { turn: target.clone() })?;
+        if chosen.superseded_by.is_empty() {
+            return Ok(target.clone());
+        }
+        let current = group
+            .iter()
+            .find(|r| r.superseded_by.is_empty())
+            .ok_or_else(|| bk(format!("turn {} has no current version to switch from", target.as_str())))?;
+
+        //  1. 现行版本让出位置：先挪到一个新号上（`seq` 全库唯一，不能直接对调）。
+        let (_, parked) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
+        tx.execute(
+            "UPDATE turns SET seq = ?2 WHERE id = ?1",
+            params![current.id, parked],
+        )
+        .map_err(bk)?;
+        //  2. 被选中的版本接过那个位置，回到故事里。
+        tx.execute(
+            "UPDATE turns SET seq = ?2, superseded_by = '' WHERE id = ?1",
+            params![chosen.id, current.seq],
+        )
+        .map_err(bk)?;
+        //  3. 退下去的那一版指向它。
+        tx.execute(
+            "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
+            params![current.id, chosen.id],
+        )
+        .map_err(bk)?;
+        //  4. 「没人回答」的标记跟着走。
+        tx.execute(
+            "UPDATE unanswered_user_turns SET turn_id = ?2 WHERE turn_id = ?1",
+            params![current.id, chosen.id],
+        )
+        .map_err(bk)?;
+        let outgoing = TurnId::new(current.id.clone());
+        tx.commit().map_err(bk)?;
+        Ok(outgoing)
+    }
+}
+
+
+/// 一句话的一个版本（见 [`SqliteCharacterMemoryRepository::turn_versions`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnVersion {
+    /// 这一版那一行的 id。
+    pub id: TurnId,
+    /// 这一版说的话。
+    pub body: String,
+    /// 是不是故事里现在读到的那一版。
+    pub current: bool,
+}
+
+/// 版本归组用的最少几列。
+#[derive(Debug, Clone)]
+struct VersionRow {
+    id: String,
+    body: String,
+    seq: i64,
+    superseded_by: String,
+}
+
+/// 一个故事的全部行（含旧版本），按写入先后。
+fn session_version_rows(conn: &rusqlite::Connection, session: &str) -> TranscriptResult<Vec<VersionRow>> {
+    let mut stmt = conn
+        .prepare("SELECT id, body, seq, superseded_by FROM turns WHERE session = ?1 ORDER BY rowid")
+        .map_err(bk)?;
+    let rows = stmt
+        .query_map(params![session], |row| {
+            Ok(VersionRow {
+                id: row.get(0)?,
+                body: row.get(1)?,
+                seq: row.get(2)?,
+                superseded_by: row.get(3)?,
+            })
+        })
+        .map_err(bk)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(bk)?;
+    Ok(rows)
+}
+
+/// 沿 `superseded_by` 把行归成「同一句话的版本」，每组按写入先后。
+///
+/// `superseded_by` 不是本故事里某一行 id 的（撤回标记），不连。
+fn version_groups(rows: &[VersionRow]) -> Vec<Vec<VersionRow>> {
+    let index: HashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+    let mut parent: Vec<usize> = (0..rows.len()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(&j) = index.get(row.superseded_by.as_str()) {
+            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+            if a != b {
+                parent[a] = b;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<VersionRow>> = HashMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let root = find(&mut parent, i);
+        let entry = groups.entry(root).or_insert_with(|| {
+            order.push(root);
+            Vec::new()
+        });
+        entry.push(row.clone());
+    }
+    order.into_iter().filter_map(|root| groups.remove(&root)).collect()
 }

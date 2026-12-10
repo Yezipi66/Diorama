@@ -425,6 +425,38 @@ export async function replaceReplyText(
   return invoke<ReplaceReplyReportDto>("replace_reply_text", { sessionId, turnId, text });
 }
 
+/** 长按菜单「编辑」：手动改一句话，旧文字留作一个版本。 */
+export async function editLineText(
+  sessionId: string,
+  turnId: string,
+  text: string,
+): Promise<ReplaceReplyReportDto> {
+  return invoke<ReplaceReplyReportDto>("edit_line_text", { sessionId, turnId, text });
+}
+
+/** 一句话的一个版本。 */
+export interface TurnVersionDto {
+  turn_id: string;
+  text: string;
+  current: boolean;
+}
+
+/** 一句话的全部版本（旧→新）。 */
+export async function turnVersions(sessionId: string, turnId: string): Promise<TurnVersionDto[]> {
+  return invoke<TurnVersionDto[]>("turn_versions", { sessionId, turnId });
+}
+
+/** 有不止一个版本的当前行：turn_id → [第几版, 共几版]。 */
+export async function versionPositions(sessionId: string): Promise<Map<string, [number, number]>> {
+  const rows = await invoke<[string, number, number][]>("version_positions", { sessionId });
+  return new Map((rows ?? []).map(([id, index, total]) => [id, [index, total]]));
+}
+
+/** 切到一句话的另一个版本。落库：下一次发送读到的就是这一版。 */
+export async function switchTurnVersion(sessionId: string, turnId: string): Promise<ReplaceReplyReportDto> {
+  return invoke<ReplaceReplyReportDto>("switch_turn_version", { sessionId, turnId });
+}
+
 /**
  * 后端 `ChatOutput` 的真实形状（src-tauri/src/lib.rs）。
  *

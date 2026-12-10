@@ -399,6 +399,27 @@ details[open] > :not(summary) {
   outline-offset: 2px;
 }
 
+/* 消息这种大块面：按下只加一层底色，不缩放（整段文字一缩会晃眼）。
+ * 底色晚 120ms 才出现：手指只是划过去滚动时不闪。 */
+.dio-press-surface {
+  transition: background-image var(--dio-dur-short) var(--dio-ease-standard) 120ms,
+    background-color var(--dio-dur-short) var(--dio-ease-standard);
+}
+.dio-press-surface:active {
+  background-image: linear-gradient(
+    color-mix(in srgb, currentColor var(--dio-state-hover), transparent),
+    color-mix(in srgb, currentColor var(--dio-state-hover), transparent)
+  );
+}
+/* 触屏上长按消息开的是菜单，不是系统选字；复制走菜单。 */
+@media (pointer: coarse) {
+  .dio-message {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dio-dur-enter: 120ms;

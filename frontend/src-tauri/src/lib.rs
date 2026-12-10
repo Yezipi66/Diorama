@@ -8026,6 +8026,89 @@ fn replace_reply_text(
     })
 }
 
+/// 长按菜单「编辑」：手动改一句话（用户的、角色的都行），旧文案留作一个版本。
+#[tauri::command]
+fn edit_line_text(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    turn_id: String,
+    text: String,
+) -> Result<ReplaceReplyDto, String> {
+    let (mut repo, _cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    dio_app::reply_rewrite::assert_in_session(&repo, &turn_id, &session)?;
+    let report = dio_app::reply_rewrite::edit_line(&mut repo, &turn_id, &text)?;
+    Ok(ReplaceReplyDto {
+        cancelled: report.cancelled,
+        kept: report.kept,
+    })
+}
+
+/// 一句话的一个版本。
+#[derive(Debug, Clone, Serialize)]
+struct TurnVersionDto {
+    turn_id: String,
+    text: String,
+    current: bool,
+}
+
+/// 一句话的全部版本（旧→新）。
+#[tauri::command]
+fn turn_versions(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    turn_id: String,
+) -> Result<Vec<TurnVersionDto>, String> {
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    dio_app::reply_rewrite::assert_in_session(&repo, &turn_id, &session)?;
+    let versions = repo
+        .turn_versions(&dio_core::transcript::TurnId::new(turn_id))
+        .map_err(|e| format!("读取版本失败：{e}"))?;
+    Ok(versions
+        .into_iter()
+        .map(|v| TurnVersionDto {
+            turn_id: v.id.as_str().to_string(),
+            text: v.body,
+            current: v.current,
+        })
+        .collect())
+}
+
+/// 有不止一个版本的当前行：`[turn_id, 第几版, 共几版]`。
+#[tauri::command]
+fn version_positions(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<Vec<(String, usize, usize)>, String> {
+    let session = match session_id {
+        Some(s) => s,
+        None => session_for(&state)?,
+    };
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let map = repo
+        .version_positions(&dio_core::session::SessionId::new(session))
+        .map_err(|e| format!("读取版本失败：{e}"))?;
+    Ok(map.into_iter().map(|(id, (index, total))| (id, index, total)).collect())
+}
+
+/// 切到一句话的另一个版本（落库：下一次发送读到的就是这一版）。
+#[tauri::command]
+fn switch_turn_version(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    turn_id: String,
+) -> Result<ReplaceReplyDto, String> {
+    let (mut repo, _cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    dio_app::reply_rewrite::assert_in_session(&repo, &turn_id, &session)?;
+    let report = dio_app::reply_rewrite::switch_version(&mut repo, &turn_id)?;
+    Ok(ReplaceReplyDto {
+        cancelled: report.cancelled,
+        kept: report.kept,
+    })
+}
+
 /// 贴图第一步：把图写进世界目录，返回它的元数据。
 ///
 /// 前端只拿到路径与哈希，**不拿 base64 回来**：发送时用这条路径写一行
@@ -10259,6 +10342,10 @@ pub fn run() {
             update_memory,
             add_memory,
             delete_memory,
+            edit_line_text,
+            turn_versions,
+            version_positions,
+            switch_turn_version,
             update_character_position,
             update_character_health,
             update_character_companion,
@@ -12385,7 +12472,16 @@ mod settings_secret_tests {
     /// 一个报错的面板比没有这个功能更像坏了。
     #[test]
     fn lint_the_reply_rewrite_commands_are_listed_in_the_handler() {
-        for name in ["reply_candidates", "replace_reply_text"] {
+        for name in [
+            "reply_candidates",
+            "replace_reply_text",
+            "edit_line_text",
+            "turn_versions",
+            "version_positions",
+            "switch_turn_version",
+            "add_memory",
+            "delete_memory",
+        ] {
             assert!(
                 is_registered(name),
                 "{name} 必须作为 generate_handler! 的一个条目注册：\n{}",
