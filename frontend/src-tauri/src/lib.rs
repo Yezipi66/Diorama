@@ -954,8 +954,24 @@ pub struct AppSettings {
     pub card_tool_enabled: bool,
     /// ComfyUI 服务地址；空串 = 没有立绘步骤。
     pub portrait_endpoint: String,
-    /// ComfyUI 工作流文件；空串 = 用内置最小图。
+    /// ComfyUI 工作流文件；空串 = 用内置最小图。只对 ComfyUI 类型的立绘端点生效。
     pub portrait_workflow: String,
+    /// ⭐ 立绘这一路（图像生成）的模型 / checkpoint、超时、端点类型与密钥。
+    ///
+    /// 地址仍是上面的 `portrait_endpoint`（同一个 `DIORAMA_PORTRAIT_ENDPOINT`，
+    /// 老用户不迁移也照常出图）。这几项由「连接与模型」的立绘一路投影写入，
+    /// 这里只是整包回传的一部分。`serde(default)`：老前端载荷缺字段时按空收。
+    #[serde(default)]
+    pub portrait_model: String,
+    #[serde(default)]
+    pub portrait_timeout_secs: Option<u64>,
+    /// `openai` / `comfyui` / `sdwebui`；空串 = 没有立绘端点。
+    #[serde(default)]
+    pub portrait_kind: String,
+    #[serde(default)]
+    pub portrait_api_key: String,
+    #[serde(default)]
+    pub portrait_key_set: bool,
     // Tool budget
     pub max_tool_iterations: u32,
     pub max_tool_calls_per_iteration: u32,
@@ -1102,6 +1118,11 @@ impl Default for AppSettings {
             card_tool_enabled: true,
             portrait_endpoint: String::new(),
             portrait_workflow: String::new(),
+            portrait_model: String::new(),
+            portrait_timeout_secs: None,
+            portrait_kind: String::new(),
+            portrait_api_key: String::new(),
+            portrait_key_set: false,
             max_tool_iterations: 3,
             max_tool_calls_per_iteration: 4,
             hard_cap: 8,
@@ -1297,6 +1318,10 @@ struct KeysToml {
     /// 四路照旧。
     #[serde(default)]
     card: Option<String>,
+    /// 立绘（图像生成）这一路。`serde(default)` 的理由与 `card` 相同：老文件
+    /// 没有这一行，缺字段不能让整份密钥读成空。
+    #[serde(default)]
+    portrait: Option<String>,
 }
 
 fn load_keys() -> Result<KeysToml, String> {
@@ -1357,6 +1382,9 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
     }
     if let Some(ref card) = keys.card {
         content.push_str(&format!("card = {:?}\n", card));
+    }
+    if let Some(ref portrait) = keys.portrait {
+        content.push_str(&format!("portrait = {:?}\n", portrait));
     }
 
     // 同目录下的临时文件，rename 才是原子的（跨文件系统会退化成拷贝）。
@@ -1870,6 +1898,18 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
     let director_set = keys.director.as_deref().is_some_and(|k| !k.is_empty());
     let state_set = keys.state.as_deref().is_some_and(|k| !k.is_empty());
     let card_set = keys.card.as_deref().is_some_and(|k| !k.is_empty());
+    let portrait_set = keys.portrait.as_deref().is_some_and(|k| !k.is_empty());
+    let portrait_endpoint = get_env("DIORAMA_PORTRAIT_ENDPOINT");
+    // 有地址没类型 = 立绘一路出现之前写下的配置，那时只有 ComfyUI。与
+    // `dio_app::config` 的读法一致；没有地址时类型无意义，回空串。
+    let portrait_kind = if portrait_endpoint.trim().is_empty() {
+        String::new()
+    } else {
+        dio_app::endpoints::EndpointKind::parse(&get_env("DIORAMA_PORTRAIT_KIND"))
+            .unwrap_or(dio_app::endpoints::EndpointKind::ComfyUi)
+            .id()
+            .to_string()
+    };
 
     AppSettings {
         chat_api_key: masked_key(keys.chat.as_deref()),
@@ -1928,8 +1968,13 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         // 不能用 `get_env`：它把缺键也变成空串，会把默认开读成关。
         card_tool_enabled: get_env_opt("DIORAMA_CARD_TOOL_ENABLED")
             .map_or(true, |v| v.eq_ignore_ascii_case("true")),
-        portrait_endpoint: get_env("DIORAMA_PORTRAIT_ENDPOINT"),
+        portrait_endpoint,
         portrait_workflow: get_env("DIORAMA_PORTRAIT_WORKFLOW"),
+        portrait_model: get_env("DIORAMA_PORTRAIT_MODEL"),
+        portrait_timeout_secs: parse_u64(&get_env("DIORAMA_PORTRAIT_TIMEOUT_SECS")),
+        portrait_kind,
+        portrait_api_key: masked_key(keys.portrait.as_deref()),
+        portrait_key_set: portrait_set,
 
         max_tool_iterations: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_ITERATIONS"), 3),
         max_tool_calls_per_iteration: parse_u32_or(&get_env("DIORAMA_MAX_TOOL_CALLS"), 4),
@@ -2055,6 +2100,7 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         director: resolve_submitted_key(&settings.director_api_key, existing.director.as_deref()),
         state: resolve_submitted_key(&settings.state_api_key, existing.state.as_deref()),
         card: resolve_submitted_key(&settings.card_api_key, existing.card.as_deref()),
+        portrait: resolve_submitted_key(&settings.portrait_api_key, existing.portrait.as_deref()),
     };
     save_keys(&keys)?;
 
@@ -2160,6 +2206,15 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         "DIORAMA_CARD_TOOL_ENABLED", Some(if settings.card_tool_enabled { "true" } else { "false" }));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
+    // 立绘一路的其余三项与其他各路一样整包回传：值由「连接与模型」写入，
+    // 这里原样落回，别的分区保存时不会把它们抹掉。
+    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_MODEL", Some(&settings.portrait_model));
+    collect_env_update(&mut updates,
+        "DIORAMA_PORTRAIT_TIMEOUT_SECS", Some(&settings
+            .portrait_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
+    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_KIND", Some(&settings.portrait_kind));
 
     // Tool budget
     collect_env_update(&mut updates,
@@ -2266,6 +2321,8 @@ struct EndpointCard {
     /// `""` 或掩码；不可能是真值。
     api_key: String,
     models: Vec<String>,
+    /// `openai` / `comfyui` / `sdwebui`。
+    kind: String,
 }
 
 impl From<&dio_app::endpoints::EndpointEntry> for EndpointCard {
@@ -2279,6 +2336,7 @@ impl From<&dio_app::endpoints::EndpointEntry> for EndpointCard {
                 .map(str::to_owned)
                 .unwrap_or_default(),
             models: entry.models.clone(),
+            kind: entry.kind.id().to_string(),
         }
     }
 }
@@ -2294,7 +2352,10 @@ struct LaneBindingDto {
     timeout_secs: Option<u64>,
 }
 
-/// 「保存连接配置」的整包：端点清单 + 五路绑定 + 对话思考开关。
+/// 「保存连接配置」的整包：端点清单 + 各路绑定（五路文字 + 立绘）+ 对话思考开关。
+///
+/// `lanes` 只含要改的路：`project` 不碰没交上来的路，所以「角色与立绘」页
+/// 可以只交立绘一路。
 ///
 /// 打成一个包而不是三个命令：一张表单一个保存按钮，中间任何一步失败都必须
 /// 整体报错，不能出现「端点存好了、绑定没写进去」这种半保存 —— 那会让界面
@@ -2305,8 +2366,10 @@ struct RoutingPayload {
     endpoints: Vec<dio_app::endpoints::EndpointEntry>,
     #[serde(default)]
     lanes: Vec<LaneBindingDto>,
+    /// `None` = 不改对话思考开关。「角色与立绘」页只交立绘这一路，不该顺手
+    /// 把对话思考写成关。
     #[serde(default)]
-    chat_thinking: bool,
+    chat_thinking: Option<bool>,
 }
 
 /// 盘上 `env.conf` 里某个键的值。缺键是空串（与 `settings_from` 同一条读法）。
@@ -2355,11 +2418,21 @@ fn legacy_lane_pairs() -> Vec<(String, String)> {
 #[tauri::command]
 fn list_endpoints() -> Result<Vec<EndpointCard>, String> {
     let mut registry = dio_app::endpoints::Registry::load().map_err(|e| e.to_string())?;
+    let mut changed = false;
     if registry.endpoints.is_empty() {
-        let added = registry.adopt_legacy(&legacy_lane_pairs());
-        if added > 0 {
-            registry.save().map_err(|e| e.to_string())?;
-        }
+        changed |= registry.adopt_legacy(&legacy_lane_pairs()) > 0;
+    }
+    // 立绘一路出现之前，「角色卡」页的立绘服务地址只能是 ComfyUI。这条迁移
+    // 不看清单空不空：已经编过端点的老用户恰恰最需要它 —— 没有这张端点卡，
+    // 立绘一路显示「不使用」，下一次保存就会把地址删掉。地址已被某条端点占用
+    // 时不动（`adopt_legacy_portrait` 幂等）。
+    let portrait_key = load_keys().unwrap_or_default().portrait.unwrap_or_default();
+    changed |= registry.adopt_legacy_portrait(
+        &env_conf_value(dio_app::endpoints::Lane::Portrait.env_endpoint()),
+        &portrait_key,
+    );
+    if changed {
+        registry.save().map_err(|e| e.to_string())?;
     }
     Ok(registry.endpoints.iter().map(EndpointCard::from).collect())
 }
@@ -2373,7 +2446,14 @@ fn probe_endpoint_models(
     base_url: String,
     endpoint_id: Option<String>,
     api_key: String,
+    kind: Option<String>,
 ) -> Result<Vec<String>, String> {
+    // 缺省 = OpenAI 兼容（老前端不传这一项）；打错的词报错而不是按默认探测。
+    let kind = match kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        None => dio_app::endpoints::EndpointKind::OpenAi,
+        Some(word) => dio_app::endpoints::EndpointKind::parse(word)
+            .ok_or_else(|| format!("未知的端点类型：{word}"))?,
+    };
     let url = base_url.trim();
     if url.is_empty() {
         return Err("先填接口地址，再获取模型列表".to_string());
@@ -2392,7 +2472,7 @@ fn probe_endpoint_models(
     } else {
         submitted.to_string()
     };
-    dio_app::endpoints::probe_models(url, &key)
+    dio_app::endpoints::probe_models_of_kind(kind, url, &key)
 }
 
 /// 保存端点清单与五路绑定：写 `endpoints.json`、投影到 `env.conf`、写 `keys.toml`。
@@ -2427,6 +2507,12 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
             timeout_secs: dto.timeout_secs,
         });
     }
+    if let Some((lane, name)) = dio_app::endpoints::first_kind_mismatch(&registry, &bindings) {
+        return Err(format!(
+            "端点「{name}」不是 OpenAI 兼容服务，不能用于 {} 这一路",
+            lane.id()
+        ));
+    }
     let projection = dio_app::endpoints::project(&registry, &bindings);
 
     registry.save().map_err(|e| e.to_string())?;
@@ -2436,10 +2522,12 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
         let _ = fs::create_dir_all(parent);
     }
     let mut updates = projection.env;
-    updates.push((
-        "DIORAMA_CHAT_THINKING".to_string(),
-        payload.chat_thinking.then(|| "on".to_string()),
-    ));
+    if let Some(thinking) = payload.chat_thinking {
+        updates.push((
+            "DIORAMA_CHAT_THINKING".to_string(),
+            thinking.then(|| "on".to_string()),
+        ));
+    }
     let existing = fs::read_to_string(&env_path).unwrap_or_default();
     let merged = dio_app::config::EnvConf::merge(&existing, &updates);
     write_env_conf(&env_path, &merged)?;
@@ -2453,6 +2541,7 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
             dio_app::endpoints::Lane::Director => keys.director = credential,
             dio_app::endpoints::Lane::State => keys.state = credential,
             dio_app::endpoints::Lane::Card => keys.card = credential,
+            dio_app::endpoints::Lane::Portrait => keys.portrait = credential,
         }
     }
     save_keys(&keys)
@@ -11619,6 +11708,7 @@ mod key_file_tests {
             director: None,
             state: None,
             card: None,
+            portrait: None,
         }
     }
 
@@ -11769,6 +11859,7 @@ mod settings_secret_tests {
             director: Some("sk-director-真实的假密钥-0003".to_string()),
             state: Some("sk-state-真实的假密钥-0004".to_string()),
             card: Some("sk-card-真实的假密钥-0005".to_string()),
+            portrait: Some("sk-portrait-真实的假密钥-0006".to_string()),
         };
         save_keys_to(&path, &keys).expect("写入临时 keys.toml");
         path
@@ -11797,6 +11888,11 @@ mod settings_secret_tests {
             ),
             ("state", &settings.state_api_key, settings.state_key_set),
             ("card", &settings.card_api_key, settings.card_key_set),
+            (
+                "portrait",
+                &settings.portrait_api_key,
+                settings.portrait_key_set,
+            ),
         ] {
             assert_eq!(value, MASKED_KEY, "{label} 配好了就必须回掩码");
             assert!(is_set, "{label} 的 *_key_set 必须为真");
@@ -11896,6 +11992,11 @@ mod settings_secret_tests {
             ),
             ("state", &settings.state_api_key, settings.state_key_set),
             ("card", &settings.card_api_key, settings.card_key_set),
+            (
+                "portrait",
+                &settings.portrait_api_key,
+                settings.portrait_key_set,
+            ),
         ] {
             assert!(
                 value.is_empty() || value == MASKED_KEY,
@@ -12036,6 +12137,8 @@ mod settings_secret_tests {
         assert!(!settings.card_tool_enabled);
         assert_eq!(settings.portrait_endpoint, "http://127.0.0.1:8188");
         assert_eq!(settings.portrait_workflow, "/workflows/portrait.json");
+        // 有地址没类型：立绘一路之前的配置，只可能是 ComfyUI。
+        assert_eq!(settings.portrait_kind, "comfyui");
         assert_eq!(settings.max_tool_iterations, 9);
         assert_eq!(settings.director_max_retries, 7);
         assert_eq!(settings.max_tool_calls_per_iteration, 6);
@@ -12050,6 +12153,32 @@ mod settings_secret_tests {
         assert_eq!(settings.history_records_per_turn, 7);
         assert_eq!(settings.reply_order, "natural");
         assert_eq!(settings.world_name, "云隐剑冢");
+    }
+
+    /// 立绘一路的四项从 env.conf 读回来；没有地址时类型是空串。
+    #[test]
+    fn the_portrait_lane_reads_back_from_env_conf() {
+        let settings = settings_from(
+            KeysToml {
+                portrait: Some("sk-portrait".to_string()),
+                ..KeysToml::default()
+            },
+            vec![
+                ("DIORAMA_PORTRAIT_ENDPOINT".into(), "http://127.0.0.1:7860".into()),
+                ("DIORAMA_PORTRAIT_KIND".into(), "sdwebui".into()),
+                ("DIORAMA_PORTRAIT_MODEL".into(), "anything-v5".into()),
+                ("DIORAMA_PORTRAIT_TIMEOUT_SECS".into(), "240".into()),
+            ],
+        );
+        assert_eq!(settings.portrait_kind, "sdwebui");
+        assert_eq!(settings.portrait_model, "anything-v5");
+        assert_eq!(settings.portrait_timeout_secs, Some(240));
+        assert_eq!(settings.portrait_api_key, MASKED_KEY);
+        assert!(settings.portrait_key_set);
+
+        let unset = settings_from(KeysToml::default(), Vec::new());
+        assert_eq!(unset.portrait_kind, "");
+        assert!(!unset.portrait_key_set);
     }
 
     /// 接线之后这些值真的会被消费：state 作业第一次失败就 park、工具循环
