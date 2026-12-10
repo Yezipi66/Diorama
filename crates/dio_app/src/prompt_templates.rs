@@ -212,12 +212,59 @@ gender 只能写 female、male、neutral、unspecified。
     ],
 };
 
+/// AI 建世界的系统提示。`{%answers%}` 是问卷与追问的回答，`{%follow_up%}` 说明
+/// 本次能不能追问。走角色卡通道：同属「从无到有写一份设定」的活。
+pub const WORLD_PLAN_SYSTEM: TemplateSpec = TemplateSpec {
+    id: "world_plan_system",
+    title: "AI 建世界",
+    builtin: r#"你是桌面 RPG 的世界策划。根据作者填写的问卷，用中文为一个**全新的世界**写一份开局方案：世界名、出场角色、场景树、设定集。
+
+## 作者的问卷
+{%answers%}
+
+空着的问题表示作者没有想法，由你补全；全部空着时，自由发挥一个完整、有趣、能立刻开始游玩的世界。作者写了的内容优先，不要违背。
+
+## 可用的只读工具
+- character_library：现有角色卡（id、名字、物种、身份，以及是否玩家卡）。
+- world_list：以前建过的世界（id 与标题）。
+- world_detail：某个旧世界的设定集与场景树，参数 world_id。
+新世界不要照抄旧世界；读旧世界只为避免重复、或沿用作者明显偏好的风格。
+现有角色卡契合新世界时优先复用：在角色里填 existing_id（必须来自 character_library）。玩家角色只能复用玩家卡（id 以 user_ 开头）。
+
+## 方案要求
+- world_name：不超过 20 个字。
+- characters：2–6 名为宜，最多 8 名；恰好一名 is_player=true（玩家扮演的角色）。每名写 name、intent（一句话说明此人是谁、性格与在故事里的作用，用于之后生成角色卡）、importance（one_shot / minor / major / protagonist）、可选 species、可选 location（出场地点，写场景路径）。
+- scenes：场景路径列表，用「/」分隔，最多四层：界/域/场/处，例如「人界/雾港/码头/灯塔下」。5–15 个节点为宜，最多 24 个。
+- lore：设定集，按章组织，每章若干条目（name、content、keys 关键词数组）。1–4 章、每章 2–6 条为宜。
+{%follow_up%}
+
+## 完成方式
+最后调用 submit_world_plan 恰好一次，提交完整方案；字段不合法时会被退回并说明原因，可修正后再调一次。参数直接作为字段填写，不要再包成字符串。
+
+## 文本工具协议（无法原生调用工具时）
+在回复中单独一行输出 JSON 调用工具，然后停止生成：
+{"tool": "工具名", "args": {...参数...}}"#,
+    slots: &[
+        Slot {
+            name: "answers",
+            carries: "问卷与追问的回答",
+            if_missing: "模型看不到作者想要的世界，只能凭空编一个。",
+        },
+        Slot {
+            name: "follow_up",
+            carries: "本次是否允许追问",
+            if_missing: "模型不知道能不能追问，可能在作者关掉追问时仍然提问，或在该问时硬猜。",
+        },
+    ],
+};
+
 /// 车卡、导演、状态与对话四个通道的模板。写入通道仍由 `dio_llm` 提供。
 pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &CHAT_ROLE_CONTRACT,
     &DIRECTOR_SYSTEM,
     &STATE_SYSTEM,
     &CARD_SYSTEM,
+    &WORLD_PLAN_SYSTEM,
 ];
 
 /// Every rewritable prompt, in the order the settings page shows them.
@@ -228,6 +275,7 @@ pub fn all() -> Vec<&'static TemplateSpec> {
     prompts.push(&STATE_SYSTEM);
     prompts.extend(dio_llm::prompt::TEMPLATES.iter().copied());
     prompts.push(&CARD_SYSTEM);
+    prompts.push(&WORLD_PLAN_SYSTEM);
     prompts
 }
 
@@ -240,6 +288,8 @@ pub fn lane_of(id: &str) -> Option<&'static str> {
         "state_system" => Some("state"),
         "write_judge" => Some("write"),
         "card_system" => Some("card"),
+        // AI 建世界走角色卡通道（`Role::card`），提示词也挂在那条通道下面。
+        "world_plan_system" => Some("card"),
         _ => None,
     }
 }

@@ -88,6 +88,23 @@ function policyLabel(policy: string): string {
   return policy;
 }
 
+/**
+ * 打开页面时立即要做的一件事（从新建世界向导进来时用）。
+ *
+ * `manual`：开一张空白新卡，与左栏「+ 新建角色」相同。
+ * `generate`：打开「生成角色」对话框，按给定值预填；生成仍要作者点。
+ */
+export type CharacterManagerInitialAction =
+  | { mode: "manual" }
+  | {
+      mode: "generate";
+      kind: "character" | "user";
+      intent?: string;
+      nameHint?: string;
+      speciesHint?: string;
+      importance?: (typeof GEN_IMPORTANCE_OPTIONS)[number]["value"];
+    };
+
 export interface CharacterManagerProps {
   sessionId: string | null;
   onClose: () => void;
@@ -102,6 +119,8 @@ export interface CharacterManagerProps {
   onSelect: (id: string | null) => void;
   /** 从叙事流的提案横幅进来时直接打开提案面板。 */
   initialProposalsOpen?: boolean;
+  /** 打开时立即开新卡或打开「生成角色」对话框。只在挂载（及动作对象变化）时执行。 */
+  initialAction?: CharacterManagerInitialAction | null;
 }
 
 // ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
@@ -230,7 +249,7 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
   return field.read(card);
 }
 
-export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false }: CharacterManagerProps) {
+export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false, initialAction = null }: CharacterManagerProps) {
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
   const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
@@ -565,6 +584,66 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     setPortraitDirty(false);
     portraitSaveRef.current = null;
   }, [selectedId]);
+
+  // 新建空白卡：左栏「+ 新建角色」与向导的 `initialAction: manual` 共用。
+  const startNewCharacter = () => {
+    // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
+    if (listDrawer.phone) {
+      listDrawer.hide();
+      toast.success("已新建角色，填写后点保存。");
+    }
+    // 创建内存草稿，不落盘。
+    // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
+    // 绝不写盘；点「保存」时才调 create_character 由后端 mint 真实 id。
+    // 导入同理：必须走保存（mint），不能直接写文件，否则会和 mint 撞号。
+    const draft: CharacterCardData = {
+      schema_version: "v2",
+      character_id: `draft-${Math.random().toString(36).slice(2, 10)}`,
+      core: {
+        name: "未命名",
+        species: "human",
+        core_identity: "",
+        core_personality: [],
+        core_principles: [],
+        role_anchors: [],
+        long_term_goals: [],
+        gender: "unspecified",
+      },
+      cold_start: null,
+      adaptive_interface: {},
+      extensions: {},
+    };
+    setCardData(draft);
+    setIsDraft(true);
+    setEditing(true);
+    const values: Record<string, string> = {};
+    for (const f of CARD_FIELDS) values[f.path] = readFieldValue(draft, f);
+    setFieldValues(values);
+    setDiff([]);
+    setActiveTab("card");
+  };
+  const startNewRef = useRef(startNewCharacter);
+  startNewRef.current = startNewCharacter;
+
+  // 从向导进来：开新卡或打开「生成角色」对话框。放在「换人」清空之后，
+  // 挂载时同一批 effect 里先清空、再开新卡，草稿不会被清掉。
+  // 依赖只有动作对象本身：开新卡的函数走 ref，避免每次渲染重开一张。
+  useEffect(() => {
+    if (!initialAction) return;
+    if (initialAction.mode === "manual") {
+      startNewRef.current();
+      return;
+    }
+    setGenForm({
+      intent: initialAction.intent ?? "",
+      importance: initialAction.importance ?? (initialAction.kind === "user" ? "protagonist" : "minor"),
+      nameHint: initialAction.nameHint ?? "",
+      speciesHint: initialAction.speciesHint ?? "",
+      kind: initialAction.kind,
+    });
+    setGenError(null);
+    setGenFormOpen(true);
+  }, [initialAction]);
 
   // 加载选中角色的卡片 + 已落盘的立绘（卡目录为主，localStorage 旧副本一次性搬进来）
   useEffect(() => {
@@ -1144,42 +1223,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
-                onClick={() => {
-                  // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
-                  if (listDrawer.phone) {
-                    listDrawer.hide();
-                    toast.success("已新建角色，填写后点保存。");
-                  }
-                  // 创建内存草稿，不落盘。
-                  // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
-                  // 绝不写盘；点「保存」时才调 create_character 由后端 mint 真实 id。
-                  // 导入同理：必须走保存（mint），不能直接写文件，否则会和 mint 撞号。
-                  const draft: CharacterCardData = {
-                    schema_version: "v2",
-                    character_id: `draft-${Math.random().toString(36).slice(2, 10)}`,
-                    core: {
-                      name: "未命名",
-                      species: "human",
-                      core_identity: "",
-                      core_personality: [],
-                      core_principles: [],
-                      role_anchors: [],
-                      long_term_goals: [],
-                      gender: "unspecified",
-                    },
-                    cold_start: null,
-                    adaptive_interface: {},
-                    extensions: {},
-                  };
-                  setCardData(draft);
-                  setIsDraft(true);
-                  setEditing(true);
-                  const values: Record<string, string> = {};
-                  for (const f of CARD_FIELDS) values[f.path] = readFieldValue(draft, f);
-                  setFieldValues(values);
-                  setDiff([]);
-                  setActiveTab("card");
-                }}
+                onClick={startNewCharacter}
               >
                 + 新建角色
               </button>
