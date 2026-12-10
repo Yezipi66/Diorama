@@ -145,7 +145,7 @@ describe("整轮说完后的两个图标", () => {
     const { getByLabelText, queryByLabelText, queryByText } = render(
       <NarrativeStream sessionId="s1" running={true} />,
     );
-    const button = await waitFor(() => getByLabelText("重新生成这一轮"));
+    const button = await waitFor(() => getByLabelText("重新生成回复"));
     expect(queryByLabelText("修改这句台词")).toBeNull();
     fireEvent.click(button);
     await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/retry"));

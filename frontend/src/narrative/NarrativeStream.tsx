@@ -345,10 +345,10 @@ export function ReplayActions({
       </button>
       <button
         type="button"
-        aria-label={unanswered ? "重新生成这一轮" : "修改这句台词"}
+        aria-label={unanswered ? "重新生成回复" : "修改这句台词"}
         title={
           unanswered
-            ? "重新生成这一轮：这一轮没有拿到回复，用同一句话再要一次"
+            ? "重新生成回复：最近一次没有拿到回复，用同一句话再要一次"
             : "修改这句台词：生成几句候选，选一句替换（用户回合不变）"
         }
         onClick={onRewrite}

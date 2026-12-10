@@ -2764,7 +2764,7 @@ function MemoryPanel({ sessionId, characterId }: { sessionId: string; characterI
         {items === null ? (
           <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>正在读取记忆…</p>
         ) : items.length === 0 && !error ? (
-          <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>这个世界里还没有TA的记忆。</p>
+          <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>当前世界里还没有TA的记忆。</p>
         ) : (
           <ul style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {items.map((m) => (
@@ -2807,7 +2807,7 @@ function MemoryPanel({ sessionId, characterId }: { sessionId: string; characterI
                       ) : null}
                     </p>
                     <button
-                      aria-label="修改这条记忆"
+                      aria-label="修改记忆"
                       className="cm-btn shrink-0"
                       style={{ padding: "4px 8px", fontSize: 12 }}
                       onClick={() => {
@@ -2818,7 +2818,7 @@ function MemoryPanel({ sessionId, characterId }: { sessionId: string; characterI
                       修改
                     </button>
                     <button
-                      aria-label="删除这条记忆"
+                      aria-label="删除记忆"
                       className="cm-btn shrink-0"
                       style={{ padding: "4px 8px", fontSize: 12 }}
                       onClick={() => setConfirmDelete(m)}
@@ -2859,7 +2859,7 @@ function MemoryPanel({ sessionId, characterId }: { sessionId: string; characterI
       <AlertDialog open={confirmDelete !== null} onOpenChange={(open) => !open && setConfirmDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除这条记忆？</AlertDialogTitle>
+            <AlertDialogTitle>删除记忆</AlertDialogTitle>
             <AlertDialogDescription>{confirmDelete?.content}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
