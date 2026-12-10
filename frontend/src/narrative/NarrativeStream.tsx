@@ -14,7 +14,17 @@ import { exitNotice } from "./exitNotice";
 import { copyText, MessageMenu, type MenuPoint } from "./MessageActions";
 import type { MessageActionHooks } from "./TurnGroup";
 import type { Message } from "../types/Message";
-import { editLineText, replaceReplyText, replyCandidates, switchTurnVersion, turnVersions } from "../api";
+import {
+  editLineText,
+  getWorldBackground,
+  replaceReplyText,
+  replyCandidates,
+  switchTurnVersion,
+  turnVersions,
+  WORLD_BACKGROUND_CHANGED,
+} from "../api";
+import { CreateChapterDialog, SummaryDialog } from "../world/ChapterDialogs";
+import type { ChapterDto } from "../api";
 import { rosterName } from "../utils/roster";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
@@ -74,6 +84,34 @@ export function NarrativeStream({
   // 提案出现时这一回合停在半空；只有引擎重新报告回合开始才解除暂停。
   // 事件里的 id 只用于定位，面板始终从 `.pending/` 读正本。
   const [heldProposal, setHeldProposal] = useState<CardProposalEvent | null>(null);
+  // 世界背景（世界管理里设的），也是聊天区的背景。
+  const [background, setBackground] = useState("");
+  // 多选后「建章节」：所选发言 → 建章节对话框 → 建好后直接预填摘要。
+  const [chapterTurns, setChapterTurns] = useState<string[] | null>(null);
+  const [summaryChapter, setSummaryChapter] = useState<ChapterDto | null>(null);
+  useEffect(() => {
+    if (!sessionId) {
+      setBackground("");
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void Promise.resolve()
+        .then(() => getWorldBackground(sessionId))
+        .then((url) => !cancelled && setBackground(url ?? ""))
+        .catch(() => !cancelled && setBackground(""));
+    };
+    load();
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ sessionId?: string }>).detail;
+      if (!detail?.sessionId || detail.sessionId === sessionId) load();
+    };
+    window.addEventListener(WORLD_BACKGROUND_CHANGED, onChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(WORLD_BACKGROUND_CHANGED, onChange);
+    };
+  }, [sessionId]);
 
   // 事件接线：新消息、轮到谁、世界状态。
   useTauriEvent<ChatOutputEvent>("chat-output", (event) => {
@@ -254,7 +292,23 @@ export function NarrativeStream({
   const canRewrite = canReplay && (lastRoundUnanswered || lastReply !== null);
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden">
+    <div
+      className="relative isolate flex-1 flex flex-col overflow-hidden"
+      data-slot="narrative-stream"
+      data-has-background={background ? "true" : undefined}
+    >
+      {background ? (
+        <div
+          aria-hidden
+          data-slot="world-background"
+          className="pointer-events-none absolute inset-0 -z-10"
+          style={{
+            backgroundImage: `linear-gradient(color-mix(in srgb, var(--background) 78%, transparent), color-mix(in srgb, var(--background) 88%, transparent)), url(${background})`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+          }}
+        />
+      ) : null}
       {stream.error ? (
         <div
           role="alert"
@@ -427,10 +481,46 @@ export function NarrativeStream({
           >
             复制所选
           </Button>
+          {sessionId ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedMessages.length === 0}
+              onClick={() =>
+                setChapterTurns(
+                  selectedMessages.map((m) => m.turn_id).filter((id): id is string => Boolean(id)),
+                )
+              }
+            >
+              建章节
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
             退出多选
           </Button>
         </div>
+      ) : null}
+
+      {chapterTurns && sessionId ? (
+        <CreateChapterDialog
+          sessionId={sessionId}
+          turnIds={chapterTurns}
+          onClose={() => setChapterTurns(null)}
+          onCreated={(made) => {
+            setChapterTurns(null);
+            setSelected(null);
+            toast.success(`已建「${made.title}」，收进世界管理的故事书`);
+            setSummaryChapter(made);
+          }}
+        />
+      ) : null}
+      {summaryChapter ? (
+        <SummaryDialog
+          chapter={summaryChapter}
+          prefill
+          onClose={() => setSummaryChapter(null)}
+          onSaved={() => setSummaryChapter(null)}
+        />
       ) : null}
 
       {heldProposal && onOpenProposals ? (

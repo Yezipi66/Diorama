@@ -688,7 +688,9 @@ pub struct Settings {
     /// rather than clamped — a zero threshold is not a backstop, it is the main
     /// path this was moved out of the way for.
     ///
-    /// Defaults to [`crate::self_write_counter::SELF_WRITE_ROUNDS`].
+    /// Defaults to the context window ([`DEFAULT_HISTORY_WINDOW`], or the
+    /// configured `history_window` when only that is set): a stretch of talk
+    /// is written down before it slides out of the window.
     pub self_write_rounds: u32,
     /// The first user turn on which a character is offered
     /// `set_own_role_anchors`.
@@ -848,7 +850,8 @@ impl Default for Settings {
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             history_window: DEFAULT_HISTORY_WINDOW,
             history_records_per_turn: DEFAULT_HISTORY_RECORDS_PER_TURN,
-            self_write_rounds: crate::self_write_counter::SELF_WRITE_ROUNDS as u32,
+            // 默认与上下文窗口一致（2026-12-11 所有者裁决）。
+            self_write_rounds: DEFAULT_HISTORY_WINDOW as u32,
             hard_cap: crate::multi_char::DEFAULT_HARD_CAP,
             decay_factor: crate::multi_char::DEFAULT_DECAY_FACTOR,
             semantic_recall_threshold: DEFAULT_SEMANTIC_RECALL_THRESHOLD,
@@ -1009,9 +1012,16 @@ impl Settings {
             // threshold above gives: clamping would make a typo schedule an
             // extraction on every round, which is the cadence this setting
             // exists to move away from.
+            // 没设（或设成 0）时跟着上下文窗口走：一段话滑出窗口之前，说过它的
+            // 角色至少写过一次记忆。窗口也是 0（对照组）时退回内置默认。
             self_write_rounds: var(ENV_SELF_WRITE_ROUNDS)
                 .and_then(|s| s.parse::<u32>().ok())
                 .filter(|n| *n > 0)
+                .or_else(|| {
+                    var(ENV_HISTORY_WINDOW)
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .filter(|n| *n > 0)
+                })
                 .unwrap_or(d.self_write_rounds),
             // No `filter(|n| *n > 0)` here, unlike the two thresholds above.
             // For those, zero is a busy loop. For this one, zero is the plain
@@ -1575,7 +1585,7 @@ mod tests {
     fn the_default_self_write_rounds_is_the_documented_one() {
         assert_eq!(
             Settings::default().self_write_rounds as usize,
-            crate::self_write_counter::SELF_WRITE_ROUNDS
+            DEFAULT_HISTORY_WINDOW
         );
     }
 

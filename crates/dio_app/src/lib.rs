@@ -57,6 +57,8 @@ use std::fmt;
 use dio_core::session::CharacterId;
 
 pub mod bg_jobs;
+pub mod chapter_book;
+pub mod memory_merge;
 pub mod card_apply;
 pub mod card_gen;
 pub mod card_gen_handler;

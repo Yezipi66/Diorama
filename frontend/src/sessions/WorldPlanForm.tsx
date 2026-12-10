@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Label } from "../components/ui/label";
@@ -13,7 +13,7 @@ import {
  * 「AI 创建世界」的问卷。
  *
  * 一张预设问卷，每题都可以留空，全空也能提交（由 AI 自由发挥）。追问是可选的、
- * 默认关闭：每轮追问多一次模型调用。打开时后端最多追问两轮；作者可以随时
+ * 默认关闭：每轮追问多一次模型调用。开关与次数存在本机，下次沿用；作者可以随时
  * 跳过追问直接生成。提交后模型读角色库与旧世界（只读），交回一份方案，
  * 由外层回填到向导草稿里逐步检查。
  *
@@ -58,6 +58,37 @@ export function explainPlanError(raw: string): string {
   return `生成世界方案失败：${text}`;
 }
 
+/** 追问开关与次数存在本机（localStorage），下次打开向导沿用。 */
+export const FOLLOW_UP_STORAGE_KEY = "dio.worldPlan.followUp";
+
+interface StoredFollowUp {
+  allow: boolean;
+  rounds: number;
+}
+
+export function loadFollowUpPrefs(): StoredFollowUp {
+  try {
+    const raw = window.localStorage.getItem(FOLLOW_UP_STORAGE_KEY);
+    if (!raw) return { allow: false, rounds: MAX_FOLLOW_UP_ROUNDS };
+    const parsed = JSON.parse(raw) as Partial<StoredFollowUp>;
+    const rounds = Number(parsed.rounds);
+    return {
+      allow: parsed.allow === true,
+      rounds: Number.isInteger(rounds) && rounds >= 1 ? rounds : MAX_FOLLOW_UP_ROUNDS,
+    };
+  } catch {
+    return { allow: false, rounds: MAX_FOLLOW_UP_ROUNDS };
+  }
+}
+
+function saveFollowUpPrefs(prefs: StoredFollowUp): void {
+  try {
+    window.localStorage.setItem(FOLLOW_UP_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // 存不下（隐私模式、配额满）不影响本次使用。
+  }
+}
+
 export function WorldPlanForm({
   cardsDir,
   answers,
@@ -65,11 +96,15 @@ export function WorldPlanForm({
   onPlan,
   onCancel,
 }: WorldPlanFormProps) {
-  const [allowFollowUp, setAllowFollowUp] = useState(false);
+  const [stored] = useState(loadFollowUpPrefs);
+  const [allowFollowUp, setAllowFollowUp] = useState(stored.allow);
   /** 输入框里的原文；不设上限，按预算与上下文由作者决定。 */
-  const [roundsText, setRoundsText] = useState(String(MAX_FOLLOW_UP_ROUNDS));
+  const [roundsText, setRoundsText] = useState(String(stored.rounds));
   const parsedRounds = Number.parseInt(roundsText, 10);
   const followUpRounds = Number.isFinite(parsedRounds) && parsedRounds >= 1 ? parsedRounds : MAX_FOLLOW_UP_ROUNDS;
+  useEffect(() => {
+    saveFollowUpPrefs({ allow: allowFollowUp, rounds: followUpRounds });
+  }, [allowFollowUp, followUpRounds]);
   /** 已答过的追问轮。 */
   const [rounds, setRounds] = useState<WorldPlanQuestionAnswerDto[][]>([]);
   /** 当前待答的追问；null = 没有在追问。 */

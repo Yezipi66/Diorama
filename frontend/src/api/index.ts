@@ -1452,6 +1452,177 @@ export async function deleteMemory(memoryId: string): Promise<void> {
   return invoke("delete_memory", { memoryId });
 }
 
+// ─── 世界管理：章节、故事书、章节记忆、世界背景 ───
+
+/** 章节层级：1 章，2 节，3 小节。 */
+export type ChapterLevel = 1 | 2 | 3;
+
+export interface ChapterDto {
+  id: string;
+  level: ChapterLevel;
+  /** 上级章节 id；章为空串。 */
+  parent: string;
+  title: string;
+  summary: string;
+  /** 现在读到的每句话（现行版本），按故事顺序。 */
+  turn_ids: string[];
+  first_seq: number | null;
+  /** 摘要保存之后原文变过。 */
+  summary_stale: boolean;
+  /** 记忆写入之后原文变过。 */
+  memory_stale: boolean;
+  has_memories: boolean;
+  /** 出场角色（含玩家）。 */
+  cast: string[];
+}
+
+export interface ChapterLineDto {
+  turn_id: string;
+  seq: number;
+  speaker: string;
+  name: string | null;
+  body: string;
+}
+
+export interface UnifiedDraftDto {
+  character_id: string;
+  name: string | null;
+  body: string;
+  updates_existing: boolean;
+}
+
+export interface ChapterWriteDto {
+  character_id: string;
+  created: string[];
+  updated: string[];
+}
+
+export interface ChapterMemorySourceDto {
+  memory_id: string;
+  chapter_id: string;
+  character_id: string;
+  mode: "each" | "unified";
+  include_private: boolean;
+}
+
+export async function listChapters(sessionId: string): Promise<ChapterDto[]> {
+  return invoke<ChapterDto[]>("list_chapters", { sessionId });
+}
+
+export async function createChapter(
+  sessionId: string,
+  level: ChapterLevel,
+  parent: string,
+  title: string,
+  turnIds: string[],
+): Promise<string> {
+  return invoke<string>("create_chapter", { sessionId, level, parent, title, turnIds });
+}
+
+export async function renameChapter(chapterId: string, title: string): Promise<void> {
+  return invoke("rename_chapter", { chapterId, title });
+}
+
+export async function setChapterTurns(chapterId: string, turnIds: string[]): Promise<void> {
+  return invoke("set_chapter_turns", { chapterId, turnIds });
+}
+
+export async function deleteChapter(chapterId: string): Promise<void> {
+  return invoke("delete_chapter", { chapterId });
+}
+
+export async function chapterLines(chapterId: string): Promise<ChapterLineDto[]> {
+  return invoke<ChapterLineDto[]>("chapter_lines", { chapterId });
+}
+
+/** 一个角色在这些章节里参与过的话；`chapterIds` 为空 = 所有章。 */
+export async function characterChapterLines(
+  sessionId: string,
+  characterId: string,
+  chapterIds: string[] = [],
+): Promise<ChapterLineDto[]> {
+  return invoke<ChapterLineDto[]>("character_chapter_lines", { sessionId, characterId, chapterIds });
+}
+
+/** AI 预填摘要，不保存。 */
+export async function draftChapterSummary(chapterId: string): Promise<string> {
+  return invoke<string>("draft_chapter_summary", { chapterId });
+}
+
+export async function saveChapterSummary(chapterId: string, summary: string): Promise<void> {
+  return invoke("save_chapter_summary", { chapterId, summary });
+}
+
+/** AI 预填统一写入（上帝视角），每个角色一条，不保存。 */
+export async function draftUnifiedMemories(
+  chapterId: string,
+  characterIds: string[],
+  includePrivate: boolean,
+): Promise<UnifiedDraftDto[]> {
+  return invoke<UnifiedDraftDto[]>("draft_unified_memories", { chapterId, characterIds, includePrivate });
+}
+
+export async function saveUnifiedMemories(
+  chapterId: string,
+  items: { character_id: string; body: string }[],
+  includePrivate: boolean,
+): Promise<ChapterWriteDto[]> {
+  return invoke<ChapterWriteDto[]>("save_unified_memories", { chapterId, items, includePrivate });
+}
+
+export interface EachDraftItemDto {
+  body: string;
+  /** 要更新的旧记忆；空 = 新写一条。 */
+  target_memory_id: string | null;
+  target_body: string | null;
+  cite_turn_ids: string[];
+}
+
+export interface EachDraftDto {
+  character_id: string;
+  name: string | null;
+  items: EachDraftItemDto[];
+}
+
+/** 分视角预填：每个角色按自己的视角提取，标出要更新的旧记忆。不保存。 */
+export async function draftChapterEach(chapterId: string, characterIds: string[]): Promise<EachDraftDto[]> {
+  return invoke<EachDraftDto[]>("draft_chapter_each", { chapterId, characterIds });
+}
+
+/** 保存确认过的分视角记忆。 */
+export async function saveChapterEach(
+  chapterId: string,
+  items: { character_id: string; body: string; target_memory_id: string | null; cite_turn_ids: string[] }[],
+): Promise<ChapterWriteDto[]> {
+  return invoke<ChapterWriteDto[]>("save_chapter_each", { chapterId, items });
+}
+
+export async function chapterMemorySources(
+  sessionId: string,
+  characterId?: string | null,
+): Promise<ChapterMemorySourceDto[]> {
+  return invoke<ChapterMemorySourceDto[]>("chapter_memory_sources", {
+    sessionId,
+    characterId: characterId ?? null,
+  });
+}
+
+/** 批量删除统一记忆（软删）；混进非统一记忆整批拒绝。 */
+export async function deleteUnifiedMemories(sessionId: string, memoryIds: string[]): Promise<number> {
+  return invoke<number>("delete_unified_memories", { sessionId, memoryIds });
+}
+
+export async function getWorldBackground(sessionId: string): Promise<string> {
+  return invoke<string>("get_world_background", { sessionId });
+}
+
+export async function setWorldBackground(sessionId: string, background: string): Promise<void> {
+  return invoke("set_world_background", { sessionId, background });
+}
+
+/** 世界背景改了：聊天区据此重读。 */
+export const WORLD_BACKGROUND_CHANGED = "dio:world-background-changed";
+
 // ─── 队列/后台 ───
 
 export async function getHeartbeat(): Promise<unknown> {

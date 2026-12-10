@@ -1128,7 +1128,7 @@ impl Default for AppSettings {
             hard_cap: 8,
             decay_factor: 0.7,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
-            self_write_rounds: dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32,
+            self_write_rounds: dio_app::config::DEFAULT_HISTORY_WINDOW as u32,
             role_anchor_unlock_turn: dio_app::config::DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             history_window: dio_app::config::DEFAULT_HISTORY_WINDOW as u32,
             history_records_per_turn: dio_app::config::DEFAULT_HISTORY_RECORDS_PER_TURN as u32,
@@ -1999,11 +1999,18 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         // backstop run on every user round, which is the busy loop the runtime
         // refuses. Persisting it would leave a number in env.conf that the next
         // launch ignores.
+        //  没设时跟着上下文窗口走（与 `Settings::from_lookup` 同一条规则）。
         self_write_rounds: get_env("DIORAMA_SELF_WRITE_ROUNDS")
             .parse::<u32>()
             .ok()
             .filter(|n| *n > 0)
-            .unwrap_or(dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32),
+            .or_else(|| {
+                get_env("DIORAMA_HISTORY_WINDOW")
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+            })
+            .unwrap_or(dio_app::config::DEFAULT_HISTORY_WINDOW as u32),
         // ⭐ No `filter(|n| *n > 0)`, unlike the threshold above: zero here is
         // the plain meaning of "do not wait", and it is the only way to reach
         // the tool without typing fifty exchanges. The box offers it; the
@@ -2236,7 +2243,8 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 
     // ⭐ Guarded at zero, like the two thresholds above: the runtime ignores
     // zero rather than running the backstop every user round.
-    if settings.self_write_rounds > 0 {
+    //  与上下文窗口相同就不写：不写才会继续跟着窗口变。
+    if settings.self_write_rounds > 0 && settings.self_write_rounds != settings.history_window {
         collect_env_update(&mut updates,
             "DIORAMA_SELF_WRITE_ROUNDS", Some(&settings.self_write_rounds.to_string()));
     } else {
@@ -8109,6 +8117,520 @@ fn switch_turn_version(
     })
 }
 
+// ─── 世界管理：章节、故事书、章节记忆、世界背景（批次 C） ───
+
+/// 世界管理的落点：与设定集同一条规则（有在跑的世界用它的库，否则默认库）。
+/// 章节与背景都带着世界 id，不依赖「哪一局在跑」。
+fn world_store_for(
+    state: &AppState,
+) -> Result<(dio_store::SqliteCharacterMemoryRepository, PathBuf), String> {
+    read_store_for(state)
+}
+
+/// 一组 id 的名字表（占位符要名字）。读不到卡的不放进去。
+fn cast_names_for(cards_dir: &std::path::Path, ids: &[dio_core::session::CharacterId]) -> dio_core::placeholder::CastNames {
+    dio_core::placeholder::CastNames::of(
+        ids.iter()
+            .filter_map(|id| character_name(cards_dir, id.as_str()).map(|n| (id.clone(), n))),
+    )
+}
+
+#[derive(serde::Serialize)]
+struct ChapterDto {
+    id: String,
+    level: i64,
+    parent: String,
+    title: String,
+    summary: String,
+    turn_ids: Vec<String>,
+    first_seq: Option<i64>,
+    summary_stale: bool,
+    memory_stale: bool,
+    has_memories: bool,
+    cast: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+struct ChapterLineDto {
+    turn_id: String,
+    seq: i64,
+    speaker: String,
+    name: Option<String>,
+    body: String,
+}
+
+fn line_dto(cards_dir: &std::path::Path, l: dio_store::ChapterLine) -> ChapterLineDto {
+    ChapterLineDto {
+        turn_id: l.turn.as_str().to_owned(),
+        seq: l.seq,
+        name: character_name(cards_dir, l.speaker.as_str()),
+        speaker: l.speaker.as_str().to_owned(),
+        body: l.body,
+    }
+}
+
+fn level_of(level: i64) -> Result<dio_store::ChapterLevel, String> {
+    dio_store::ChapterLevel::from_i64(level).ok_or_else(|| format!("层级只有 1–3，收到 {level}"))
+}
+
+/// 一个世界的全部章节（树序），带出场角色。
+#[tauri::command]
+fn list_chapters(state: tauri::State<'_, AppState>, session_id: String) -> Result<Vec<ChapterDto>, String> {
+    let (repo, _cards) = world_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    let chapters = repo.list_chapters(&session).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(chapters.len());
+    for c in chapters {
+        let cast = repo
+            .chapter_cast(&c.id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|id| id.as_str().to_owned())
+            .collect();
+        out.push(ChapterDto {
+            level: c.level.as_i64(),
+            parent: c.parent,
+            title: c.title,
+            summary: c.summary,
+            turn_ids: c.turns.iter().map(|t| t.as_str().to_owned()).collect(),
+            first_seq: c.first_seq,
+            summary_stale: c.summary_stale,
+            memory_stale: c.memory_stale,
+            has_memories: c.has_memories,
+            cast,
+            id: c.id,
+        });
+    }
+    Ok(out)
+}
+
+/// 用多选的消息建一个章 / 节 / 小节。
+#[tauri::command]
+fn create_chapter(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    level: i64,
+    parent: String,
+    title: String,
+    turn_ids: Vec<String>,
+) -> Result<String, String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    let turns: Vec<dio_core::transcript::TurnId> =
+        turn_ids.into_iter().map(dio_core::transcript::TurnId::new).collect();
+    repo.create_chapter(
+        &dio_core::session::SessionId::new(session_id),
+        level_of(level)?,
+        &parent,
+        &title,
+        &turns,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_chapter(state: tauri::State<'_, AppState>, chapter_id: String, title: String) -> Result<(), String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    repo.rename_chapter(&chapter_id, &title).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_chapter_turns(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    turn_ids: Vec<String>,
+) -> Result<(), String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    let turns: Vec<dio_core::transcript::TurnId> =
+        turn_ids.into_iter().map(dio_core::transcript::TurnId::new).collect();
+    repo.set_chapter_turns(&chapter_id, &turns).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_chapter(state: tauri::State<'_, AppState>, chapter_id: String) -> Result<(), String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    repo.delete_chapter(&chapter_id).map_err(|e| e.to_string())
+}
+
+/// 一章现在的原文。
+#[tauri::command]
+fn chapter_lines(state: tauri::State<'_, AppState>, chapter_id: String) -> Result<Vec<ChapterLineDto>, String> {
+    let (repo, cards) = world_store_for(&state)?;
+    Ok(repo
+        .chapter_lines(&chapter_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|l| line_dto(&cards, l))
+        .collect())
+}
+
+/// 点角色：TA 在这些章节里参与过的话。`chapter_ids` 为空 = 所有章。
+#[tauri::command]
+fn character_chapter_lines(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    character_id: String,
+    chapter_ids: Vec<String>,
+) -> Result<Vec<ChapterLineDto>, String> {
+    let (repo, cards) = world_store_for(&state)?;
+    Ok(repo
+        .character_lines(
+            &dio_core::session::SessionId::new(session_id),
+            &dio_core::session::CharacterId::new(character_id),
+            &chapter_ids,
+        )
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|l| line_dto(&cards, l))
+        .collect())
+}
+
+/// AI 预填摘要（不保存；界面进入编辑页，用户确认后再调 `save_chapter_summary`）。
+#[tauri::command]
+async fn draft_chapter_summary(state: tauri::State<'_, AppState>, chapter_id: String) -> Result<String, String> {
+    let (repo, cards) = world_store_for(&state)?;
+    let lines = repo.chapter_lines(&chapter_id).map_err(|e| e.to_string())?;
+    let speakers: Vec<dio_core::session::CharacterId> = lines.iter().map(|l| l.speaker.clone()).collect();
+    let names = cast_names_for(&cards, &speakers);
+    let (title, children) = chapter_title_and_children(&repo, &chapter_id)?;
+    let settings = chat_settings();
+    tauri::async_runtime::spawn_blocking(move || {
+        dio_app::chapter_book::with_write_chat(&settings, |model| {
+            dio_app::chapter_book::draft_summary(model, &title, &lines, &children, &names)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 标题与直接下级的（标题，摘要）。
+fn chapter_title_and_children(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    chapter_id: &str,
+) -> Result<(String, Vec<(String, String)>), String> {
+    let session = chapter_session(repo, chapter_id)?;
+    let all = repo.list_chapters(&session).map_err(|e| e.to_string())?;
+    let me = all
+        .iter()
+        .find(|c| c.id == chapter_id)
+        .ok_or_else(|| format!("找不到章节 {chapter_id}"))?;
+    let children = all
+        .iter()
+        .filter(|c| c.parent == chapter_id)
+        .map(|c| (c.title.clone(), c.summary.clone()))
+        .collect();
+    Ok((me.title.clone(), children))
+}
+
+/// 章节属于哪个世界。
+fn chapter_session(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    chapter_id: &str,
+) -> Result<dio_core::session::SessionId, String> {
+    repo.chapter_session(chapter_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_chapter_summary(state: tauri::State<'_, AppState>, chapter_id: String, summary: String) -> Result<(), String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    repo.save_chapter_summary(&chapter_id, &summary).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct UnifiedDraftDto {
+    character_id: String,
+    name: Option<String>,
+    body: String,
+    /// 这一章已经给 TA 写过统一记忆：保存时会更新那一条。
+    updates_existing: bool,
+}
+
+/// AI 预填统一写入（上帝视角）：每个选中的角色一条。不保存。
+#[tauri::command]
+async fn draft_unified_memories(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    character_ids: Vec<String>,
+    include_private: bool,
+) -> Result<Vec<UnifiedDraftDto>, String> {
+    let (repo, cards) = world_store_for(&state)?;
+    let session = chapter_session(&repo, &chapter_id)?;
+    let privacy = repo.load_turn_privacy(&session).unwrap_or_default();
+    let lines = dio_app::chapter_book::god_view(
+        repo.chapter_lines(&chapter_id).map_err(|e| e.to_string())?,
+        &privacy,
+        include_private,
+    );
+    let cast = repo.chapter_cast(&chapter_id).map_err(|e| e.to_string())?;
+    let names = cast_names_for(&cards, &cast);
+    let existing = repo
+        .chapter_memory_links(&session, Some(&chapter_id), None, Some(dio_store::ChapterMemoryMode::Unified))
+        .map_err(|e| e.to_string())?;
+    let settings = chat_settings();
+    let ids: Vec<dio_core::session::CharacterId> =
+        character_ids.into_iter().map(dio_core::session::CharacterId::new).collect();
+    let display: Vec<(String, Option<String>, bool)> = ids
+        .iter()
+        .map(|id| {
+            (
+                id.as_str().to_owned(),
+                character_name(&cards, id.as_str()),
+                existing.iter().any(|l| &l.character == id),
+            )
+        })
+        .collect();
+    let bodies = tauri::async_runtime::spawn_blocking(move || {
+        dio_app::chapter_book::with_write_chat(&settings, |model| {
+            ids.iter()
+                .map(|who| dio_app::chapter_book::draft_unified_memory(model, who, &cast, &lines, &names))
+                .collect::<Result<Vec<_>, _>>()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(display
+        .into_iter()
+        .zip(bodies)
+        .map(|((character_id, name, updates_existing), body)| UnifiedDraftDto {
+            character_id,
+            name,
+            body,
+            updates_existing,
+        })
+        .collect())
+}
+
+#[derive(serde::Deserialize)]
+struct UnifiedItem {
+    character_id: String,
+    body: String,
+}
+
+#[derive(serde::Serialize)]
+struct ChapterWriteDto {
+    character_id: String,
+    created: Vec<String>,
+    updated: Vec<String>,
+}
+
+/// 保存用户确认过的统一记忆：已有就更新，没有就新写；记来源；记下此刻原文指纹。
+#[tauri::command]
+fn save_unified_memories(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    items: Vec<UnifiedItem>,
+    include_private: bool,
+) -> Result<Vec<ChapterWriteDto>, String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    let session = chapter_session(&repo, &chapter_id)?;
+    let mut out = Vec::new();
+    for item in items {
+        let who = dio_core::session::CharacterId::new(item.character_id.clone());
+        let (id, updated) = dio_app::chapter_book::save_unified(
+            &mut repo,
+            &session,
+            &chapter_id,
+            &who,
+            &item.body,
+            include_private,
+        )?;
+        out.push(ChapterWriteDto {
+            character_id: item.character_id,
+            created: if updated { vec![] } else { vec![id.as_str().to_owned()] },
+            updated: if updated { vec![id.as_str().to_owned()] } else { vec![] },
+        });
+    }
+    repo.mark_chapter_memory_written(&chapter_id).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+struct EachDraftItemDto {
+    body: String,
+    /// 要更新的旧记忆；空 = 新写一条。
+    target_memory_id: Option<String>,
+    /// 旧记忆现在的正文（给用户对照）。
+    target_body: Option<String>,
+    cite_turn_ids: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+struct EachDraftDto {
+    character_id: String,
+    name: Option<String>,
+    items: Vec<EachDraftItemDto>,
+}
+
+/// 分视角预填：每个角色按自己的视角提取，标出要更新的旧记忆。不保存。
+#[tauri::command]
+async fn draft_chapter_each(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    character_ids: Vec<String>,
+) -> Result<Vec<EachDraftDto>, String> {
+    let (repo, cards) = world_store_for(&state)?;
+    let session = chapter_session(&repo, &chapter_id)?;
+    let cast = repo.chapter_cast(&chapter_id).map_err(|e| e.to_string())?;
+    let names = cast_names_for(&cards, &cast);
+    let settings = chat_settings();
+    let db = repo.database_path().to_path_buf();
+    drop(repo);
+    tauri::async_runtime::spawn_blocking(move || {
+        let repo = dio_store::SqliteCharacterMemoryRepository::open(&db).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for raw in character_ids {
+            let who = dio_core::session::CharacterId::new(raw.clone());
+            let drafts = dio_app::chapter_book::draft_each_with_settings(
+                &settings, &repo, &session, &chapter_id, &who, None, &names,
+            )?;
+            out.push(EachDraftDto {
+                name: character_name(&cards, &raw),
+                character_id: raw,
+                items: drafts
+                    .into_iter()
+                    .map(|d| EachDraftItemDto {
+                        body: d.body,
+                        target_memory_id: d.target.as_ref().map(|(id, _)| id.as_str().to_owned()),
+                        target_body: d.target.map(|(_, b)| b),
+                        cite_turn_ids: d.cites.iter().map(|t| t.as_str().to_owned()).collect(),
+                    })
+                    .collect(),
+            });
+        }
+        Ok::<_, String>(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Deserialize)]
+struct EachSaveItem {
+    character_id: String,
+    body: String,
+    target_memory_id: Option<String>,
+    #[serde(default)]
+    cite_turn_ids: Vec<String>,
+}
+
+/// 保存用户确认过的分视角记忆：有目标的更新，没有的新写；记来源与此刻原文指纹。
+#[tauri::command]
+fn save_chapter_each(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    items: Vec<EachSaveItem>,
+) -> Result<Vec<ChapterWriteDto>, String> {
+    let (mut repo, _cards) = world_store_for(&state)?;
+    let session = chapter_session(&repo, &chapter_id)?;
+    let mut by_character: Vec<(String, Vec<dio_app::chapter_book::EachItem>)> = Vec::new();
+    for item in items {
+        let entry = dio_app::chapter_book::EachItem {
+            body: item.body,
+            target: item.target_memory_id.map(dio_core::memory::MemoryId::new),
+            cites: item.cite_turn_ids.into_iter().map(dio_core::transcript::TurnId::new).collect(),
+        };
+        match by_character.iter_mut().find(|(c, _)| *c == item.character_id) {
+            Some((_, list)) => list.push(entry),
+            None => by_character.push((item.character_id, vec![entry])),
+        }
+    }
+    let mut out = Vec::new();
+    for (raw, list) in by_character {
+        let who = dio_core::session::CharacterId::new(raw.clone());
+        let result = dio_app::chapter_book::save_each(&mut repo, &session, &chapter_id, &who, &list)?;
+        out.push(ChapterWriteDto {
+            character_id: raw,
+            created: result.created.iter().map(|m| m.as_str().to_owned()).collect(),
+            updated: result.updated.iter().map(|m| m.as_str().to_owned()).collect(),
+        });
+    }
+    repo.mark_chapter_memory_written(&chapter_id).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+struct ChapterMemorySourceDto {
+    memory_id: String,
+    chapter_id: String,
+    character_id: String,
+    mode: String,
+    include_private: bool,
+}
+
+/// 记忆的章节来源（可按角色筛）。统一写入的带 `mode = "unified"`，只有它们能批量编辑。
+#[tauri::command]
+fn chapter_memory_sources(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    character_id: Option<String>,
+) -> Result<Vec<ChapterMemorySourceDto>, String> {
+    let (repo, _cards) = world_store_for(&state)?;
+    let who = character_id.map(dio_core::session::CharacterId::new);
+    Ok(repo
+        .chapter_memory_links(&dio_core::session::SessionId::new(session_id), None, who.as_ref(), None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|l| ChapterMemorySourceDto {
+            memory_id: l.memory,
+            chapter_id: l.chapter,
+            character_id: l.character.as_str().to_owned(),
+            mode: l.mode.as_str().to_owned(),
+            include_private: l.include_private,
+        })
+        .collect())
+}
+
+/// 批量删除统一记忆（软删）。混进来的非统一记忆整批拒绝：只有统一记忆能批量编辑。
+#[tauri::command]
+fn delete_unified_memories(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    memory_ids: Vec<String>,
+) -> Result<usize, String> {
+    use dio_core::memory::{CharacterMemoryRepository, MemoryId};
+    let (mut repo, _cards) = world_store_for(&state)?;
+    let unified: std::collections::HashSet<String> = repo
+        .chapter_memory_links(
+            &dio_core::session::SessionId::new(session_id),
+            None,
+            None,
+            Some(dio_store::ChapterMemoryMode::Unified),
+        )
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|l| l.memory)
+        .collect();
+    if let Some(stray) = memory_ids.iter().find(|id| !unified.contains(*id)) {
+        return Err(format!("记忆 {stray} 不是统一写入的记忆，批量操作只对统一记忆开放"));
+    }
+    for id in &memory_ids {
+        repo.soft_delete_memory(&MemoryId::new(id.clone()))
+            .map_err(|e| format!("删除记忆失败：{e}"))?;
+    }
+    Ok(memory_ids.len())
+}
+
+/// 世界背景（聊天背景），data URL；没设为空串。
+#[tauri::command]
+fn get_world_background(state: tauri::State<'_, AppState>, session_id: String) -> Result<String, String> {
+    let (repo, _cards) = world_store_for(&state)?;
+    repo.world_background(&dio_core::session::SessionId::new(session_id))
+        .map_err(|e| e.to_string())
+}
+
+/// 设世界背景；空串清掉。
+#[tauri::command]
+fn set_world_background(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    background: String,
+) -> Result<(), String> {
+    if background.len() > 8 * 1024 * 1024 {
+        return Err("背景图过大，超过 8 MB".to_owned());
+    }
+    let (mut repo, _cards) = world_store_for(&state)?;
+    repo.set_world_background(&dio_core::session::SessionId::new(session_id), &background)
+        .map_err(|e| e.to_string())
+}
+
 /// 贴图第一步：把图写进世界目录，返回它的元数据。
 ///
 /// 前端只拿到路径与哈希，**不拿 base64 回来**：发送时用这条路径写一行
@@ -10346,6 +10868,23 @@ pub fn run() {
             turn_versions,
             version_positions,
             switch_turn_version,
+            list_chapters,
+            create_chapter,
+            rename_chapter,
+            set_chapter_turns,
+            delete_chapter,
+            chapter_lines,
+            character_chapter_lines,
+            draft_chapter_summary,
+            save_chapter_summary,
+            draft_unified_memories,
+            save_unified_memories,
+            draft_chapter_each,
+            save_chapter_each,
+            chapter_memory_sources,
+            delete_unified_memories,
+            get_world_background,
+            set_world_background,
             update_character_position,
             update_character_health,
             update_character_companion,
@@ -12481,6 +13020,23 @@ mod settings_secret_tests {
             "switch_turn_version",
             "add_memory",
             "delete_memory",
+            "list_chapters",
+            "create_chapter",
+            "rename_chapter",
+            "set_chapter_turns",
+            "delete_chapter",
+            "chapter_lines",
+            "character_chapter_lines",
+            "draft_chapter_summary",
+            "save_chapter_summary",
+            "draft_unified_memories",
+            "save_unified_memories",
+            "draft_chapter_each",
+            "save_chapter_each",
+            "chapter_memory_sources",
+            "delete_unified_memories",
+            "get_world_background",
+            "set_world_background",
         ] {
             assert!(
                 is_registered(name),
@@ -12581,13 +13137,19 @@ mod settings_secret_tests {
         );
         assert_eq!(
             zero.self_write_rounds,
-            dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32
+            dio_app::config::DEFAULT_HISTORY_WINDOW as u32
         );
         let absent = settings_from(KeysToml::default(), vec![]);
         assert_eq!(
             absent.self_write_rounds,
-            dio_app::self_write_counter::SELF_WRITE_ROUNDS as u32
+            dio_app::config::DEFAULT_HISTORY_WINDOW as u32
         );
+        //  只设了窗口：跟着窗口。
+        let window = settings_from(
+            KeysToml::default(),
+            vec![("DIORAMA_HISTORY_WINDOW".to_string(), "30".to_string())],
+        );
+        assert_eq!(window.self_write_rounds, 30);
     }
 
     /// 无人回应提示：空串是「不显示」的选择，缺键才回落到出厂文字。

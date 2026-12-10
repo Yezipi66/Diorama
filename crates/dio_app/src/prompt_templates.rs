@@ -549,6 +549,44 @@ pub const WORLD_PLAN_TASK_PLAIN: TemplateSpec = TemplateSpec {
     slots: &[],
 };
 
+/// 故事书：章节摘要（只给读者，不进模型上下文）。走写入通道。
+pub const CHAPTER_SUMMARY: TemplateSpec = TemplateSpec {
+    id: "chapter_summary",
+    title: "故事书：章节摘要",
+    builtin: r#"你是这部互动小说的编者。下面是故事里被归为「{%title%}」的一段原文，或它下级各节的摘要。
+
+写一段给读者看的章节摘要：
+- 第三人称，讲清楚发生了什么、谁做了什么、关系或局势怎样变化；
+- 只写原文里有的事，不补写，不评价；
+- 80 到 200 字，一段，不分点，不加标题。
+
+只输出摘要本身。"#,
+    slots: &[Slot {
+        name: "title",
+        carries: "章节标题",
+        if_missing: "模型不知道这一段叫什么，摘要里可能自己起名。",
+    }],
+};
+
+/// 故事书：统一写入（上帝视角）的一条记忆。走写入通道。
+pub const CHAPTER_UNIFIED_MEMORY: TemplateSpec = TemplateSpec {
+    id: "chapter_unified_memory",
+    title: "故事书：统一写入记忆",
+    builtin: r#"你是角色扮演系统的记忆写入模块。下面是故事里的一段经过，用上帝视角给出，包括当事人不在场时发生的事。
+
+请为 {%self%} 写一条完整的记忆，让 TA 知道这一段里发生的全部要紧的事：
+- 一段话，50 到 300 字，客观陈述，写清因果与先后；
+- 提到人一律写成占位符 {{ID:名字}}，只用下方列出的占位符，并且必须包含 {%self%}；
+- 不写原文没有的事。
+
+只输出这条记忆的正文。"#,
+    slots: &[Slot {
+        name: "self",
+        carries: "这条记忆归谁（占位符写法）",
+        if_missing: "模型不知道在给谁写，记忆可能缺了主人的占位符，保存时被退回。",
+    }],
+};
+
 /// 车卡、导演、状态与对话四个通道的模板。写入通道仍由 `dio_llm` 提供。
 pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &CHAT_HANDSHAKE,
@@ -569,6 +607,8 @@ pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &WORLD_PLAN_FOLLOW_UP_EXHAUSTED,
     &WORLD_PLAN_FOLLOW_UP_DECLINED,
     &WORLD_PLAN_FOLLOW_UP_OFF,
+    &CHAPTER_SUMMARY,
+    &CHAPTER_UNIFIED_MEMORY,
 ];
 
 /// Every rewritable prompt, in the order the settings page shows them.
@@ -579,6 +619,7 @@ pub fn all() -> Vec<&'static TemplateSpec> {
         prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some(lane)));
     }
     prompts.extend(dio_llm::prompt::TEMPLATES.iter().copied());
+    prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some("write")));
     prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some("card")));
     prompts
 }
@@ -593,9 +634,8 @@ pub fn lane_of(id: &str) -> Option<&'static str> {
         "tool_protocol" => Some("chat"),
         "director_system" => Some("director"),
         "state_system" | "long_term_system" => Some("state"),
-        "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading" => {
-            Some("write")
-        }
+        "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading"
+        | "chapter_summary" | "chapter_unified_memory" => Some("write"),
         "card_system" => Some("card"),
         // AI 建世界走角色卡通道（`Role::card`），提示词也挂在那条通道下面。
         id if id.starts_with("world_plan_") => Some("card"),

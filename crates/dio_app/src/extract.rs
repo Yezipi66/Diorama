@@ -253,13 +253,26 @@ pub fn known_bodies<S>(repo: &S, scope: &CharacterMemoryScope) -> Result<Vec<Str
 where
     S: ActiveMemoryHeadSource,
 {
+    Ok(known_heads(repo, scope)?.into_iter().map(|(_, body)| body).collect())
+}
+
+/// [`known_bodies`] 带上每条的记忆 id：给模型看的编号就是这里的下标，
+/// 模型说「替换第 i 条」时据此找到要更新的那条记忆。
+pub fn known_heads<S>(
+    repo: &S,
+    scope: &CharacterMemoryScope,
+) -> Result<Vec<(dio_core::memory::MemoryId, String)>, AppError>
+where
+    S: ActiveMemoryHeadSource,
+{
     let heads = repo
         .active_memory_heads_for(scope)
         .map_err(|e| AppError::Memory(format!("cannot read this character's memories: {e}")))?;
 
-    let mut kept: Vec<String> = Vec::new();
+    let mut kept: Vec<(dio_core::memory::MemoryId, String)> = Vec::new();
     let mut spent = 0usize;
     for head in heads.into_iter().rev() {
+        let id = head.memory;
         let body = head.content.body;
         // A single memory longer than the whole budget is skipped rather than
         // truncated: half a sentence read as a known body is a different fact
@@ -272,7 +285,7 @@ where
             break;
         }
         spent += body.chars().count();
-        kept.push(body);
+        kept.push((id, body));
     }
     kept.reverse();
     Ok(kept)
@@ -320,7 +333,7 @@ fn batch_key(scope: &CharacterMemoryScope, through: TurnSeq) -> BatchIdempotency
 /// It is also the last moment the pairing exists. Provenance can only be
 /// captured at the write; afterwards there is no record anywhere of which turns
 /// a body came out of, and no later pass can reconstruct it.
-fn bind(
+pub(crate) fn bind(
     proposal: ProposedMemory,
     segment: &[&TurnRecord],
     owner: &CharacterId,
@@ -540,7 +553,8 @@ where
     };
 
     // Step 3: ask.
-    let known = known_bodies(repo, &scope)?;
+    let known_with_ids = known_heads(repo, &scope)?;
+    let known: Vec<String> = known_with_ids.iter().map(|(_, body)| body.clone()).collect();
     let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
     // feat/llm-tools Phase 7: the caller supplies this scope's unconsumed
     // chat marks (the generic `S` has no marks store; the concrete SQLite
@@ -650,11 +664,29 @@ where
         .collect();
 
     // Step 4: record, then promote.
+    //
+    // 先核对相似条目：模型点名替换的、或字面上就是同一件事的，记成那条旧记忆的
+    // 新修订，而不是再存一条（`memory_merge`）。
     let proposed = deduped.len();
     let mut bound: Vec<RawProposal> = Vec::with_capacity(proposed);
+    let mut updates: Vec<(dio_core::memory::MemoryId, RawProposal)> = Vec::new();
     for proposal in deduped {
+        let target = proposal
+            .target
+            .as_deref()
+            .and_then(|t| known_with_ids.iter().find(|(_, b)| b.trim() == t.trim()))
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                crate::memory_merge::update_target(&proposal.body, proposal.replaces, &known_with_ids)
+            });
         match bind(proposal, &segment, character, prompt_version, vocab_version) {
-            Some(raw) => bound.push(raw),
+            Some(mut raw) => match target {
+                Some(id) => {
+                    raw.provenance.write_mode = WriteMode::Update;
+                    updates.push((id, raw));
+                }
+                None => bound.push(raw),
+            },
             // The whole pass is refused rather than the offending proposal
             // dropped, for the reason `dio_llm::extract` gives for refusing a
             // whole reply: keeping the acceptable part of a malformed answer
@@ -685,6 +717,16 @@ where
     for id in &receipt.proposals {
         repo.promote_proposal(id)
             .map_err(|e| AppError::Memory(format!("cannot file an extracted memory: {e}")))?;
+        promoted += 1;
+    }
+    for (id, raw) in updates {
+        let revision = dio_core::memory::NewRevision::with_provenance(
+            raw.content,
+            dio_core::memory::WriteAuthority::Lazy,
+            raw.provenance,
+        );
+        repo.add_revision(&id, revision)
+            .map_err(|e| AppError::Memory(format!("cannot update a memory: {e}")))?;
         promoted += 1;
     }
 
@@ -857,6 +899,7 @@ mod tests {
             cites: vec![0],
             action: ProposalAction::Update,
             target: Some("{{char_00000001:陆迟}}与{{user_00000001:旅人}}成为朋友。".to_owned()),
+            replaces: None,
             reason: Some("结伴同行事件新增重要节点".to_owned()),
         };
 
@@ -880,6 +923,7 @@ mod tests {
             cites: vec![0],
             action: ProposalAction::Create,
             target: None,
+            replaces: None,
             reason: None,
         };
 

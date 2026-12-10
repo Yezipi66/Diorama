@@ -258,6 +258,10 @@ pub struct ProposedMemory {
     /// When `action` is `Update`, the body of the memory being superseded.
     /// The caller uses this to find the target revision.
     pub target: Option<String>,
+    /// 这条替换已记录记忆里的第几条（下标，对应 [`ExtractionRequest::known`]）。
+    ///
+    /// 模型可以不给；不给时由调用方按字面相似度兜底判断（`dio_app::memory_merge`）。
+    pub replaces: Option<usize>,
     /// When `action` is `Update`, a short human-readable reason for the update.
     /// Stored in `RevisionProvenance.write_reason` for traceability.
     pub reason: Option<String>,

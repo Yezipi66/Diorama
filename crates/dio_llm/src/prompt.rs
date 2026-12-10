@@ -49,6 +49,8 @@ use crate::writer::MAX_PROPOSALS;
 /// everywhere, the cast list and the transcript lines in the user prompt now
 /// carry `{{ID:name}}` too, and the chat-side speaker prefix was rewritten to
 /// the same shape.
+/// v13 (2026-12-11) gave back an optional `replaces` index: a known memory
+/// that a new fact develops is updated instead of duplicated.
 /// v11 taught the **chat** model to refer to other people by placeholder:
 /// the 「指代他人」 section ([`reference_others_section`]) says where the
 /// spelling comes from, that a bare name is not enough, and — the one the
@@ -64,7 +66,7 @@ use crate::writer::MAX_PROPOSALS;
 /// taught the speaker its own `{{id:名字}}`) live in code comments and the
 /// delivery report, **not** here. Bumping this for a chat-side edit would make
 /// stored provenance lie.
-pub const PROMPT_VERSION: u32 = 12;
+pub const PROMPT_VERSION: u32 = 13;
 
 /// The vocabulary block: one `word —— gloss` line per entry.
 pub fn vocabulary_block() -> String {
@@ -222,6 +224,7 @@ pub const MEMORY_EXTRACTION: TemplateSpec = TemplateSpec {
 3. **Placeholders.** Use {{char_00000002:名字}} / {{user_00000001:名字}} — 角色 ID 在前，名字在后。名字照抄对话里用的写法。每个 memory MUST include {{char_当前角色ID:当前角色名}}。
 4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
 5. **Dedup.** Merge same-topic items. Cap {%cap%} per turn. None worth remembering → {{}}.
+6. **Update over insert.** 新事实若是【已记录记忆】里某一条的新发展或更正，写成合并后的完整一条，并加 `"replaces": 那条的编号`，不另开新条。
 
 ## Categories (pick up to 3, 0 is OK if unsure)
 {%vocab%}
@@ -233,6 +236,7 @@ Output ONE JSON object, no code block, no explanation:
 
 - `memories` is an OBJECT ARRAY (not strings).
 - Each object MUST have: `body` (string, 15-60 chars), `categories` (array), `cites` (array of ints, at least one).
+- Optional `replaces` (int): the [编号] of the known memory this object supersedes.
 - If empty: {{"memories":[]}}.
 "#,
     slots: &[
@@ -431,7 +435,7 @@ pub fn extraction_user_prompt(
     }
 
     out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
-    out.push_str("  - 如果是同一事件/人物的新发展 → 合并进同一条，不要另开新条\n");
+    out.push_str("  - 如果是同一事件/人物的新发展 → 合并进同一条，并写上 \"replaces\": 那条的编号，不要另开新条\n");
     out.push_str("  - 如果完全是新的事实 → 单独成条\n");
     out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
     out.push_str("\n【可用占位符】\n");

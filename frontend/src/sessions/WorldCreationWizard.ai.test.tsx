@@ -54,6 +54,7 @@ function props(extra: Partial<React.ComponentProps<typeof WorldCreationWizard>> 
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   for (const mock of [
     getStartupInfoMock,
     listSessionsMock,

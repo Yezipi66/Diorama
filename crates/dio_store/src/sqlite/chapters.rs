@@ -377,6 +377,12 @@ impl SqliteCharacterMemoryRepository {
         Ok(id)
     }
 
+    /// 章节属于哪个世界。
+    pub fn chapter_session(&self, chapter: &str) -> Result<SessionId, StoreError> {
+        let conn = self.conn().map_err(se)?;
+        Ok(SessionId::new(raw_chapter(&conn, chapter)?.session))
+    }
+
     /// 改标题。
     pub fn rename_chapter(&mut self, chapter: &str, title: &str) -> Result<(), StoreError> {
         let conn = self.conn().map_err(se)?;

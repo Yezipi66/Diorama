@@ -141,3 +141,17 @@ describe("reconcileCards", () => {
     expect(next.selectedCast).toEqual(["char_1"]);
   });
 });
+
+import { FOLLOW_UP_STORAGE_KEY, loadFollowUpPrefs } from "./WorldPlanForm";
+
+describe("追问设置存在本机", () => {
+  it("读回存过的开关与次数，坏值回落到默认", () => {
+    window.localStorage.setItem(FOLLOW_UP_STORAGE_KEY, JSON.stringify({ allow: true, rounds: 5 }));
+    expect(loadFollowUpPrefs()).toEqual({ allow: true, rounds: 5 });
+    window.localStorage.setItem(FOLLOW_UP_STORAGE_KEY, "{坏的");
+    expect(loadFollowUpPrefs().allow).toBe(false);
+    window.localStorage.setItem(FOLLOW_UP_STORAGE_KEY, JSON.stringify({ allow: true, rounds: 0 }));
+    expect(loadFollowUpPrefs().rounds).toBeGreaterThanOrEqual(1);
+    window.localStorage.removeItem(FOLLOW_UP_STORAGE_KEY);
+  });
+});
