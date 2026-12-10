@@ -133,6 +133,10 @@ pub struct ComfyUiProvider {
     endpoint: String,
     workflow: Value,
     ckpt_name: String,
+    /// `Authorization` for a ComfyUI behind an auth proxy. ComfyUI itself has
+    /// no auth; the 立绘 lane's key is optional for this kind and sent only
+    /// when one is stored.
+    auth: Option<reqwest::header::HeaderValue>,
     client: reqwest::blocking::Client,
     poll_interval: Duration,
     deadline: Duration,
@@ -176,6 +180,7 @@ impl ComfyUiProvider {
             endpoint,
             workflow,
             ckpt_name: DEFAULT_CKPT_NAME.to_owned(),
+            auth: None,
             client,
             poll_interval: DEFAULT_POLL_INTERVAL,
             deadline: DEFAULT_DEADLINE,
@@ -191,6 +196,25 @@ impl ComfyUiProvider {
     pub fn with_ckpt_name(mut self, name: impl Into<String>) -> Self {
         self.ckpt_name = name.into();
         self
+    }
+
+    /// Send this credential (as `Authorization: Bearer …`) on every call.
+    /// `None` or an empty key sends nothing.
+    #[must_use]
+    pub fn with_key(mut self, key: Option<&dio_llm::hub::SecretKey>) -> Self {
+        self.auth = key.and_then(dio_llm::hub::SecretKey::bearer_header);
+        self
+    }
+
+    /// Attach the stored `Authorization` header, if any.
+    fn authed(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+    ) -> reqwest::blocking::RequestBuilder {
+        match &self.auth {
+            Some(value) => request.header(reqwest::header::AUTHORIZATION, value.clone()),
+            None => request,
+        }
     }
 
     /// The built-in graph, for a caller that has no workflow of its own.
@@ -214,8 +238,14 @@ impl ComfyUiProvider {
     /// reported as one: the operator pointed at a file, and a silent fallback
     /// to the built-in graph would draw the wrong picture while claiming
     /// success.
+    ///
+    /// The 立绘 lane's model, when set, is the checkpoint `{{ckpt_name}}`
+    /// resolves to; its timeout bounds the whole submit-and-poll; its key, when
+    /// stored, rides every call. Callers that pick the provider by kind go
+    /// through [`crate::portrait_lane::provider_from_settings`].
     pub fn from_settings(
         settings: &crate::config::Settings,
+        key: Option<&dio_llm::hub::SecretKey>,
     ) -> Result<Option<Self>, PortraitError> {
         let Some(endpoint) = settings.portrait_endpoint.clone() else {
             return Ok(None);
@@ -229,7 +259,25 @@ impl ComfyUiProvider {
             }
             None => builtin_workflow(),
         };
-        Ok(Some(Self::new(endpoint, workflow, DEFAULT_DEADLINE)?))
+        let deadline = settings.portrait_timeout.unwrap_or(DEFAULT_DEADLINE);
+        let mut provider = Self::new(endpoint, workflow, deadline)?
+            .with_pacing(DEFAULT_POLL_INTERVAL, deadline)
+            .with_key(key);
+        if let Some(model) = settings
+            .portrait_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            provider = provider.with_ckpt_name(model);
+        }
+        Ok(Some(provider))
+    }
+
+    /// The checkpoint `{{ckpt_name}}` resolves to.
+    #[must_use]
+    pub fn ckpt_name(&self) -> &str {
+        &self.ckpt_name
     }
 
     /// Override the poll cadence and the total deadline.
@@ -299,8 +347,7 @@ impl ComfyUiProvider {
     fn submit(&self, workflow: &Value) -> Result<String, PortraitError> {
         let body = json!({ "prompt": workflow });
         let response = self
-            .client
-            .post(self.url("/prompt"))
+            .authed(self.client.post(self.url("/prompt")))
             .json(&body)
             .send()
             .map_err(|e| PortraitError::Transport(e.to_string()))?;
@@ -340,8 +387,7 @@ impl ComfyUiProvider {
                 return Err(PortraitError::Timeout);
             }
             let response = self
-                .client
-                .get(self.url(&format!("/history/{prompt_id}")))
+                .authed(self.client.get(self.url(&format!("/history/{prompt_id}"))))
                 .send()
                 .map_err(|e| PortraitError::Transport(e.to_string()))?;
             let status = response.status();
@@ -378,8 +424,7 @@ impl ComfyUiProvider {
     /// protocol to three calls.
     fn produced_image(&self, prompt_id: &str) -> Result<ImageView, PortraitError> {
         let text = self
-            .client
-            .get(self.url(&format!("/history/{prompt_id}")))
+            .authed(self.client.get(self.url(&format!("/history/{prompt_id}"))))
             .send()
             .map_err(|e| PortraitError::Transport(e.to_string()))?
             .text()
@@ -410,8 +455,7 @@ impl ComfyUiProvider {
     /// `GET /view`: download the bytes behind one history image record.
     fn fetch(&self, view: &ImageView) -> Result<Vec<u8>, PortraitError> {
         let response = self
-            .client
-            .get(self.url("/view"))
+            .authed(self.client.get(self.url("/view")))
             .query(&[
                 ("filename", view.filename.as_str()),
                 ("subfolder", view.subfolder.as_str()),
@@ -564,7 +608,7 @@ fn substitute_embedded(value: &mut Value, replacements: &[(&str, Value)]) {
 /// route answers 200 with the server's own error body when the parameters do
 /// not resolve, and a card carrying that as a portrait would be discovered
 /// much later and much more confusingly.
-fn looks_like_image(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like_image(bytes: &[u8]) -> bool {
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G'];
     const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF];
     const WEBP: &[u8] = &[b'R', b'I', b'F', b'F'];
@@ -572,9 +616,6 @@ fn looks_like_image(bytes: &[u8]) -> bool {
         || bytes.starts_with(JPEG)
         || (bytes.starts_with(WEBP) && bytes.len() > 12 && &bytes[8..12] == b"WEBP")
 }
-
-/// Base64, standard alphabet, with padding.
-///
 
 #[cfg(test)]
 mod tests {
@@ -867,6 +908,57 @@ mod tests {
         webp.extend_from_slice(&[0; 8]);
         assert!(looks_like_image(&webp));
         assert!(!looks_like_image(b"<html>"));
+    }
+
+    #[test]
+    fn settings_carry_model_timeout_and_key_into_the_provider() {
+        let settings = crate::config::Settings {
+            portrait_endpoint: Some("http://127.0.0.1:8188/".to_owned()),
+            portrait_model: Some("sdxl.safetensors".to_owned()),
+            portrait_timeout: Some(Duration::from_secs(300)),
+            ..crate::config::Settings::default()
+        };
+        let key = dio_llm::hub::SecretKey::new("tok");
+        let provider = ComfyUiProvider::from_settings(&settings, Some(&key))
+            .expect("build")
+            .expect("configured");
+        assert_eq!(provider.endpoint(), "http://127.0.0.1:8188");
+        assert_eq!(provider.ckpt_name(), "sdxl.safetensors");
+        assert_eq!(provider.deadline, Duration::from_secs(300));
+        assert!(provider.auth.is_some());
+
+        let unset = crate::config::Settings::default();
+        assert!(ComfyUiProvider::from_settings(&unset, None)
+            .expect("build")
+            .is_none());
+    }
+
+    #[test]
+    fn a_stored_key_rides_every_comfyui_call() {
+        let (endpoint, log) = crate::test_http::spawn(|seen| {
+            use crate::test_http::Reply;
+            if seen.path == "/prompt" {
+                Reply::json(200, &json!({"prompt_id": "p1"}))
+            } else if seen.path.starts_with("/history/") {
+                Reply::json(
+                    200,
+                    &json!({"p1": {"outputs": {"7": {"images": [{"filename": "x.png"}]}}}}),
+                )
+            } else {
+                Reply::bytes("image/png", PNG_BYTES)
+            }
+        });
+        let key = dio_llm::hub::SecretKey::new("tok");
+        let provider = ComfyUiProvider::with_builtin_workflow(endpoint, Duration::from_secs(5))
+            .expect("provider")
+            .with_key(Some(&key))
+            .with_pacing(Duration::from_millis(1), Duration::from_secs(5));
+        assert_eq!(provider.generate(&request()).expect("image"), PNG_BYTES);
+        let seen = crate::test_http::seen(&log);
+        assert!(seen.len() >= 3);
+        for request in &seen {
+            assert_eq!(request.header("authorization"), Some("Bearer tok"), "{}", request.path);
+        }
     }
 
     #[test]

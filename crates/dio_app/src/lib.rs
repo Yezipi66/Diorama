@@ -116,6 +116,11 @@ pub mod multi_char;
 /// which is what a second reader needs and what this process could not do.
 pub mod perspective;
 pub mod portrait;
+pub mod portrait_lane;
+pub mod portrait_openai;
+pub mod portrait_sdwebui;
+#[cfg(test)]
+mod test_http;
 pub mod prompt_templates;
 /// 「重写这条回复」：生成几句候选，挑一句替换（只换文案，不动轮次）。
 pub mod reply_rewrite;

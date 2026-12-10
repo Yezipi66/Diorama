@@ -20,6 +20,7 @@ import {
 } from "../api";
 import { isAndroidPlatform } from "../layout/windowApi";
 import { EndpointsSection } from "./EndpointsSection";
+import { PortraitSection } from "./PortraitSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
@@ -68,7 +69,9 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   { id: "director", label: "导演", child: true },
   { id: "state", label: "状态", child: true },
   { id: "write", label: "写入", child: true },
-  { id: "card", label: "角色卡", child: true },
+  // 「角色与立绘」：角色卡生成开关与立绘一路（图像生成）在同一页，因为立绘只为
+  // 生成的角色卡服务。页 id 仍是 `card`，跳转锚点不受改名影响。
+  { id: "card", label: "角色与立绘", child: true },
   { id: "session", label: "世界与数据" },
   // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
   // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
@@ -116,6 +119,18 @@ export interface SettingsDialogProps {
   focusSection?: "session";
 }
 
+/** 切到「连接与模型」并把端点与分配那一块滚入视野。 */
+function goToConnections() {
+  const nav = document.querySelector<HTMLElement>('[data-settings-page="overview"]');
+  nav?.click();
+  // 导航切页之后才滚到稳定锚点；按 `data-slot` 定位，标题改名不影响跳转。
+  window.setTimeout(() => {
+    document
+      .querySelector<HTMLElement>('[data-slot="settings-connections"]')
+      ?.scrollIntoView({ block: "center" });
+  }, 0);
+}
+
 /** 系统页顶部的只读引用：连接配置集中在「连接与模型」页，这里只指路，不重复画表单。 */
 function ConnectionRef({ label }: { label: string }) {
   return (
@@ -124,16 +139,7 @@ function ConnectionRef({ label }: { label: string }) {
       <button
         type="button"
         className="shrink-0 text-foreground underline-offset-2 hover:underline"
-        onClick={() => {
-          const nav = document.querySelector<HTMLElement>('[data-settings-page="overview"]');
-          nav?.click();
-          // 导航切页之后才滚到稳定锚点；按 `data-slot` 定位，标题改名不影响跳转。
-          window.setTimeout(() => {
-            document
-              .querySelector<HTMLElement>('[data-slot="settings-connections"]')
-              ?.scrollIntoView({ block: "center" });
-          }, 0);
-        }}
+        onClick={goToConnections}
       >
         查看连接与模型
       </button>
@@ -225,116 +231,6 @@ function NoticeField({
             setSaving(true);
             setError(null);
             void saveSettings({ ...settings, no_reply_notice: text })
-              .then(() => onSaved())
-              .catch((e) => setError(String(e)))
-              .finally(() => setSaving(false));
-          }}
-        >
-          {saving ? "保存中…" : "保存"}
-        </Button>
-      </div>
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-/**
- * 角色卡页：生成调用开关与立绘配置。三项一起交整包，避免只存一项时把
- * 另一项在盘上的值抹掉。开关的「关」用 `false` 明确表达 —— 删键会读回默认开。
- */
-function CardSettings({
-  settings,
-  onSaved,
-}: {
-  settings: AppSettingsDto | null;
-  onSaved: () => void;
-}) {
-  const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
-  const [endpointDraft, setEndpointDraft] = useState<string | null>(null);
-  const [workflowDraft, setWorkflowDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  if (!settings) {
-    return (
-      <section data-slot="settings-card" className="grid gap-3">
-        <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
-      </section>
-    );
-  }
-
-  const enabled = enabledDraft ?? settings.card_tool_enabled;
-  const endpoint = endpointDraft ?? settings.portrait_endpoint;
-  const workflow = workflowDraft ?? settings.portrait_workflow;
-  const dirty =
-    (enabledDraft !== null && enabledDraft !== settings.card_tool_enabled) ||
-    (endpointDraft !== null && endpointDraft !== settings.portrait_endpoint) ||
-    (workflowDraft !== null && workflowDraft !== settings.portrait_workflow);
-
-  return (
-    <section data-slot="settings-card" className="grid gap-3">
-      <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
-      <label className="flex items-start gap-2.5 rounded-md border p-3">
-        <input
-          type="checkbox"
-          data-testid="field-card-tool-enabled"
-          className="mt-0.5 size-4 shrink-0"
-          checked={enabled}
-          onChange={(event) => setEnabledDraft(event.target.checked)}
-        />
-        <span className="min-w-0">
-          <span className="block text-sm">角色卡生成调用</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground">
-            开启时对话模型可使用生成角色卡的调用；关闭时该调用不提供给模型。
-          </span>
-        </span>
-      </label>
-      <div className="grid gap-1.5">
-        <Label htmlFor="portrait-endpoint" className="text-xs">
-          立绘服务地址
-        </Label>
-        <Input
-          id="portrait-endpoint"
-          data-testid="field-portrait-endpoint"
-          value={endpoint}
-          onChange={(event) => setEndpointDraft(event.target.value)}
-          placeholder="例如：http://127.0.0.1:8188"
-        />
-        <p className="text-[11px] text-muted-foreground">留空表示不生成立绘。</p>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="portrait-workflow" className="text-xs">
-          立绘工作流文件
-        </Label>
-        <Input
-          id="portrait-workflow"
-          data-testid="field-portrait-workflow"
-          value={workflow}
-          onChange={(event) => setWorkflowDraft(event.target.value)}
-          placeholder="例如：/path/to/workflow.json"
-        />
-        <p className="text-[11px] text-muted-foreground">留空表示使用内置工作流。</p>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          data-testid="card-settings-save"
-          disabled={!dirty || saving}
-          onClick={() => {
-            setSaving(true);
-            setError(null);
-            void saveSettings({
-              ...settings,
-              card_tool_enabled: enabled,
-              portrait_endpoint: endpoint,
-              portrait_workflow: workflow,
-            })
               .then(() => onSaved())
               .catch((e) => setError(String(e)))
               .finally(() => setSaving(false));
@@ -747,7 +643,11 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
 
             <div data-testid={`settings-page-card`} hidden={activePage !== "card"} className="space-y-5">
               <ConnectionRef label="角色卡" />
-              <CardSettings settings={settings} onSaved={reload} />
+              <PortraitSection
+                settings={settings}
+                onSaved={reload}
+                onManageEndpoints={goToConnections}
+              />
               <LanePrompts
                 lane="card"
                 configDir={configDir}
