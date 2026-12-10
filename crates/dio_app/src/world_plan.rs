@@ -61,6 +61,24 @@ pub const MAX_ENTRIES_PER_CHAPTER: usize = 8;
 /// 每条最多几个关键词。
 pub const MAX_KEYS_PER_ENTRY: usize = 8;
 
+/// 标准设定集的章，从大到小。提示词（`world_plan_system`）里写的就是这一列。
+pub const STANDARD_CHAPTERS: &[&str] = &[
+    "世界总纲",
+    "地区与地理",
+    "势力与组织",
+    "人物",
+    "种族与生物",
+    "物品与术语",
+];
+
+/// 一章在标准章序里的位置；不在标准里的排在最后。
+fn standard_chapter_rank(title: &str) -> usize {
+    STANDARD_CHAPTERS
+        .iter()
+        .position(|t| *t == title)
+        .unwrap_or(STANDARD_CHAPTERS.len())
+}
+
 /// `world_list` 最多列几个旧世界。
 const MAX_WORLDS_LISTED: usize = 30;
 /// `world_detail` 里一条设定正文最多带几个字给模型（只为参考，不必全文）。
@@ -791,11 +809,18 @@ pub fn parse_plan(args: &Map<String, Value>, library: &[LibraryCard]) -> Result<
         if entries.is_empty() {
             continue;
         }
-        lore.push(PlanChapter {
-            title: chapter.title.trim().to_owned(),
-            entries,
-        });
+        let title = chapter.title.trim().to_owned();
+        if let Some(same) = lore.iter_mut().find(|c: &&mut PlanChapter| c.title == title) {
+            // 同名章合并：模型偶尔把一章拆成两段交上来。
+            let room = MAX_ENTRIES_PER_CHAPTER.saturating_sub(same.entries.len());
+            same.entries.extend(entries.into_iter().take(room));
+        } else {
+            lore.push(PlanChapter { title, entries });
+        }
     }
+    // 按标准设定集的章序排：从大到小（总纲 → 地区 → 势力 → 人物 → 种族 → 术语）。
+    // 不在标准里的章保持原顺序排在后面。
+    lore.sort_by_key(|c| standard_chapter_rank(&c.title));
 
     if characters.is_empty() {
         // 世界唯一必不可少的是角色：没有角色的方案回填进去，作者什么也开始不了。
@@ -1491,4 +1516,28 @@ mod tests {
         assert_eq!(req.answers[0].answer, "");
         assert!(!req.allow_follow_up);
     }
+    #[test]
+    fn lore_chapters_follow_the_standard_order_and_merge_duplicates() {
+        let mut raw = good_plan();
+        raw["lore"] = json!([
+            {"title": "自创章", "entries": [{"name": "a", "content": "x"}]},
+            {"title": "势力与组织", "entries": [{"name": "灯塔会", "content": "守灯的人"}]},
+            {"title": "世界总纲", "entries": [{"name": "雾", "content": "终年起雾"}]},
+            {"title": "势力与组织", "entries": [{"name": "渔帮", "content": "码头的渔民"}]}
+        ]);
+        let Value::Object(args) = raw else { unreachable!() };
+        let plan = parse_plan(&args, &library()).unwrap();
+        let titles: Vec<&str> = plan.lore.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["世界总纲", "势力与组织", "自创章"]);
+        assert_eq!(plan.lore[1].entries.len(), 2);
+    }
+
+    #[test]
+    fn the_prompt_names_every_standard_chapter() {
+        let prompt = crate::prompt_templates::WORLD_PLAN_SYSTEM.builtin;
+        for title in STANDARD_CHAPTERS {
+            assert!(prompt.contains(&format!("「{title}」")), "{title}");
+        }
+    }
+
 }
