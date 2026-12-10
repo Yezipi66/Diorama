@@ -398,7 +398,8 @@ pub struct ChatArgs {
     /// wins — it is an override for one process, which is what a flag is for.
     pub window: Option<usize>,
     /// StateLLM 静默触发的轮数阈值。缺省取
-    /// [`crate::config::STATE_LLM_QUIET_ROUNDS`]；测试可设为 1 让结算每轮触发。
+    /// [`crate::config::STATE_LLM_QUIET_ROUNDS`]。设为 0 让结算每轮触发
+    /// （静默轮数从 0 起算、`>= 阈值` 才触发，所以设 1 要等到第二轮）。
     pub state_quiet_rounds: Option<u32>,
     /// Database path override.
     pub store: Option<String>,

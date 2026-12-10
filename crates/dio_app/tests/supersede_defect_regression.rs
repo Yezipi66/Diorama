@@ -939,6 +939,11 @@ fn play(s: &Story, script: &str, session: &str) -> String {
         session.to_owned(),
         "--characters".to_owned(),
         format!("{}@长安:酒馆:大厅", s.a),
+        //  结算每轮都要跑：这里验证的是「结算跑了之后记下了什么」，
+        //  不是「静默几轮才触发」。显式钉住 0，生产阈值
+        //  （STATE_LLM_QUIET_ROUNDS）以后怎么调都不会让这里变红。
+        "--state-quiet-rounds".to_owned(),
+        "0".to_owned(),
     ])
     .expect("args parse");
     let _turns = run_chat_multi_char(
