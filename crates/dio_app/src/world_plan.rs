@@ -9,8 +9,8 @@
 //! 追问是可选的（默认关，因为每多一轮就多花一次模型调用）：打开时模型可以
 //! 改调 `ask_follow_up` 提出至多 [`MAX_FOLLOW_UP_QUESTIONS`] 个问题，本次调用
 //! 就此结束、把问题交给界面；作者答完（或跳过）后再调一次，带上这一轮的问答。
-//! 追问轮数由作者设（默认 [`MAX_FOLLOW_UP_ROUNDS`]，至多 [`FOLLOW_UP_ROUNDS_LIMIT`]），
-//! 用完之后工具清单里不再有追问工具。
+//! 追问轮数由作者设（默认 [`MAX_FOLLOW_UP_ROUNDS`]，不设上限：花多少次模型调用、
+//! 上下文写多长由作者按预算决定），用完之后工具清单里不再有追问工具。
 //!
 //! 与 [`crate::card_gen_handler`] 同一个形状：对任意 [`ChatModel`] 与任意只读
 //! [`WorldPlanTool`] 泛型，测试用桩模型离线跑。
@@ -44,8 +44,6 @@ pub const FOLLOW_UP_TOOL: &str = "ask_follow_up";
 pub const MAX_ROUNDS: usize = 6;
 /// 追问默认最多几轮（作者没设时）。每轮一次模型调用之外还要作者再答一次，所以压得很小。
 pub const MAX_FOLLOW_UP_ROUNDS: usize = 2;
-/// 作者能设的追问轮数上限。
-pub const FOLLOW_UP_ROUNDS_LIMIT: usize = 5;
 /// 一轮追问最多几个问题。
 pub const MAX_FOLLOW_UP_QUESTIONS: usize = 3;
 
@@ -115,7 +113,7 @@ pub struct WorldPlanRequest {
     /// 作者是否勾选了「允许追问」。
     #[serde(default)]
     pub allow_follow_up: bool,
-    /// 作者设的追问轮数上限；缺省按 [`MAX_FOLLOW_UP_ROUNDS`]，越界钳到 1..=[`FOLLOW_UP_ROUNDS_LIMIT`]。
+    /// 作者设的追问轮数；缺省按 [`MAX_FOLLOW_UP_ROUNDS`]，至少 1，不设上限。
     #[serde(default)]
     pub max_follow_up_rounds: Option<usize>,
 }
@@ -125,7 +123,7 @@ impl WorldPlanRequest {
     pub fn follow_up_rounds(&self) -> usize {
         self.max_follow_up_rounds
             .unwrap_or(MAX_FOLLOW_UP_ROUNDS)
-            .clamp(1, FOLLOW_UP_ROUNDS_LIMIT)
+            .max(1)
     }
 
     /// 这一次还能不能追问：勾选了、且轮数没用完。
@@ -1576,8 +1574,8 @@ mod tests {
         assert_eq!(r.follow_up_rounds(), MAX_FOLLOW_UP_ROUNDS);
         r.max_follow_up_rounds = Some(0);
         assert_eq!(r.follow_up_rounds(), 1);
-        r.max_follow_up_rounds = Some(99);
-        assert_eq!(r.follow_up_rounds(), FOLLOW_UP_ROUNDS_LIMIT);
+        r.max_follow_up_rounds = Some(12);
+        assert_eq!(r.follow_up_rounds(), 12, "no ceiling: the author's budget decides");
         r.max_follow_up_rounds = Some(3);
         let round = vec![QuestionAnswer { question: "基调".into(), answer: "轻松".into() }];
         r.follow_ups = vec![round.clone(), round.clone()];

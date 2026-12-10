@@ -32,8 +32,6 @@ export const PRESET_QUESTIONS: ReadonlyArray<{ id: string; question: string; hin
 
 /** 与后端 `MAX_FOLLOW_UP_ROUNDS` 一致：默认的追问次数。 */
 export const MAX_FOLLOW_UP_ROUNDS = 2;
-/** 与后端 `FOLLOW_UP_ROUNDS_LIMIT` 一致：作者能设的追问次数上限。 */
-export const FOLLOW_UP_ROUNDS_LIMIT = 5;
 
 export interface WorldPlanFormProps {
   cardsDir: string;
@@ -68,7 +66,10 @@ export function WorldPlanForm({
   onCancel,
 }: WorldPlanFormProps) {
   const [allowFollowUp, setAllowFollowUp] = useState(false);
-  const [followUpRounds, setFollowUpRounds] = useState(MAX_FOLLOW_UP_ROUNDS);
+  /** 输入框里的原文；不设上限，按预算与上下文由作者决定。 */
+  const [roundsText, setRoundsText] = useState(String(MAX_FOLLOW_UP_ROUNDS));
+  const parsedRounds = Number.parseInt(roundsText, 10);
+  const followUpRounds = Number.isFinite(parsedRounds) && parsedRounds >= 1 ? parsedRounds : MAX_FOLLOW_UP_ROUNDS;
   /** 已答过的追问轮。 */
   const [rounds, setRounds] = useState<WorldPlanQuestionAnswerDto[][]>([]);
   /** 当前待答的追问；null = 没有在追问。 */
@@ -205,19 +206,18 @@ export function WorldPlanForm({
       {allowFollowUp ? (
         <label className="flex items-center gap-2 pl-5 text-xs">
           最多追问
-          <select
+          <input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            step={1}
             aria-label="最多追问次数"
-            className="h-7 rounded-md border border-input bg-background px-1 text-xs"
-            value={followUpRounds}
-            onChange={(event) => setFollowUpRounds(Number(event.target.value))}
+            className="h-7 w-16 rounded-md border border-input bg-background px-1 text-xs"
+            value={roundsText}
+            onChange={(event) => setRoundsText(event.target.value)}
+            onBlur={() => setRoundsText(String(followUpRounds))}
             disabled={busy}
-          >
-            {Array.from({ length: FOLLOW_UP_ROUNDS_LIMIT }, (_, i) => i + 1).map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
+          />
           次
         </label>
       ) : null}
