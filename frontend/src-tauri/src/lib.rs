@@ -2508,9 +2508,16 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
         });
     }
     if let Some((lane, name)) = dio_app::endpoints::first_kind_mismatch(&registry, &bindings) {
+        let label = match lane {
+            dio_app::endpoints::Lane::Chat => "对话",
+            dio_app::endpoints::Lane::Write => "写入",
+            dio_app::endpoints::Lane::Director => "导演",
+            dio_app::endpoints::Lane::State => "状态",
+            dio_app::endpoints::Lane::Card => "角色卡",
+            dio_app::endpoints::Lane::Portrait => "立绘",
+        };
         return Err(format!(
-            "端点「{name}」不是 OpenAI 兼容服务，不能用于 {} 这一路",
-            lane.id()
+            "端点「{name}」不是 OpenAI 兼容服务，无法用于{label}一路。"
         ));
     }
     let projection = dio_app::endpoints::project(&registry, &bindings);

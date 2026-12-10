@@ -198,7 +198,7 @@ fn get_json(url: &str, api_key: &str) -> Result<Option<Value>, String> {
         return Ok(None);
     }
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err(format!("服务拒绝了请求（{status}），请检查密钥。"));
+        return Err(format!("服务拒绝了请求（{status}），密钥可能有误。"));
     }
     if !status.is_success() {
         return Err(format!("服务返回 {status}。"));
