@@ -3,6 +3,7 @@
 
 mod attachments;
 mod card_revisions;
+mod chapters;
 /// 清单第 9 项：删卡时把角色从所有世界撤下。
 mod cast_removal;
 mod codec;
@@ -73,6 +74,7 @@ pub use failure::{diagnose, FailureKind};
 pub use schema::SCHEMA_VERSION;
 pub use session_removal::SessionRemoval;
 pub use transcript::TurnVersion;
+pub use chapters::{Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
 // contract; re-exported so callers (Tauri command, integration tests) do not
 // have to go through the private `repo` module. Bilingual-ready.
@@ -109,6 +111,9 @@ pub enum StoreError {
         /// The original message, for logs.
         detail: String,
     },
+    /// A request the store refused because it breaks a rule the store owns
+    /// (for example a chapter that skips a level). The message is for people.
+    Invalid(String),
 }
 
 impl StoreError {
@@ -141,6 +146,7 @@ impl fmt::Display for StoreError {
             StoreError::Sqlite(d) => write!(f, "sqlite error: {d}"),
             StoreError::Migration(d) => write!(f, "migration error: {d}"),
             StoreError::PayloadBinding(d) => write!(f, "payload binding error: {d}"),
+            StoreError::Invalid(d) => write!(f, "{d}"),
             StoreError::Failure { kind, detail } => {
                 write!(f, "sqlite error [{}]: {detail}", kind.tag())
             }

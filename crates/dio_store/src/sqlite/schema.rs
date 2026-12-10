@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 43;
+pub const SCHEMA_VERSION: i64 = 44;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1774,6 +1774,45 @@ fn v42_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> 
 /// 名单（可以为空：整句心声又没有寄宿者时，谁都听不见）。
 ///
 /// 按列与按表各自守卫，理由同 v28/v30：`user_version` 可以被倒回去而表不跟着回去。
+/// v44 — 章节（章 / 节 / 小节）、章节记忆来源、世界背景。见 `chapters.rs`。
+fn apply_v44(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chapters (
+             id            TEXT    NOT NULL PRIMARY KEY,
+             session       TEXT    NOT NULL,
+             level         INTEGER NOT NULL,
+             parent        TEXT    NOT NULL DEFAULT '',
+             title         TEXT    NOT NULL DEFAULT '',
+             summary       TEXT    NOT NULL DEFAULT '',
+             summary_basis TEXT    NOT NULL DEFAULT '',
+             memory_basis  TEXT    NOT NULL DEFAULT '',
+             created_at    INTEGER NOT NULL DEFAULT 0
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_chapters_session ON chapters(session);
+         CREATE TABLE IF NOT EXISTS chapter_turns (
+             chapter TEXT NOT NULL,
+             turn    TEXT NOT NULL,
+             PRIMARY KEY (chapter, turn)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS chapter_memories (
+             memory          TEXT    NOT NULL PRIMARY KEY,
+             chapter         TEXT    NOT NULL,
+             session         TEXT    NOT NULL,
+             character       TEXT    NOT NULL,
+             mode            TEXT    NOT NULL,
+             include_private INTEGER NOT NULL DEFAULT 0,
+             written_at      INTEGER NOT NULL DEFAULT 0
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_chapter_memories_session ON chapter_memories(session, chapter);
+         CREATE TABLE IF NOT EXISTS world_settings (
+             session    TEXT NOT NULL PRIMARY KEY,
+             background TEXT NOT NULL DEFAULT ''
+         ) STRICT;",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
 fn apply_v43(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     if table_exists(tx, "character_states")? {
         for (column, decl) in [
@@ -2784,6 +2823,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v41(&tx)?;
                     apply_v42(&tx)?;
                     apply_v43(&tx)?;
+                    apply_v44(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

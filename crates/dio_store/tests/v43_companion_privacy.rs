@@ -12,7 +12,7 @@ fn open(path: &std::path::Path) -> SqliteCharacterMemoryRepository {
 
 #[test]
 fn the_schema_is_at_v43() {
-    assert_eq!(SCHEMA_VERSION, 43);
+    assert!(SCHEMA_VERSION >= 43);
 }
 
 #[test]

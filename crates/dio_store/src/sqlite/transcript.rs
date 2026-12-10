@@ -925,8 +925,8 @@ impl SqliteCharacterMemoryRepository {
     }
 
     /// Every recorded move in this session, oldest first.
-    fn presence_events(
-        tx: &rusqlite::Transaction<'_>,
+    pub(super) fn presence_events(
+        tx: &rusqlite::Connection,
         session: &SessionId,
     ) -> TranscriptResult<Vec<dio_core::cluster::PresenceEvent>> {
         let mut stmt = tx
@@ -1189,15 +1189,15 @@ pub struct TurnVersion {
 
 /// 版本归组用的最少几列。
 #[derive(Debug, Clone)]
-struct VersionRow {
-    id: String,
-    body: String,
-    seq: i64,
-    superseded_by: String,
+pub(super) struct VersionRow {
+    pub(super) id: String,
+    pub(super) body: String,
+    pub(super) seq: i64,
+    pub(super) superseded_by: String,
 }
 
 /// 一个故事的全部行（含旧版本），按写入先后。
-fn session_version_rows(conn: &rusqlite::Connection, session: &str) -> TranscriptResult<Vec<VersionRow>> {
+pub(super) fn session_version_rows(conn: &rusqlite::Connection, session: &str) -> TranscriptResult<Vec<VersionRow>> {
     let mut stmt = conn
         .prepare("SELECT id, body, seq, superseded_by FROM turns WHERE session = ?1 ORDER BY rowid")
         .map_err(bk)?;
@@ -1219,7 +1219,7 @@ fn session_version_rows(conn: &rusqlite::Connection, session: &str) -> Transcrip
 /// 沿 `superseded_by` 把行归成「同一句话的版本」，每组按写入先后。
 ///
 /// `superseded_by` 不是本故事里某一行 id 的（撤回标记），不连。
-fn version_groups(rows: &[VersionRow]) -> Vec<Vec<VersionRow>> {
+pub(super) fn version_groups(rows: &[VersionRow]) -> Vec<Vec<VersionRow>> {
     let index: HashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
     let mut parent: Vec<usize> = (0..rows.len()).collect();
     fn find(parent: &mut [usize], mut x: usize) -> usize {
