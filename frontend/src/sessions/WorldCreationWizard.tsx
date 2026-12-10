@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Loader2, MapPinOff, Pencil, Plus } from "lucide-react";
+import { ChevronRight, Loader2, MapPinOff, Pencil, Plus, Sparkles, UserPlus, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -21,13 +21,20 @@ import {
   startChat,
   type StartupInfoDto,
   type WorldChapterInputDto,
+  type WorldPlanDto,
 } from "../api";
+import { WorldPlanForm } from "./WorldPlanForm";
 import { toast } from "sonner";
 import {
   addChapter,
   addEntry,
   addSceneNode,
+  applyWorldPlan,
+  cardSnapshot,
   castIds,
+  dismissAiCast,
+  pendingAiCast,
+  reconcileCards,
   createDraft,
   effectiveName,
   loreHasContent,
@@ -45,6 +52,7 @@ import {
   specFor,
   toggleCast,
   updateEntry,
+  type AiCastIntent,
   type WorldDraft,
 } from "./worldDraft";
 
@@ -59,11 +67,34 @@ import {
  * 取消 / Esc / 点遮罩一律丢弃 —— 与两个管理页的「草稿对基线」一致。
  */
 
+/**
+ * 从向导第 2 步去角色管理页新建角色。
+ *
+ * `manual`：打开角色管理页并直接开一张空白新卡。
+ * `generate`：打开角色管理页的「生成角色」对话框，按给定值预填；生成走已有的
+ * 车卡链路（角色卡进提案、批准后入库；玩家卡生成即入库）。
+ */
+export type WizardCharacterRequest =
+  | { mode: "manual" }
+  | {
+      mode: "generate";
+      kind: "character" | "user";
+      intent?: string;
+      nameHint?: string;
+      speciesHint?: string;
+      importance?: AiCastIntent["importance"];
+    };
+
 export interface WorldCreationWizardProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** 从角色选单行进入角色编辑。草稿阶段还没有会话，传 null 给角色管理页。 */
   onEditCharacter: (characterId: string) => void;
+  /**
+   * 去角色管理页新建（或用 AI 生成）角色。回来时外层照样自增 `refreshToken`；
+   * 向导对比离开前的清单，把新出现的卡自动勾选。不传时第 2 步不显示新建入口。
+   */
+  onCreateCharacter?: (request: WizardCharacterRequest) => void;
   /**
    * 角色编辑关闭后由外层自增。向导据此重读角色清单，
    * 新建 / 改了名字或种族回来就能看见，草稿本身不动。
@@ -213,6 +244,7 @@ export function WorldCreationWizard({
   open,
   onOpenChange,
   onEditCharacter,
+  onCreateCharacter,
   onCreated,
   onOpenLorebook,
   refreshToken = 0,
@@ -224,12 +256,27 @@ export function WorldCreationWizard({
   const [submitting, setSubmitting] = useState(false);
   const [loreEditorOpen, setLoreEditorOpen] = useState(false);
   const [sceneEditorOpen, setSceneEditorOpen] = useState(false);
+  /** 第 1 步的「AI 创建世界」问卷是否展开。手动命名是默认路径。 */
+  const [planOpen, setPlanOpen] = useState(false);
+  /** 问卷的回答：收起再展开不丢，关闭向导时清空。 */
+  const [planAnswers, setPlanAnswers] = useState<Record<string, string>>({});
+  /**
+   * 离开向导去角色管理页时拍下的两列卡 id。回来后新出现的卡就是刚建的，
+   * 自动勾选。`null` = 没有离开过。
+   */
+  const snapshotRef = useRef<Set<string> | null>(null);
+  /** 这次离开是为了生成哪名 AI 角色（`AiCastIntent.key`）。 */
+  const pendingIntentRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       setDraft(null);
       setLoreEditorOpen(false);
       setSceneEditorOpen(false);
+      setPlanOpen(false);
+      setPlanAnswers({});
+      snapshotRef.current = null;
+      pendingIntentRef.current = null;
       return;
     }
     let cancelled = false;
@@ -253,18 +300,62 @@ export function WorldCreationWizard({
     };
   }, [open]);
 
-  // 角色编辑回来：只重读清单，不动草稿（用户填了一半的名字、选好的角色都留着）。
+  // 角色编辑回来：重读清单，草稿只做对账（用户填了一半的名字、选好的角色都留着）。
+  // 离开前拍过快照的话，新出现的卡自动勾选；AI 提议的角色按名字对上新卡。
   const firstRefresh = useRef(refreshToken);
   useEffect(() => {
     if (!open || refreshToken === firstRefresh.current) return;
     firstRefresh.current = refreshToken;
+    const before = snapshotRef.current;
+    const forIntent = pendingIntentRef.current;
+    snapshotRef.current = null;
+    pendingIntentRef.current = null;
     void Promise.all([listSessions(), getStartupInfo()])
       .then(([sessions, startup]) => {
         setTitles(sessions.map((session) => session.title));
         setInfo(startup);
+        setDraft((prev) => (prev ? reconcileCards(prev, startup, before, forIntent) : prev));
       })
       .catch((error) => console.error(error));
   }, [open, refreshToken]);
+
+  /** 去角色管理页之前拍一张清单快照，回来时据此找出新卡。 */
+  const markLeaving = (intentKey: string | null = null) => {
+    snapshotRef.current = info ? cardSnapshot(info) : null;
+    pendingIntentRef.current = intentKey;
+  };
+
+  const editCharacter = (id: string) => {
+    markLeaving();
+    onEditCharacter(id);
+  };
+
+  const createCharacter = (request: WizardCharacterRequest, intentKey: string | null = null) => {
+    if (!onCreateCharacter) return;
+    markLeaving(intentKey);
+    onCreateCharacter(request);
+  };
+
+  /** 为一名 AI 提议的角色走车卡链路：预填意图与名字，作者在角色管理页点「生成」。 */
+  const generateIntent = (intent: AiCastIntent) =>
+    createCharacter(
+      {
+        mode: "generate",
+        kind: intent.isPlayer ? "user" : "character",
+        intent: intent.intent,
+        nameHint: intent.name,
+        speciesHint: intent.species || undefined,
+        importance: intent.importance,
+      },
+      intent.key,
+    );
+
+  const handlePlan = (plan: WorldPlanDto) => {
+    if (!info) return;
+    setDraft((prev) => (prev ? applyWorldPlan(prev, plan, info, localKey) : prev));
+    setPlanOpen(false);
+    toast.success("AI 方案已回填，逐步检查后创建");
+  };
 
   const error = draft ? nameError(draft.name, titles) : "";
   const canAdvance =
@@ -402,6 +493,46 @@ export function WorldCreationWizard({
               {error}
             </p>
           </div>
+          {draft.aiCast.length > 0 || draft.aiSummary ? (
+            <div
+              className="space-y-1.5 rounded-lg border border-border/60 bg-muted/40 px-4 py-3"
+              data-testid="world-plan-applied"
+            >
+              <div className="text-xs">AI 方案已回填</div>
+              {draft.aiSummary ? (
+                <p className="text-xs text-muted-foreground">{draft.aiSummary}</p>
+              ) : null}
+              <p className="text-xs text-muted-foreground">
+                {draft.aiCast.length} 名角色（{pendingAiCast(draft).length} 名待生成），
+                {draft.scene.nodes.length} 个地点，{loreStatus(draft)}。点「下一步」逐步检查。
+              </p>
+            </div>
+          ) : null}
+          <section className="space-y-3 rounded-lg border border-border/60 p-4 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm">AI 创建世界</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  回答几道问卷（可以全部留空），由 AI 生成名称、角色、场景与设定。
+                </p>
+              </div>
+              {!planOpen ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => setPlanOpen(true)}>
+                  <Sparkles className="size-3" />
+                  {draft.aiCast.length > 0 ? "重新填写问卷" : "AI 创建世界"}
+                </Button>
+              ) : null}
+            </div>
+            {planOpen ? (
+              <WorldPlanForm
+                cardsDir={info.cards_dir}
+                answers={planAnswers}
+                onAnswersChange={setPlanAnswers}
+                onPlan={handlePlan}
+                onCancel={() => setPlanOpen(false)}
+              />
+            ) : null}
+          </section>
         </div>
       );
     }
@@ -413,11 +544,34 @@ export function WorldCreationWizard({
           <p className="text-xs text-muted-foreground">
             玩家角色必选一名；出场角色可以暂不选择，进入世界后可以补充。
           </p>
+          {draft.aiCast.length > 0 ? (
+            <AiCastPanel
+              draft={draft}
+              characterName={characterName}
+              canGenerate={Boolean(onCreateCharacter)}
+              onGenerate={generateIntent}
+              onDismiss={(key) => setDraft((prev) => (prev ? dismissAiCast(prev, key) : prev))}
+            />
+          ) : null}
           {/* 手机竖屏两列会把角色行挤到名字看不见：窄屏上下叠放，`sm:` 起恢复两列。 */}
           <div className="grid grid-cols-1 gap-6 pt-2 sm:grid-cols-2 sm:gap-8">
             <section className="min-w-0 space-y-3">
-              <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                我扮演
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                  我扮演
+                </div>
+                {onCreateCharacter ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs"
+                    onClick={() => createCharacter({ mode: "generate", kind: "user" })}
+                  >
+                    <Sparkles className="size-3" />
+                    AI 生成玩家角色
+                  </Button>
+                ) : null}
               </div>
               <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-2">
                 {info.user_cards.map((character) => (
@@ -456,8 +610,34 @@ export function WorldCreationWizard({
               </div>
             </section>
             <section className="min-w-0 space-y-3">
-              <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                加入角色 · 已选 {castIds(draft).length}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                  加入角色 · 已选 {castIds(draft).length}
+                </div>
+                {onCreateCharacter ? (
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs"
+                      onClick={() => createCharacter({ mode: "manual" })}
+                    >
+                      <UserPlus className="size-3" />
+                      新建角色
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs"
+                      onClick={() => createCharacter({ mode: "generate", kind: "character" })}
+                    >
+                      <Sparkles className="size-3" />
+                      AI 生成角色
+                    </Button>
+                  </div>
+                ) : null}
               </div>
               <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-2">
                 {info.characters.map((character) => (
@@ -468,7 +648,7 @@ export function WorldCreationWizard({
                     species={character.species}
                     selected={draft.selectedCast.includes(character.character_id)}
                     onToggle={() => handleToggleCast(character.character_id)}
-                    onEdit={() => onEditCharacter(character.character_id)}
+                    onEdit={() => editCharacter(character.character_id)}
                   />
                 ))}
               </div>
@@ -556,9 +736,13 @@ export function WorldCreationWizard({
             { key: "名称", value: effectiveName(draft) || "由系统分配", step: 1 as Step },
             {
               key: "角色",
-              value: castIds(draft).length
-                ? `${castIds(draft).length} 名出场角色`
-                : "未选择出场角色",
+              value:
+                (castIds(draft).length
+                  ? `${castIds(draft).length} 名出场角色`
+                  : "未选择出场角色") +
+                (pendingAiCast(draft).length
+                  ? `，${pendingAiCast(draft).length} 名 AI 角色未生成`
+                  : ""),
               step: 2 as Step,
             },
             { key: "世界设定", value: loreStatus(draft), step: 3 as Step },
@@ -648,6 +832,87 @@ export function WorldCreationWizard({
         onClose={() => setSceneEditorOpen(false)}
       />
     </>
+  );
+}
+
+/**
+ * 第 2 步顶部：AI 方案提议的角色。
+ *
+ * 对上卡的显示卡名（已勾选或已设为玩家）；没对上的是意图，点「生成」去角色
+ * 管理页走车卡链路 —— 由作者逐个点，回填方案本身不花模型调用。
+ */
+function AiCastPanel({
+  draft,
+  characterName,
+  canGenerate,
+  onGenerate,
+  onDismiss,
+}: {
+  draft: WorldDraft;
+  characterName: (id: string) => string;
+  canGenerate: boolean;
+  onGenerate: (intent: AiCastIntent) => void;
+  onDismiss: (key: string) => void;
+}) {
+  return (
+    <section className="space-y-2 rounded-lg border border-border/60 p-3 sm:p-4" data-testid="ai-cast-panel">
+      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+        AI 提议的角色 · 待生成 {pendingAiCast(draft).length}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        已有角色卡直接选用；其余点「生成」进入角色管理，角色卡生成后在「角色卡提案」中批准，返回后自动勾选。
+      </p>
+      <div className="space-y-1.5">
+        {draft.aiCast.map((intent) => (
+          <div
+            key={intent.key}
+            data-testid="ai-cast-row"
+            data-name={intent.name}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 px-2 py-1.5 sm:flex-nowrap"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
+                <span className="min-w-0 truncate">{intent.name}</span>
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {intent.isPlayer ? "玩家" : "角色"}
+                </span>
+              </div>
+              <div className="truncate text-[11px] text-muted-foreground">
+                {intent.cardId ? `已选用 ${characterName(intent.cardId)}` : intent.intent}
+              </div>
+            </div>
+            {intent.cardId === null ? (
+              <div className="flex shrink-0 gap-1">
+                {canGenerate ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() => onGenerate(intent)}
+                    aria-label={`生成${intent.name}`}
+                  >
+                    <Sparkles className="size-3" />
+                    生成
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  onClick={() => onDismiss(intent.key)}
+                  aria-label={`移除${intent.name}`}
+                  title={`移除${intent.name}`}
+                >
+                  <X className="size-3" />
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
-import { WorldCreationWizard } from "./sessions/WorldCreationWizard";
+import { WorldCreationWizard, type WizardCharacterRequest } from "./sessions/WorldCreationWizard";
 import { useSquareAvatarMap } from "./character/useSquareAvatar";
 import {
   getChatStatus,
@@ -21,7 +21,7 @@ import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { StateApprovalPanel } from "./layout/StateApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
-import { CharacterManager } from "./layout/CharacterManager";
+import { CharacterManager, type CharacterManagerInitialAction } from "./layout/CharacterManager";
 import { applyTheme, useAppearancePrefs } from "./layout/appearancePrefs";
 import { LorebookManager } from "./layout/LorebookManager";
 import { SceneManager } from "./layout/SceneManager";
@@ -133,6 +133,9 @@ export default function App() {
   const [wizardOpen, setWizardOpen] = useState(false);
   /** 从向导内进入角色编辑时，角色管理页不绑定任何世界。 */
   const [editingFromWizard, setEditingFromWizard] = useState(false);
+  /** 从向导第 2 步新建角色：角色管理页打开时立即开新卡或打开「生成角色」。 */
+  const [characterManagerAction, setCharacterManagerAction] =
+    useState<CharacterManagerInitialAction | null>(null);
   /** 会话卡实例弹窗当前打开的角色。null = 没开。 */
   const [sessionInstanceCharacter, setSessionInstanceCharacter] = useState<string | null>(null);
   /**
@@ -214,7 +217,19 @@ export default function App() {
   const [characterEditToken, setCharacterEditToken] = useState(0);
   const openWizardCharacterEditor = useCallback((characterId: string) => {
     setEditingFromWizard(true);
+    setCharacterManagerAction(null);
     setCharacterManagerSelected(characterId);
+    setCharacterManagerOpen(true);
+  }, []);
+  /**
+   * 从向导第 2 步新建角色：同一扇不绑定世界的门，打开时直接开新卡或打开
+   * 「生成角色」对话框。关闭时与编辑一样自增 `characterEditToken`，向导据此
+   * 重读清单、把新卡自动勾选。
+   */
+  const openWizardCharacterCreator = useCallback((request: WizardCharacterRequest) => {
+    setEditingFromWizard(true);
+    setCharacterManagerSelected(null);
+    setCharacterManagerAction(request);
     setCharacterManagerOpen(true);
   }, []);
 
@@ -486,7 +501,9 @@ export default function App() {
               selectedId={characterManagerSelected}
               onSelect={setCharacterManagerSelected}
               initialProposalsOpen={characterManagerProposalsOpen}
+              initialAction={characterManagerAction}
               onClose={() => {
+                setCharacterManagerAction(null);
                 setCharacterManagerOpen(false);
                 setCharacterManagerProposalsOpen(false);
                 // 从向导进来的：回去后重读角色清单，让编辑结果可见。
@@ -594,6 +611,7 @@ export default function App() {
         open={wizardOpen}
         onOpenChange={setWizardOpen}
         onEditCharacter={openWizardCharacterEditor}
+        onCreateCharacter={openWizardCharacterCreator}
         onCreated={handleWorldCreated}
         onOpenLorebook={openLorebookFor}
         refreshToken={characterEditToken}
