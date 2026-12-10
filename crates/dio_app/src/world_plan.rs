@@ -9,7 +9,8 @@
 //! 追问是可选的（默认关，因为每多一轮就多花一次模型调用）：打开时模型可以
 //! 改调 `ask_follow_up` 提出至多 [`MAX_FOLLOW_UP_QUESTIONS`] 个问题，本次调用
 //! 就此结束、把问题交给界面；作者答完（或跳过）后再调一次，带上这一轮的问答。
-//! 追问最多 [`MAX_FOLLOW_UP_ROUNDS`] 轮，用完之后工具清单里不再有追问工具。
+//! 追问轮数由作者设（默认 [`MAX_FOLLOW_UP_ROUNDS`]，至多 [`FOLLOW_UP_ROUNDS_LIMIT`]），
+//! 用完之后工具清单里不再有追问工具。
 //!
 //! 与 [`crate::card_gen_handler`] 同一个形状：对任意 [`ChatModel`] 与任意只读
 //! [`WorldPlanTool`] 泛型，测试用桩模型离线跑。
@@ -41,8 +42,10 @@ pub const FOLLOW_UP_TOOL: &str = "ask_follow_up";
 
 /// 一次调用最多跑几轮模型。读三类工具各一轮、提交一轮，再留两轮给校验退回。
 pub const MAX_ROUNDS: usize = 6;
-/// 追问最多几轮。每轮一次模型调用之外还要作者再答一次，所以压得很小。
+/// 追问默认最多几轮（作者没设时）。每轮一次模型调用之外还要作者再答一次，所以压得很小。
 pub const MAX_FOLLOW_UP_ROUNDS: usize = 2;
+/// 作者能设的追问轮数上限。
+pub const FOLLOW_UP_ROUNDS_LIMIT: usize = 5;
 /// 一轮追问最多几个问题。
 pub const MAX_FOLLOW_UP_QUESTIONS: usize = 3;
 
@@ -112,12 +115,22 @@ pub struct WorldPlanRequest {
     /// 作者是否勾选了「允许追问」。
     #[serde(default)]
     pub allow_follow_up: bool,
+    /// 作者设的追问轮数上限；缺省按 [`MAX_FOLLOW_UP_ROUNDS`]，越界钳到 1..=[`FOLLOW_UP_ROUNDS_LIMIT`]。
+    #[serde(default)]
+    pub max_follow_up_rounds: Option<usize>,
 }
 
 impl WorldPlanRequest {
+    /// 这次请求的追问轮数上限（已钳制）。
+    pub fn follow_up_rounds(&self) -> usize {
+        self.max_follow_up_rounds
+            .unwrap_or(MAX_FOLLOW_UP_ROUNDS)
+            .clamp(1, FOLLOW_UP_ROUNDS_LIMIT)
+    }
+
     /// 这一次还能不能追问：勾选了、且轮数没用完。
     pub fn may_follow_up(&self) -> bool {
-        self.allow_follow_up && self.follow_ups.len() < MAX_FOLLOW_UP_ROUNDS
+        self.allow_follow_up && self.follow_ups.len() < self.follow_up_rounds()
     }
 }
 
@@ -437,7 +450,12 @@ pub fn render_answers(request: &WorldPlanRequest) -> String {
         push_qa(&mut out, qa);
     }
     for (i, round) in request.follow_ups.iter().enumerate() {
-        out.push_str(&format!("\n### 第 {} 轮追问\n", i + 1));
+        let skipped = round.iter().all(|qa| qa.answer.trim().is_empty());
+        out.push_str(&format!(
+            "\n### 第 {} 轮追问（之前向作者提的问题与作者的回答{}）\n",
+            i + 1,
+            if skipped { "；作者整轮跳过，没有回答" } else { "" }
+        ));
         for qa in round {
             push_qa(&mut out, qa);
         }
@@ -463,10 +481,20 @@ fn push_qa(out: &mut String, qa: &QuestionAnswer) {
 
 fn system_prompt(request: &WorldPlanRequest) -> String {
     let answers = render_answers(request);
+    let asked = request.follow_ups.len();
+    let limit = request.follow_up_rounds();
     let follow_up = if request.may_follow_up() {
         format!(
-            "\n## 追问\n作者允许追问。只有在回答过于模糊、而且答案会明显改变方案时，才调用 ask_follow_up 提出至多 {MAX_FOLLOW_UP_QUESTIONS} 个简短问题（不必读工具，问完本次即结束）；否则直接提交方案。问题不要用「你」「您」称呼作者，写成「想让……」「希望……」这样的句式。\n"
+            "\n## 追问\n作者允许追问，最多 {limit} 次，已问 {asked} 次，这是第 {next} 次机会（含本次还剩 {left} 次）。只有在回答过于模糊、而且答案会明显改变方案时，才调用 ask_follow_up 提出至多 {MAX_FOLLOW_UP_QUESTIONS} 个简短问题（先问再读工具，问完本次即结束）；否则直接提交方案。把最要紧的问题放在前面一次问完，不要为凑次数而问。问过的问题不要重复问；作者留空的题目表示没有想法，由你决定。问题不要用「你」「您」称呼作者，写成「想让……」「希望……」这样的句式。\n",
+            next = asked + 1,
+            left = limit - asked,
         )
+    } else if request.allow_follow_up && asked > 0 {
+        format!(
+            "\n## 追问\n追问次数已用完（{asked}/{limit}）：不要再问，作者留空的地方自行补全，直接提交方案。\n"
+        )
+    } else if asked > 0 {
+        "\n## 追问\n作者选择不再追问：留空的地方自行补全，直接提交方案。\n".to_owned()
     } else {
         "\n## 追问\n本次不允许追问：信息不够时自行补全，直接提交方案。\n".to_owned()
     };
@@ -1192,6 +1220,7 @@ mod tests {
                 .collect(),
             follow_ups: Vec::new(),
             allow_follow_up,
+            max_follow_up_rounds: None,
         }
     }
 
@@ -1538,6 +1567,49 @@ mod tests {
         for title in STANDARD_CHAPTERS {
             assert!(prompt.contains(&format!("「{title}」")), "{title}");
         }
+    }
+
+
+    #[test]
+    fn follow_up_rounds_default_clamp_and_gate() {
+        let mut r = request(&[], true);
+        assert_eq!(r.follow_up_rounds(), MAX_FOLLOW_UP_ROUNDS);
+        r.max_follow_up_rounds = Some(0);
+        assert_eq!(r.follow_up_rounds(), 1);
+        r.max_follow_up_rounds = Some(99);
+        assert_eq!(r.follow_up_rounds(), FOLLOW_UP_ROUNDS_LIMIT);
+        r.max_follow_up_rounds = Some(3);
+        let round = vec![QuestionAnswer { question: "基调".into(), answer: "轻松".into() }];
+        r.follow_ups = vec![round.clone(), round.clone()];
+        assert!(r.may_follow_up(), "2 of 3 used");
+        r.follow_ups.push(round);
+        assert!(!r.may_follow_up(), "3 of 3 used");
+    }
+
+    #[test]
+    fn follow_up_context_carries_history_count_and_exhaustion() {
+        let mut r = request(&[("想要怎样的世界", "海边小镇")], true);
+        r.max_follow_up_rounds = Some(3);
+        r.follow_ups = vec![
+            vec![QuestionAnswer { question: "偏好的基调".into(), answer: "轻松".into() }],
+            vec![QuestionAnswer { question: "有没有魔法".into(), answer: "".into() }],
+        ];
+        let p = system_prompt(&r);
+        assert!(p.contains("海边小镇"), "{p}");
+        assert!(p.contains("第 1 轮追问（之前向作者提的问题与作者的回答）"), "{p}");
+        assert!(p.contains("偏好的基调\n  轻松"), "{p}");
+        assert!(p.contains("第 2 轮追问（之前向作者提的问题与作者的回答；作者整轮跳过"), "{p}");
+        assert!(p.contains("最多 3 次，已问 2 次，这是第 3 次机会（含本次还剩 1 次）"), "{p}");
+        assert!(p.contains("问过的问题不要重复问"), "{p}");
+        assert!(!p.contains("{%"), "unfilled slot: {p}");
+
+        r.follow_ups.push(vec![QuestionAnswer { question: "主角几岁".into(), answer: "十七".into() }]);
+        let p = system_prompt(&r);
+        assert!(p.contains("追问次数已用完（3/3）"), "{p}");
+        assert!(!tool_definitions(r.may_follow_up()).iter().any(|t| t.name == FOLLOW_UP_TOOL));
+
+        r.allow_follow_up = false;
+        assert!(system_prompt(&r).contains("作者选择不再追问"));
     }
 
 }

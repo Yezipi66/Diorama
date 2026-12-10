@@ -1851,6 +1851,8 @@ export interface WorldPlanRequestDto {
   answers: WorldPlanQuestionAnswerDto[];
   follow_ups: WorldPlanQuestionAnswerDto[][];
   allow_follow_up: boolean;
+  /** 追问轮数上限；缺省 2，后端钳到 1–5。 */
+  max_follow_up_rounds?: number;
 }
 
 /** 方案里的一名角色。`existing_id` 有值 = 复用现有卡，否则是待生成的意图。 */
