@@ -238,15 +238,11 @@ pub fn generate_card_with_settings<T: CardGenTool>(
     // An unconfigured image endpoint is `Ok(None)`, not an error: the card text
     // is legitimate on its own, so the wrapper degrades to no image, not to a
     // failed generation.
-    let provider = crate::portrait::ComfyUiProvider::from_settings(settings)
+    // The 立绘 lane picks the backend by its endpoint's kind (OpenAI images,
+    // ComfyUI, SD WebUI); an unbound lane is `None`.
+    let provider = crate::portrait_lane::provider_from_settings(settings)
         .map_err(|e| CardGenError::Llm(format!("portrait provider: {e}")))?;
-    generate_card(
-        &model,
-        tool,
-        pending,
-        request,
-        provider.as_ref().map(|p| p as &dyn PortraitProvider),
-    )
+    generate_card(&model, tool, pending, request, provider.as_deref())
 }
 
 /// The Chinese system prompt: tier meaning, manifest, bounds, and the protocol.

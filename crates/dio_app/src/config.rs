@@ -329,7 +329,8 @@ pub const ENV_CARD_TIMEOUT_SECS: &str = "DIORAMA_CARD_TIMEOUT_SECS";
 
 /// Environment variable overriding [`Settings::portrait_endpoint`].
 ///
-/// The ComfyUI server the portrait step talks to. Unset means
+/// The base URL of the 立绘 lane — the image service the portrait step talks
+/// to, of the protocol [`ENV_PORTRAIT_KIND`] names. Unset means
 /// [`dio_core::portrait::PortraitError::Unset`]: no image is generated and
 /// the card text is unaffected, because design §7 makes a failed image
 /// non-fatal rather than a failed card.
@@ -343,6 +344,29 @@ pub const ENV_PORTRAIT_ENDPOINT: &str = "DIORAMA_PORTRAIT_ENDPOINT";
 /// `env.conf` — a workflow is something a user edits in an editor and saves,
 /// not something they type into a settings box.
 pub const ENV_PORTRAIT_WORKFLOW: &str = "DIORAMA_PORTRAIT_WORKFLOW";
+
+/// Environment variable overriding [`Settings::portrait_kind`]:
+/// `openai` / `comfyui` / `sdwebui`.
+///
+/// Absent means `comfyui`, not the endpoint registry's `openai` default:
+/// before the 立绘 lane existed, [`ENV_PORTRAIT_ENDPOINT`] could only be a
+/// ComfyUI server, and an `env.conf` written then has the URL and no kind. An
+/// unrecognised word also falls back to `comfyui` — the same "the knob you
+/// mistyped does not stop the program" policy as every other value here.
+pub const ENV_PORTRAIT_KIND: &str = "DIORAMA_PORTRAIT_KIND";
+
+/// Environment variable overriding [`Settings::portrait_model`].
+///
+/// What the model means depends on the kind: the `model` field of an OpenAI
+/// images request, the checkpoint a ComfyUI workflow loads through
+/// `{{ckpt_name}}`, the `sd_model_checkpoint` an SD WebUI switches to. Unset is
+/// legitimate for the latter two (the workflow names its own / the loaded one).
+pub const ENV_PORTRAIT_MODEL: &str = "DIORAMA_PORTRAIT_MODEL";
+
+/// Environment variable overriding [`Settings::portrait_timeout`], in whole
+/// seconds. Bounds one portrait — for ComfyUI the whole submit-and-poll, for
+/// the other two the single request.
+pub const ENV_PORTRAIT_TIMEOUT_SECS: &str = "DIORAMA_PORTRAIT_TIMEOUT_SECS";
 
 /// Reply strategy for multi-character conversations.
 ///
@@ -626,14 +650,22 @@ pub struct Settings {
     pub card_model: Option<String>,
     /// Per-request timeout for the card role.
     pub card_timeout: Option<Duration>,
-    /// Base URL of the ComfyUI server portraits are generated on, e.g.
+    /// Base URL of the 立绘 lane's image service, e.g.
     /// `http://127.0.0.1:8188`. `None` means no portrait step: a proposal is
     /// staged with its text and no `raw.png`, and approval writes a card with
     /// no portrait assets.
     pub portrait_endpoint: Option<String>,
     /// Path to a ComfyUI workflow JSON to submit for each portrait. `None`
-    /// selects the provider's built-in minimal txt2img graph.
+    /// selects the provider's built-in minimal txt2img graph. ComfyUI only;
+    /// ignored by the other two kinds.
     pub portrait_workflow: Option<PathBuf>,
+    /// Which protocol [`Self::portrait_endpoint`] speaks. See
+    /// [`ENV_PORTRAIT_KIND`] for why the absent value is ComfyUI.
+    pub portrait_kind: crate::endpoints::EndpointKind,
+    /// The 立绘 lane's model / checkpoint. See [`ENV_PORTRAIT_MODEL`].
+    pub portrait_model: Option<String>,
+    /// Budget for one portrait. `None` = the provider's default.
+    pub portrait_timeout: Option<Duration>,
     /// debt-2 phase 10: how many consecutive divergent observations a
     /// character's field must accumulate before a long-term evaluation is due.
     ///
@@ -809,6 +841,9 @@ impl Default for Settings {
             card_timeout: None,
             portrait_endpoint: None,
             portrait_workflow: None,
+            portrait_kind: crate::endpoints::EndpointKind::ComfyUi,
+            portrait_model: None,
+            portrait_timeout: None,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             history_window: DEFAULT_HISTORY_WINDOW,
@@ -952,6 +987,14 @@ impl Settings {
                 .map(Duration::from_secs),
             portrait_endpoint: var(ENV_PORTRAIT_ENDPOINT),
             portrait_workflow: var(ENV_PORTRAIT_WORKFLOW).map(PathBuf::from),
+            portrait_kind: var(ENV_PORTRAIT_KIND)
+                .and_then(|word| crate::endpoints::EndpointKind::parse(&word))
+                .unwrap_or(d.portrait_kind),
+            portrait_model: var(ENV_PORTRAIT_MODEL),
+            portrait_timeout: var(ENV_PORTRAIT_TIMEOUT_SECS)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a
@@ -1687,6 +1730,42 @@ mod tests {
             unset.card_tool_enabled,
             Settings::default().card_tool_enabled
         );
+    }
+
+    #[test]
+    fn the_portrait_lane_reads_kind_model_and_timeout() {
+        use crate::endpoints::EndpointKind;
+        let pairs = [
+            (ENV_PORTRAIT_ENDPOINT, "http://127.0.0.1:7860"),
+            (ENV_PORTRAIT_KIND, "SDWebUI"),
+            (ENV_PORTRAIT_MODEL, "anything-v5"),
+            (ENV_PORTRAIT_TIMEOUT_SECS, "240"),
+        ];
+        let s = Settings::from_lookup(&|name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        });
+        assert_eq!(s.portrait_endpoint.as_deref(), Some("http://127.0.0.1:7860"));
+        assert_eq!(s.portrait_kind, EndpointKind::SdWebUi);
+        assert_eq!(s.portrait_model.as_deref(), Some("anything-v5"));
+        assert_eq!(s.portrait_timeout, Some(Duration::from_secs(240)));
+    }
+
+    #[test]
+    fn a_portrait_url_without_a_kind_is_the_comfyui_it_always_was() {
+        use crate::endpoints::EndpointKind;
+        let legacy = Settings::from_lookup(&|name| {
+            (name == ENV_PORTRAIT_ENDPOINT).then(|| "http://127.0.0.1:8188".to_owned())
+        });
+        assert_eq!(legacy.portrait_kind, EndpointKind::ComfyUi);
+        assert_eq!(legacy.portrait_model, None);
+        assert_eq!(legacy.portrait_timeout, None);
+        let typo = Settings::from_lookup(&|name| {
+            (name == ENV_PORTRAIT_KIND).then(|| "comfy".to_owned())
+        });
+        assert_eq!(typo.portrait_kind, EndpointKind::ComfyUi);
     }
 
     #[test]

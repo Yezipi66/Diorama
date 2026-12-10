@@ -58,6 +58,56 @@ pub const FILE: &str = "endpoints.json";
 /// is the same promise — the value is on disk, not on screen.
 pub const MASK: &str = "••••••••";
 
+/// What protocol a gateway speaks.
+///
+/// Text lanes only ever talk to an OpenAI-compatible chat API; the 立绘 lane
+/// (image generation) can also talk to ComfyUI or to an SD WebUI (A1111 /
+/// Forge). The kind is a property of the *server*, not of the lane, so it lives
+/// on the endpoint: one ComfyUI box is ComfyUI whichever lane points at it.
+///
+/// `openai` is the default because every endpoint that existed before this
+/// field was an OpenAI-compatible one, and an `endpoints.json` written then has
+/// no `kind` key at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointKind {
+    /// OpenAI-compatible: `/v1/chat/completions` for text, `/v1/images/generations`
+    /// for images, `/v1/models` for the catalogue.
+    #[default]
+    #[serde(rename = "openai")]
+    OpenAi,
+    /// ComfyUI: `/prompt` + `/history` for images, `/object_info` for checkpoints.
+    #[serde(rename = "comfyui")]
+    ComfyUi,
+    /// Stable Diffusion WebUI (A1111 / Forge): `/sdapi/v1/txt2img`, `/sdapi/v1/sd-models`.
+    #[serde(rename = "sdwebui")]
+    SdWebUi,
+}
+
+impl EndpointKind {
+    /// The word `endpoints.json`, `env.conf` and the settings page use.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::ComfyUi => "comfyui",
+            Self::SdWebUi => "sdwebui",
+        }
+    }
+
+    /// Read the word back. Unknown words are `None`, never a silent default:
+    /// a typo must not turn a ComfyUI server into an OpenAI one.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "openai" => Some(Self::OpenAi),
+            "comfyui" => Some(Self::ComfyUi),
+            "sdwebui" => Some(Self::SdWebUi),
+            _ => None,
+        }
+    }
+}
+
 /// One gateway.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointEntry {
@@ -79,6 +129,10 @@ pub struct EndpointEntry {
     /// network does.
     #[serde(default)]
     pub models: Vec<String>,
+    /// The protocol this gateway speaks. Absent in files written before the
+    /// 立绘 lane existed, which is exactly the OpenAI-compatible default.
+    #[serde(default)]
+    pub kind: EndpointKind,
 }
 
 impl EndpointEntry {
@@ -326,11 +380,41 @@ impl Registry {
                 base_url: trim_url(url),
                 api_key: key.trim().to_string(),
                 models: Vec::new(),
+                kind: EndpointKind::OpenAi,
             };
             self.upsert(entry);
             added += 1;
         }
         added
+    }
+
+    /// Adopt the pre-lane portrait setting as a ComfyUI endpoint.
+    ///
+    /// Before the 立绘 lane, `DIORAMA_PORTRAIT_ENDPOINT` held a ComfyUI base URL
+    /// typed into the 角色卡 page; ComfyUI was the only image backend there was.
+    /// The lane keeps that same `env.conf` key, so the runtime already reads it
+    /// — what is missing is an endpoint card for the settings page to bind the
+    /// lane to, without which the lane would show as unbound and the next save
+    /// would delete the URL.
+    ///
+    /// Adds one `comfyui` entry when the URL is set and no endpoint serves it
+    /// yet; answers whether it added one. A URL some endpoint already serves is
+    /// left alone, whatever its kind: the user made that card on purpose.
+    /// Idempotent, like [`Self::adopt_legacy`].
+    pub fn adopt_legacy_portrait(&mut self, url: &str, key: &str) -> bool {
+        if trim_url(url).is_empty() || self.find_by_url(url).is_some() {
+            return false;
+        }
+        let entry = EndpointEntry {
+            id: String::new(),
+            name: format!("ComfyUI（{}）", name_from_url(url)),
+            base_url: trim_url(url),
+            api_key: key.trim().to_string(),
+            models: Vec::new(),
+            kind: EndpointKind::ComfyUi,
+        };
+        self.upsert(entry);
+        true
     }
 
     /// Fill in the credential of an endpoint created by `adopt_legacy` from a
@@ -456,9 +540,10 @@ fn key_not_submitted(submitted: &str) -> bool {
     trimmed.is_empty() || trimmed == MASK
 }
 
-// ── The five lanes ────────────────────────────────────────────────────────
+// ── The lanes ─────────────────────────────────────────────────────────────
 
-/// Which of the engine's five roles a lane drives.
+/// Which of the engine's six roles a lane drives: five text lanes and the 立绘
+/// (image generation) lane.
 ///
 /// The order here is the order the settings page lists them in; nothing else
 /// depends on it.
@@ -474,16 +559,21 @@ pub enum Lane {
     State,
     /// Character-card generation.
     Card,
+    /// 立绘: portrait image generation for generated cards. The only lane that
+    /// may point at a non-OpenAI endpoint (ComfyUI, SD WebUI), and the only one
+    /// for which "unbound" is an everyday state — no image, card text intact.
+    Portrait,
 }
 
 impl Lane {
-    /// The five lanes in the order the settings page lists them.
-    pub const ALL: [Self; 5] = [
+    /// Every lane, in the order the settings page lists them.
+    pub const ALL: [Self; 6] = [
         Self::Chat,
         Self::Write,
         Self::Director,
         Self::State,
         Self::Card,
+        Self::Portrait,
     ];
 
     /// The word `keys.toml` and the settings page use for this role.
@@ -495,6 +585,7 @@ impl Lane {
             Self::Director => "director",
             Self::State => "state",
             Self::Card => "card",
+            Self::Portrait => "portrait",
         }
     }
 
@@ -507,6 +598,9 @@ impl Lane {
             Self::Director => "DIORAMA_DIRECTOR_ENDPOINT",
             Self::State => "DIORAMA_STATE_ENDPOINT",
             Self::Card => "DIORAMA_CARD_ENDPOINT",
+            // The same key the pre-lane 角色卡 page wrote, on purpose: an
+            // existing install keeps its ComfyUI URL without a migration step.
+            Self::Portrait => "DIORAMA_PORTRAIT_ENDPOINT",
         }
     }
 
@@ -519,6 +613,7 @@ impl Lane {
             Self::Director => "DIORAMA_DIRECTOR_MODEL",
             Self::State => "DIORAMA_STATE_MODEL",
             Self::Card => "DIORAMA_CARD_MODEL",
+            Self::Portrait => "DIORAMA_PORTRAIT_MODEL",
         }
     }
 
@@ -531,6 +626,43 @@ impl Lane {
             Self::Director => "DIORAMA_DIRECTOR_TIMEOUT_SECS",
             Self::State => "DIORAMA_STATE_TIMEOUT_SECS",
             Self::Card => "DIORAMA_CARD_TIMEOUT_SECS",
+            Self::Portrait => "DIORAMA_PORTRAIT_TIMEOUT_SECS",
+        }
+    }
+
+    /// The `env.conf` key holding the protocol of this lane's endpoint, for the
+    /// one lane that has a choice. Text lanes are always OpenAI-compatible and
+    /// write no such key.
+    #[must_use]
+    pub fn env_kind(self) -> Option<&'static str> {
+        match self {
+            Self::Portrait => Some("DIORAMA_PORTRAIT_KIND"),
+            _ => None,
+        }
+    }
+
+    /// Whether this lane can use an endpoint of `kind`.
+    ///
+    /// A text lane bound to a ComfyUI box would send chat completions to an
+    /// image queue; the 立绘 lane takes any of the three.
+    #[must_use]
+    pub fn accepts(self, kind: EndpointKind) -> bool {
+        match self {
+            Self::Portrait => true,
+            _ => kind == EndpointKind::OpenAi,
+        }
+    }
+
+    /// Whether a bound lane needs a model name to run.
+    ///
+    /// Text lanes always do. The 立绘 lane only does on an OpenAI-compatible
+    /// endpoint: a ComfyUI workflow may name its own checkpoint and an SD WebUI
+    /// uses whatever checkpoint is loaded when none is given.
+    #[must_use]
+    pub fn requires_model(self, kind: EndpointKind) -> bool {
+        match self {
+            Self::Portrait => kind == EndpointKind::OpenAi,
+            _ => true,
         }
     }
 
@@ -586,7 +718,12 @@ pub fn project(registry: &Registry, bindings: &[LaneBinding]) -> Projection {
     let mut keys = Vec::with_capacity(bindings.len());
     for binding in bindings {
         let lane = binding.lane;
-        let entry = registry.find(&binding.endpoint_id);
+        // An endpoint this lane cannot speak to is no binding at all; the
+        // command refuses such a save first (`first_kind_mismatch`), this only
+        // keeps `project` honest for any other caller.
+        let entry = registry
+            .find(&binding.endpoint_id)
+            .filter(|e| lane.accepts(e.kind));
         env.push((
             lane.env_endpoint().to_string(),
             entry.map(|e| trim_url(&e.base_url)).filter(|u| !u.is_empty()),
@@ -601,12 +738,28 @@ pub fn project(registry: &Registry, bindings: &[LaneBinding]) -> Projection {
             lane.env_timeout().to_string(),
             binding.timeout_secs.map(|secs| secs.to_string()),
         ));
+        if let Some(kind_key) = lane.env_kind() {
+            env.push((kind_key.to_string(), entry.map(|e| e.kind.id().to_string())));
+        }
         let key = entry
             .map(|e| e.api_key.trim().to_string())
             .filter(|k| !k.is_empty());
         keys.push((lane, key));
     }
     Projection { env, keys }
+}
+
+/// The first binding whose endpoint speaks a protocol its lane cannot use.
+///
+/// Answers `(lane, endpoint name)` so the command can say which pair it is —
+/// a text lane pointed at a ComfyUI server, say — instead of saving a lane
+/// that would silently not run.
+#[must_use]
+pub fn first_kind_mismatch(registry: &Registry, bindings: &[LaneBinding]) -> Option<(Lane, String)> {
+    bindings.iter().find_map(|binding| {
+        let entry = registry.find(&binding.endpoint_id)?;
+        (!binding.lane.accepts(entry.kind)).then(|| (binding.lane, entry.name.clone()))
+    })
 }
 
 /// What a lane's submitted endpoint reference resolves to after the merge.
@@ -693,6 +846,38 @@ pub fn probe_models(_base_url: &str, _api_key: &str) -> Result<Vec<String>, Stri
     Err("此构建没有网络栈（llm-http 未启用），无法探测模型列表".to_string())
 }
 
+/// Ask one gateway which models it offers, in its own protocol.
+///
+/// * `openai` — `/v1/models`, through [`probe_models`].
+/// * `comfyui` — the checkpoint list `CheckpointLoaderSimple` advertises in
+///   `/object_info`: the values the built-in workflow's `{{ckpt_name}}` takes.
+/// * `sdwebui` — `/sdapi/v1/sd-models`, the titles `sd_model_checkpoint` takes.
+///
+/// Same contract as [`probe_models`]: a route the server does not have is an
+/// empty list, a transport failure is an error.
+#[cfg(feature = "llm-http")]
+pub fn probe_models_of_kind(
+    kind: EndpointKind,
+    base_url: &str,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
+    match kind {
+        EndpointKind::OpenAi => probe_models(base_url, api_key),
+        EndpointKind::ComfyUi => crate::portrait_lane::probe_comfyui_checkpoints(base_url, api_key),
+        EndpointKind::SdWebUi => crate::portrait_lane::probe_sdwebui_models(base_url, api_key),
+    }
+}
+
+/// A build with no network stack cannot probe anything.
+#[cfg(not(feature = "llm-http"))]
+pub fn probe_models_of_kind(
+    _kind: EndpointKind,
+    base_url: &str,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
+    probe_models(base_url, api_key)
+}
+
 /// A readable default name for an endpoint nobody has named yet.
 ///
 /// The host, because that is what distinguishes two gateways in a list and what
@@ -729,6 +914,7 @@ mod tests {
             base_url: url.to_string(),
             api_key: String::new(),
             models: Vec::new(),
+            kind: EndpointKind::OpenAi,
         }
     }
 
@@ -1131,5 +1317,163 @@ mod tests {
             None,
             "两条不同地址不算重复"
         );
+    }
+
+    // ── 立绘一路与端点类型 ────────────────────────────────────────────────
+
+    #[test]
+    fn a_file_without_kind_reads_as_openai() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(FILE);
+        std::fs::write(
+            &path,
+            r#"{"version":1,"endpoints":[{"id":"ep1","name":"A","base_url":"https://a.example/v1"}]}"#,
+        )
+        .expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+        let reg = Registry::load_from(&path).expect("load");
+        assert_eq!(reg.endpoints[0].kind, EndpointKind::OpenAi);
+    }
+
+    #[test]
+    fn the_kind_round_trips_as_its_lowercase_word() {
+        let mut reg = Registry::default();
+        reg.upsert(EndpointEntry {
+            kind: EndpointKind::SdWebUi,
+            ..entry("Forge", "http://127.0.0.1:7860")
+        });
+        let text = serde_json::to_string(&reg).expect("json");
+        assert!(text.contains(r#""kind":"sdwebui""#), "{text}");
+        let back: Registry = serde_json::from_str(&text).expect("parse");
+        assert_eq!(back, reg);
+        for kind in [EndpointKind::OpenAi, EndpointKind::ComfyUi, EndpointKind::SdWebUi] {
+            assert_eq!(EndpointKind::parse(kind.id()), Some(kind));
+        }
+        assert_eq!(EndpointKind::parse("comfy"), None, "打错的词不能落成默认类型");
+    }
+
+    #[test]
+    fn the_portrait_lane_projects_url_model_kind_and_key() {
+        let mut reg = Registry::default();
+        reg.upsert(EndpointEntry {
+            kind: EndpointKind::ComfyUi,
+            api_key: "tok".into(),
+            ..entry("ComfyUI", "http://127.0.0.1:8188/")
+        });
+        let projection = project(
+            &reg,
+            &[LaneBinding {
+                lane: Lane::Portrait,
+                endpoint_id: "ep1".into(),
+                model: "sdxl.safetensors".into(),
+                timeout_secs: Some(300),
+            }],
+        );
+        assert_eq!(
+            env_of(&projection, "DIORAMA_PORTRAIT_ENDPOINT"),
+            Some(&Some("http://127.0.0.1:8188".to_string()))
+        );
+        assert_eq!(
+            env_of(&projection, "DIORAMA_PORTRAIT_MODEL"),
+            Some(&Some("sdxl.safetensors".to_string()))
+        );
+        assert_eq!(
+            env_of(&projection, "DIORAMA_PORTRAIT_KIND"),
+            Some(&Some("comfyui".to_string()))
+        );
+        assert_eq!(
+            env_of(&projection, "DIORAMA_PORTRAIT_TIMEOUT_SECS"),
+            Some(&Some("300".to_string()))
+        );
+        assert_eq!(projection.keys, vec![(Lane::Portrait, Some("tok".to_string()))]);
+    }
+
+    #[test]
+    fn an_unbound_portrait_lane_clears_its_kind_too() {
+        let projection = project(
+            &Registry::default(),
+            &[LaneBinding {
+                lane: Lane::Portrait,
+                endpoint_id: String::new(),
+                model: String::new(),
+                timeout_secs: None,
+            }],
+        );
+        assert_eq!(env_of(&projection, "DIORAMA_PORTRAIT_ENDPOINT"), Some(&None));
+        assert_eq!(env_of(&projection, "DIORAMA_PORTRAIT_KIND"), Some(&None));
+        assert_eq!(projection.keys, vec![(Lane::Portrait, None)]);
+    }
+
+    #[test]
+    fn text_lanes_write_no_kind_and_refuse_image_servers() {
+        let mut reg = Registry::default();
+        reg.upsert(EndpointEntry {
+            kind: EndpointKind::ComfyUi,
+            ..entry("ComfyUI", "http://127.0.0.1:8188")
+        });
+        let bindings = [LaneBinding {
+            lane: Lane::Chat,
+            endpoint_id: "ep1".into(),
+            model: "x".into(),
+            timeout_secs: None,
+        }];
+        assert_eq!(
+            first_kind_mismatch(&reg, &bindings),
+            Some((Lane::Chat, "ComfyUI".to_string()))
+        );
+        let projection = project(&reg, &bindings);
+        assert!(env_of(&projection, "DIORAMA_PORTRAIT_KIND").is_none());
+        assert_eq!(
+            env_of(&projection, "DIORAMA_CHAT_ENDPOINT"),
+            Some(&None),
+            "对话一路指向图像服务等于没绑"
+        );
+    }
+
+    #[test]
+    fn the_portrait_lane_accepts_every_kind_and_needs_a_model_only_on_openai() {
+        for kind in [EndpointKind::OpenAi, EndpointKind::ComfyUi, EndpointKind::SdWebUi] {
+            assert!(Lane::Portrait.accepts(kind));
+        }
+        assert!(Lane::Portrait.requires_model(EndpointKind::OpenAi));
+        assert!(!Lane::Portrait.requires_model(EndpointKind::ComfyUi));
+        assert!(!Lane::Portrait.requires_model(EndpointKind::SdWebUi));
+        assert!(Lane::Card.requires_model(EndpointKind::OpenAi));
+        assert_eq!(Lane::parse("portrait"), Some(Lane::Portrait));
+        assert_eq!(Lane::ALL.len(), 6);
+    }
+
+    #[test]
+    fn the_old_portrait_url_becomes_a_comfyui_endpoint_once() {
+        let mut reg = registry_with(&[("OpenAI", "https://api.openai.com/v1", "sk")]);
+        assert!(reg.adopt_legacy_portrait("http://127.0.0.1:8188/", ""));
+        assert!(!reg.adopt_legacy_portrait("http://127.0.0.1:8188", ""), "幂等");
+        assert!(!reg.adopt_legacy_portrait("  ", ""), "空地址不收");
+        assert_eq!(reg.endpoints.len(), 2);
+        let comfy = reg.find_by_url("http://127.0.0.1:8188").expect("adopted");
+        assert_eq!(comfy.kind, EndpointKind::ComfyUi);
+        assert_eq!(comfy.base_url, "http://127.0.0.1:8188");
+        assert!(comfy.name.contains("ComfyUI"), "{}", comfy.name);
+        // 已有端点占着这个地址：不改它的类型，也不再添一条。
+        assert!(!reg.adopt_legacy_portrait("https://api.openai.com/v1", ""));
+        assert_eq!(
+            reg.find_by_url("https://api.openai.com/v1").map(|e| e.kind),
+            Some(EndpointKind::OpenAi)
+        );
+    }
+
+    #[test]
+    fn a_submitted_kind_survives_the_merge() {
+        let mut reg = Registry::default();
+        reg.merge_submitted(&[EndpointEntry {
+            id: "new-1".into(),
+            kind: EndpointKind::SdWebUi,
+            ..entry("Forge", "http://127.0.0.1:7860")
+        }]);
+        assert_eq!(reg.endpoints[0].kind, EndpointKind::SdWebUi);
     }
 }
