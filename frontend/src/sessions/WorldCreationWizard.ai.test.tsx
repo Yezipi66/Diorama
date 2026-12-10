@@ -168,6 +168,28 @@ describe("第 1 步：AI 创建世界", () => {
     expect(second.allow_follow_up).toBe(true);
   });
 
+  it("追问次数可设：只设 1 次时，答完第一轮就不再允许追问", async () => {
+    planWorldMock
+      .mockResolvedValueOnce({ kind: "follow_up", questions: ["偏好的基调"] })
+      .mockResolvedValueOnce({ kind: "plan", plan: PLAN });
+    render(<WorldCreationWizard {...props()} />);
+    const form = await openQuestionnaire();
+    expect(within(form).queryByLabelText("最多追问次数")).toBeNull();
+    fireEvent.click(within(form).getByRole("checkbox"));
+    const rounds = within(form).getByLabelText("最多追问次数") as HTMLSelectElement;
+    expect(rounds.value).toBe("2");
+    fireEvent.change(rounds, { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "生成世界方案" }));
+
+    const followUp = await screen.findByTestId("world-plan-follow-up");
+    expect(planWorldMock.mock.calls[0][1]).toMatchObject({ allow_follow_up: true, max_follow_up_rounds: 1 });
+    expect(followUp.textContent).toContain("最多 1 次");
+    fireEvent.click(screen.getByRole("button", { name: "回答并继续" }));
+
+    await screen.findByTestId("world-plan-applied");
+    expect(planWorldMock.mock.calls[1][1].allow_follow_up).toBe(false);
+  });
+
   it("跳过追问：不再允许追问，直接生成", async () => {
     planWorldMock
       .mockResolvedValueOnce({ kind: "follow_up", questions: ["时代"] })

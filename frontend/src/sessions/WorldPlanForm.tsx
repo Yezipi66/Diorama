@@ -30,8 +30,10 @@ export const PRESET_QUESTIONS: ReadonlyArray<{ id: string; question: string; hin
   { id: "extra", question: "其他要求", hint: "想复用的角色、想避开的内容" },
 ];
 
-/** 与后端 `MAX_FOLLOW_UP_ROUNDS` 一致：界面上写明追问的上限。 */
+/** 与后端 `MAX_FOLLOW_UP_ROUNDS` 一致：默认的追问次数。 */
 export const MAX_FOLLOW_UP_ROUNDS = 2;
+/** 与后端 `FOLLOW_UP_ROUNDS_LIMIT` 一致：作者能设的追问次数上限。 */
+export const FOLLOW_UP_ROUNDS_LIMIT = 5;
 
 export interface WorldPlanFormProps {
   cardsDir: string;
@@ -66,6 +68,7 @@ export function WorldPlanForm({
   onCancel,
 }: WorldPlanFormProps) {
   const [allowFollowUp, setAllowFollowUp] = useState(false);
+  const [followUpRounds, setFollowUpRounds] = useState(MAX_FOLLOW_UP_ROUNDS);
   /** 已答过的追问轮。 */
   const [rounds, setRounds] = useState<WorldPlanQuestionAnswerDto[][]>([]);
   /** 当前待答的追问；null = 没有在追问。 */
@@ -88,6 +91,7 @@ export function WorldPlanForm({
         answers: questionnaire(),
         follow_ups: doneRounds,
         allow_follow_up: mayAsk,
+        max_follow_up_rounds: followUpRounds,
       });
       if (outcome.kind === "follow_up") {
         setFollowUp(outcome.questions);
@@ -119,14 +123,14 @@ export function WorldPlanForm({
     const done = [...rounds, round];
     setRounds(done);
     setFollowUp(null);
-    void run(done, !stop && allowFollowUp && done.length < MAX_FOLLOW_UP_ROUNDS);
+    void run(done, !stop && allowFollowUp && done.length < followUpRounds);
   };
 
   if (followUp) {
     return (
       <div className="space-y-4" data-testid="world-plan-follow-up">
         <p className="text-xs text-muted-foreground">
-          AI 追问（第 {rounds.length + 1} 次，最多 {MAX_FOLLOW_UP_ROUNDS} 次）。每题都可以留空。
+          AI 追问（第 {rounds.length + 1} 次，最多 {followUpRounds} 次）。每题都可以留空。
         </p>
         {followUp.map((question, index) => (
           <div key={`${rounds.length}-${index}`} className="space-y-1.5">
@@ -194,10 +198,29 @@ export function WorldPlanForm({
         <span>
           允许 AI 追问
           <span className="block text-muted-foreground">
-            回答模糊时 AI 会补问，最多 {MAX_FOLLOW_UP_ROUNDS} 次；每次追问多一次模型调用。
+            回答模糊时 AI 会补问；每次追问多一次模型调用。
           </span>
         </span>
       </label>
+      {allowFollowUp ? (
+        <label className="flex items-center gap-2 pl-5 text-xs">
+          最多追问
+          <select
+            aria-label="最多追问次数"
+            className="h-7 rounded-md border border-input bg-background px-1 text-xs"
+            value={followUpRounds}
+            onChange={(event) => setFollowUpRounds(Number(event.target.value))}
+            disabled={busy}
+          >
+            {Array.from({ length: FOLLOW_UP_ROUNDS_LIMIT }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          次
+        </label>
+      ) : null}
       {error ? (
         <p className="text-xs text-destructive" role="alert">
           {error}
