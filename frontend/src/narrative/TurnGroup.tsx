@@ -37,6 +37,11 @@ export interface TurnGroupProps {
   positions?: Record<string, string>;
   /** 读图用的会话 id；没有它就不显示附件缩略图。 */
   sessionId?: string | null;
+  /** 用户在名册里的 id 与名字；用户发言据此取头像。 */
+  userId?: string | null;
+  userName?: string | null;
+  /** 点头像：打开那个人的角色页。 */
+  onAvatarClick?: (id: string) => void;
 }
 
 export function TurnGroup({
@@ -49,6 +54,9 @@ export function TurnGroup({
   avatars,
   positions,
   sessionId = null,
+  userId = null,
+  userName = null,
+  onAvatarClick,
 }: TurnGroupProps) {
   //  换场行是**显示元素**，不往消息数组里塞假消息：消息 id、视角高亮、
   //  删除都按真实消息算，多一条就会被算进去。
@@ -124,6 +132,16 @@ export function TurnGroup({
                     showHeader={index === 0}
                     attachments={m.attachments}
                     sessionId={sessionId}
+                    userName={userName}
+                    userAvatarUrl={userId ? avatars?.[userId] ?? null : null}
+                    onAvatarClick={
+                      onAvatarClick
+                        ? () => {
+                            const target = speakerId ?? userId;
+                            if (target) onAvatarClick(target);
+                          }
+                        : undefined
+                    }
                   />
                 </Fragment>
               );

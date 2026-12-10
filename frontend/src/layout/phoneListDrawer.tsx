@@ -88,7 +88,7 @@ export function ManagerListChrome({
     <>
       <div
         data-slot="manager-list-scrim"
-        className="fixed inset-0 z-20 bg-black/40"
+        className="dio-scrim-enter fixed inset-0 z-20 bg-black/40"
         onClick={onClose}
       />
       <button type="button" data-slot="manager-list-close" onClick={onClose}>

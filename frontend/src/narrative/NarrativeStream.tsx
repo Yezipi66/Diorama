@@ -34,6 +34,8 @@ export interface NarrativeStreamProps {
   onSessionLost?: () => void;
   /** 打开角色卡提案面板。提案占住回合时，叙事流只给这个出口。 */
   onOpenProposals?: () => void;
+  /** 点头像：打开这个角色（或用户）的角色页。 */
+  onOpenCharacter?: (id: string) => void;
 }
 
 export function NarrativeStream({
@@ -44,7 +46,10 @@ export function NarrativeStream({
   positions,
   onSessionLost,
   onOpenProposals,
+  onOpenCharacter,
 }: NarrativeStreamProps) {
+  // 名册里的用户：用户头像和角色头像没有本质区别，有就画（作者 2026-12-11）。
+  const userEntry = Object.entries(roster).find(([id]) => id.startsWith("user_")) ?? null;
   const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
@@ -114,6 +119,18 @@ export function NarrativeStream({
     return null;
   }, [stream.messages]);
 
+  // 最近一轮没拿到台词（429、超时、模型报错）：用户那句话之后没有任何角色发言。
+  // 这时「重新生成」指的是**这一轮**，不能落到上一轮那句已经说完的台词上
+  // （作者 2026-12-11：「是上一句而不是这一句，我是无法接受的」）。
+  const lastRoundUnanswered = useMemo(() => {
+    for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
+      const role = stream.messages[i].role;
+      if (role === "character") return false;
+      if (role === "user") return true;
+    }
+    return false;
+  }, [stream.messages]);
+
   const disabled = stream.noSession || heldProposal !== null;
   const disabledReason = stream.noSession
     ? "还没有进入世界。新建或进入一个世界后再发送。"
@@ -125,7 +142,7 @@ export function NarrativeStream({
   const canReplay =
     !disabled && !stream.generating && !stream.commanding && stream.messages.length > 0;
   // 没有角色台词时那颗按钮没有对象可改 —— 藏起来，而不是点下去什么都不发生。
-  const canRewrite = canReplay && lastReply !== null;
+  const canRewrite = canReplay && (lastRoundUnanswered || lastReply !== null);
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -175,6 +192,9 @@ export function NarrativeStream({
               avatars={avatars}
               positions={positions}
               sessionId={sessionId}
+              userId={userEntry?.[0] ?? null}
+              userName={userEntry?.[1] ?? null}
+              onAvatarClick={onOpenCharacter}
             />
           ))}
 
@@ -221,7 +241,13 @@ export function NarrativeStream({
           {canReplay ? (
             <ReplayActions
               onContinue={() => void stream.runCommand("/continue")}
+              unanswered={lastRoundUnanswered}
               onRewrite={() => {
+                if (lastRoundUnanswered) {
+                  // 原样重跑这一轮：用户那句话已经在库里，后端 /retry 拿它重新要回答。
+                  void stream.runCommand("/retry");
+                  return;
+                }
                 if (!lastReply?.turn_id) return;
                 setRetryTarget({
                   turnId: lastReply.turn_id,
@@ -291,9 +317,12 @@ export function ReplayActions({
   onContinue,
   onRewrite,
   rewriteEnabled = true,
+  unanswered = false,
 }: {
   onContinue: () => void;
   onRewrite: () => void;
+  /** 最近一轮没有台词：按钮改为重新生成这一轮。 */
+  unanswered?: boolean;
   /** 没有可改的台词时那颗按钮只是摆着，点下去不会有反应 —— 那时置灰。 */
   rewriteEnabled?: boolean;
 }) {
@@ -316,8 +345,12 @@ export function ReplayActions({
       </button>
       <button
         type="button"
-        aria-label="修改这句台词"
-        title="修改这句台词：生成几句候选，选一句替换（用户回合不变）"
+        aria-label={unanswered ? "重新生成这一轮" : "修改这句台词"}
+        title={
+          unanswered
+            ? "重新生成这一轮：这一轮没有拿到回复，用同一句话再要一次"
+            : "修改这句台词：生成几句候选，选一句替换（用户回合不变）"
+        }
         onClick={onRewrite}
         disabled={!rewriteEnabled}
         className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"

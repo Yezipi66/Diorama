@@ -128,6 +128,31 @@ describe("整轮说完后的两个图标", () => {
     expect(vi.mocked(sendMessage).mock.calls.map((c) => c[0])).toEqual(["/continue"]);
   });
 
+  it("最近一轮没拿到回复（如 429）时，按钮重跑这一轮，而不是改上一轮的台词", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce([
+      {
+        id: "m1",
+        turn_id: "t1",
+        role: "character",
+        text: "你终于来了。",
+        character_id: "char_001",
+        characterName: "苏晚",
+        timestamp: 0,
+      },
+      { id: "m2", turn_id: "t2", role: "user", text: "我来了。", timestamp: 1 },
+    ]);
+    vi.mocked(sendMessage).mockClear();
+    const { getByLabelText, queryByLabelText, queryByText } = render(
+      <NarrativeStream sessionId="s1" running={true} />,
+    );
+    const button = await waitFor(() => getByLabelText("重新生成这一轮"));
+    expect(queryByLabelText("修改这句台词")).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/retry"));
+    // 没有打开改上一句台词的面板。
+    expect(queryByText("你终于来了。", { selector: "textarea" })).toBeNull();
+  });
+
   it("一个字都没有时不出现", () => {
     const { queryByLabelText } = render(<NarrativeStream sessionId="s1" running={true} />);
     expect(queryByLabelText("继续回复")).toBeNull();

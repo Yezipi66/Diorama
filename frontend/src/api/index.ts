@@ -1401,8 +1401,23 @@ export async function getToolCalls(turnId: string): Promise<ToolCallMeta[]> {
 
 // ─── 记忆 ───
 
-export async function getMemories(characterId: string): Promise<MemoryDto[]> {
-  return invoke<MemoryDto[]>("get_memories", { characterId });
+export async function getMemories(characterId: string, sessionId?: string | null): Promise<MemoryDto[]> {
+  return invoke<MemoryDto[]>("get_memories", { characterId, sessionId: sessionId ?? null });
+}
+
+/** 改一条记忆：追加一个修订版本，旧版本留在审计里。 */
+export async function updateMemory(memoryId: string, content: string): Promise<void> {
+  return invoke("update_memory", { memoryId, content, reason: "ui" });
+}
+
+/** 手动加一条记忆，返回新记忆的 id。 */
+export async function addMemory(characterId: string, content: string, sessionId?: string | null): Promise<string> {
+  return invoke<string>("add_memory", { characterId, content, sessionId: sessionId ?? null });
+}
+
+/** 删除一条记忆（软删）。 */
+export async function deleteMemory(memoryId: string): Promise<void> {
+  return invoke("delete_memory", { memoryId });
 }
 
 // ─── 队列/后台 ───

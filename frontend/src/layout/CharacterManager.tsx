@@ -36,7 +36,22 @@ import {
   getRoleWorld,
   type CardProposalDto,
   type RuntimeStateDto,
+  addMemory,
+  deleteMemory,
+  getMemories,
+  updateMemory,
 } from "../api";
+import type { MemoryDto } from "../types/MemoryDto";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../components/ui/alert-dialog";
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
 import { CARD_FIELDS, DASH } from "../character/types";
@@ -1369,7 +1384,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                         onRetireCold={retireCold}
                         onCompanion={saveCompanion}
                       />
-                    ) : (
+                    ) : null}
+                    {activeTab === "state" && sessionId && selectedId && !isDraft ? (
+                      <MemoryPanel sessionId={sessionId} characterId={selectedId} />
+                    ) : null}
+                    {activeTab === "state" ? null : (
                       <CardTab
                         card={cardData}
                         characterId={isDraft ? "草稿（未保存）" : (selectedId ?? "")}
@@ -2690,3 +2709,173 @@ function InteriorSection({
   );
 }
 
+
+// ── 记忆（角色状态 tab 末尾）────────────────────────────────────────────
+/**
+ * 这个角色在**当前世界**里的记忆：看、改、删、手动加。
+ *
+ * 记忆依赖世界（同一个角色换一个世界就是另一套记忆），所以入口放在角色状态
+ * 里而不是角色卡里（作者 2026-12-11）。改是追加修订，删是软删 —— 两者都
+ * 留在审计里，只是召回不再用旧的那版 / 删掉的那条。
+ */
+function MemoryPanel({ sessionId, characterId }: { sessionId: string; characterId: string }) {
+  const [items, setItems] = useState<MemoryDto[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [adding, setAdding] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<MemoryDto | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setItems(await getMemories(characterId, sessionId));
+      setError(null);
+    } catch (e) {
+      setItems([]);
+      setError(String(e));
+    }
+  }, [characterId, sessionId]);
+
+  useEffect(() => {
+    setItems(null);
+    setEditingId(null);
+    void load();
+  }, [load]);
+
+  const run = async (action: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try {
+      await action();
+      toast.success(done);
+      await load();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div data-slot="memory-panel">
+      <SectionTitle>记忆{items ? `（${items.length}）` : ""}</SectionTitle>
+      <div className="cm-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {error ? <p style={{ fontSize: 12, color: "var(--destructive)" }}>读取记忆失败：{error}</p> : null}
+        {items === null ? (
+          <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>正在读取记忆…</p>
+        ) : items.length === 0 && !error ? (
+          <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>这个世界里还没有TA的记忆。</p>
+        ) : (
+          <ul style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {items.map((m) => (
+              <li key={m.id} data-testid="memory-item" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {editingId === m.id ? (
+                  <>
+                    <textarea
+                      aria-label="编辑记忆"
+                      className="cm-input"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      rows={3}
+                      style={{ fontSize: 13, padding: "6px 10px", resize: "vertical" }}
+                    />
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      <button className="cm-btn" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => setEditingId(null)}>
+                        取消
+                      </button>
+                      <button
+                        className="cm-btn-accent"
+                        style={{ padding: "4px 10px", fontSize: 12 }}
+                        disabled={busy || draft.trim() === "" || draft.trim() === m.content}
+                        onClick={() =>
+                          void run(async () => {
+                            await updateMemory(m.id, draft.trim());
+                            setEditingId(null);
+                          }, "记忆已修改")
+                        }
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                    <p style={{ flex: 1, fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                      {m.content}
+                      {m.category ? (
+                        <span style={{ marginLeft: 6, fontSize: 11, color: "var(--muted-foreground)" }}>· {m.category}</span>
+                      ) : null}
+                    </p>
+                    <button
+                      aria-label="修改这条记忆"
+                      className="cm-btn shrink-0"
+                      style={{ padding: "4px 8px", fontSize: 12 }}
+                      onClick={() => {
+                        setEditingId(m.id);
+                        setDraft(m.content);
+                      }}
+                    >
+                      修改
+                    </button>
+                    <button
+                      aria-label="删除这条记忆"
+                      className="cm-btn shrink-0"
+                      style={{ padding: "4px 8px", fontSize: 12 }}
+                      onClick={() => setConfirmDelete(m)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div style={{ display: "flex", gap: 6, alignItems: "flex-end" }}>
+          <textarea
+            aria-label="新记忆"
+            className="cm-input"
+            placeholder="手动加一条记忆"
+            value={adding}
+            onChange={(e) => setAdding(e.target.value)}
+            rows={2}
+            style={{ flex: 1, fontSize: 13, padding: "6px 10px", resize: "vertical" }}
+          />
+          <button
+            className="cm-btn-accent shrink-0"
+            style={{ padding: "6px 12px", fontSize: 12 }}
+            disabled={busy || adding.trim() === ""}
+            onClick={() =>
+              void run(async () => {
+                await addMemory(characterId, adding.trim(), sessionId);
+                setAdding("");
+              }, "记忆已添加")
+            }
+          >
+            添加
+          </button>
+        </div>
+      </div>
+      <AlertDialog open={confirmDelete !== null} onOpenChange={(open) => !open && setConfirmDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除这条记忆？</AlertDialogTitle>
+            <AlertDialogDescription>{confirmDelete?.content}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const target = confirmDelete;
+                setConfirmDelete(null);
+                if (target) void run(() => deleteMemory(target.id), "记忆已删除");
+              }}
+            >
+              删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

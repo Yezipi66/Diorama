@@ -49,6 +49,11 @@ export interface NarrativeMessageProps {
   attachments?: MessageAttachment[];
   /** 读图用的会话 id；没有会话就不显示图（也读不到）。 */
   sessionId?: string | null;
+  /** 用户发言：用户名与头像。有头像才画名牌（作者 2026-12-11）。 */
+  userName?: string | null;
+  userAvatarUrl?: string | null;
+  /** 点头像：打开这个人的角色页。 */
+  onAvatarClick?: () => void;
 }
 
 /** 「听不到的」那一种小字样式：两种颜色共用它，只有颜色不同。 */
@@ -76,6 +81,9 @@ export function NarrativeMessage({
   showHeader = true,
   attachments,
   sessionId = null,
+  userName = null,
+  userAvatarUrl = null,
+  onAvatarClick,
 }: NarrativeMessageProps) {
   // 用户发言的判据是「没有 speaker id」，不是「没有名字」。
   // 角色卡查不到时 characterName 为 null 但 speakerId 有值 —— 那条仍是
@@ -92,6 +100,16 @@ export function NarrativeMessage({
       //  消息自己带边距的话，间距就成了「谁紧跟谁，谁就没有上边距」：
       //  第一个气泡有下边距、第二个没有上边距，看起来就是挤在一起。
       <div>
+        {showHeader && userAvatarUrl ? (
+          <div className="flex items-baseline gap-2 mb-1">
+            <AvatarButton
+              url={userAvatarUrl}
+              name={userName ?? "我"}
+              onClick={onAvatarClick}
+            />
+            {userName ? <span className="text-xs font-semibold">{rosterName(userName)}</span> : null}
+          </div>
+        ) : null}
         <div className="border-l-2 border-primary bg-muted/40 px-3 py-2 text-sm leading-relaxed max-w-[90%] rounded-r-md">
           {segments.map((segment, i) =>
             segment.kind === "spoken" ? (
@@ -130,10 +148,7 @@ export function NarrativeMessage({
     <div className={`${dimmed ? "opacity-30" : ""}`}>
       {showHeader ? (
         <div className="flex items-baseline gap-2 mb-1">
-          <Avatar className="h-5 w-5 shrink-0">
-            {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-            <AvatarFallback className="text-[10px]">{displayName[0]}</AvatarFallback>
-          </Avatar>
+          <AvatarButton url={avatarUrl ?? null} name={displayName} onClick={onAvatarClick} />
           <span
             className={`text-xs font-semibold relative ${
               speaking
@@ -170,5 +185,37 @@ export function NarrativeMessage({
       )}
       <AttachmentStrip sessionId={sessionId} attachments={attachments} />
     </div>
+  );
+}
+
+/**
+ * 名牌上的小头像。能点就是按钮（打开这个人的角色页），不能点就只是图。
+ * 点击区比 20px 的图大一圈：手指点 20px 太难中。
+ */
+function AvatarButton({
+  url,
+  name,
+  onClick,
+}: {
+  url: string | null;
+  name: string;
+  onClick?: () => void;
+}) {
+  const face = (
+    <Avatar className="h-5 w-5 shrink-0">
+      {url ? <AvatarImage src={url} alt={name} /> : null}
+      <AvatarFallback className="text-[10px]">{name[0]}</AvatarFallback>
+    </Avatar>
+  );
+  if (!onClick) return face;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`打开${name}的角色页`}
+      className="dio-press -m-1.5 shrink-0 self-center rounded-full p-1.5"
+    >
+      {face}
+    </button>
   );
 }

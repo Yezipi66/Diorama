@@ -8191,6 +8191,10 @@ async fn get_memories(
 
     let mut result = Vec::new();
     for record in records {
+        // 删掉的不列：界面上的「删除」就是软删，审计里还在。
+        if record.status == dio_core::memory::MemoryStatus::SoftDeleted {
+            continue;
+        }
         let revisions = repo
             .effective_revisions(&record.id)
             .map_err(|e| format!("Failed to read revisions: {}", e))?;
@@ -8229,8 +8233,10 @@ async fn update_memory(
     state: tauri::State<'_, AppState>,
     memory_id: String,
     content: String,
-    _reason: String,
+    reason: String,
 ) -> Result<(), String> {
+    //  理由暂不落库（修订本身已经留痕）；参数保留，前端照传。
+    let _ = reason;
     use dio_core::memory::authority::WriteAuthority;
     use dio_core::memory::content::MemoryContent;
     use dio_core::memory::ids::MemoryId;
@@ -8247,6 +8253,67 @@ async fn update_memory(
         .map_err(|e| format!("Failed to update memory: {}", e))?;
 
     Ok(())
+}
+
+/// ⭐ 手动给一个角色加一条记忆（角色状态 → 记忆）。
+///
+/// 和 `remember` 命令同一条路：`force_write`，授权记为 `SlashCommand`（没有任何
+/// 模型判断过它值不值得记 —— 是作者自己写的）。正文先过读取端同一个占位符扫描，
+/// 读不懂的写法当场退回，不让它存进去却永远读不出来。
+#[tauri::command]
+async fn add_memory(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    content: String,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    use dio_core::memory::{
+        Categories, CharacterMemoryRepository, CharacterMemoryScope, ForceWrite,
+        ForceWriteIdempotencyKey, MemoryContent, SourceRef, WriteAuthority,
+    };
+    use dio_core::session::{CharacterId, OutputAttemptId, SessionId};
+
+    let body = content.trim();
+    if body.is_empty() {
+        return Err("记忆内容不能为空".to_string());
+    }
+    dio_app::self_write::check_body(body).map_err(|e| format!("这条记忆的写法读不懂：{e}"))?;
+    let session = match session_id {
+        Some(s) => s,
+        None => session_for(&state)?,
+    };
+    let mut repo = store_for(&state)?;
+    let character = CharacterId::new(character_id);
+    let scope = CharacterMemoryScope::new(SessionId::new(session.as_str()), character.clone());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = format!("ui_memory/1:{session}:{}:{nanos}", character.as_str());
+    let source = SourceRef::new(
+        SessionId::new(session.as_str()),
+        OutputAttemptId::new(key.clone()),
+        character,
+    );
+    let write = ForceWrite::new(
+        scope,
+        MemoryContent::with_subject_ref(body, 1, Categories::empty(), None),
+        WriteAuthority::SlashCommand,
+        vec![source],
+    );
+    let result = repo
+        .force_write(write, ForceWriteIdempotencyKey::new(key))
+        .map_err(|e| format!("写入记忆失败：{e}"))?;
+    Ok(result.memory.as_str().to_string())
+}
+
+/// ⭐ 删除一条记忆：软删（`SoftDeleted`），审计里留着，召回不再用它。
+#[tauri::command]
+async fn delete_memory(state: tauri::State<'_, AppState>, memory_id: String) -> Result<(), String> {
+    use dio_core::memory::{CharacterMemoryRepository, MemoryId};
+    let mut repo = store_for(&state)?;
+    repo.soft_delete_memory(&MemoryId::new(memory_id))
+        .map_err(|e| format!("删除记忆失败：{e}"))
 }
 
 /// Check if any StateLlm or StateLongTerm jobs are pending or running.
@@ -10190,6 +10257,8 @@ pub fn run() {
             get_startup_info,
             get_memories,
             update_memory,
+            add_memory,
+            delete_memory,
             update_character_position,
             update_character_health,
             update_character_companion,

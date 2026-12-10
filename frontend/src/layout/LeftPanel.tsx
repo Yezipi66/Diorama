@@ -266,7 +266,7 @@ export function LeftPanel({
         placements={placements}
         presence={
           placements && placements.length > 0 ? (
-            <PresenceStrip placements={placements} speakerId={speakerId} />
+            <PresenceStrip placements={placements} speakerId={speakerId} onSelect={onSelectCharacter} />
           ) : undefined
         }
         cast={castList}
@@ -468,9 +468,12 @@ function toPlacement(entry: SessionRosterEntryDto): Placement {
 function PresenceStrip({
   placements,
   speakerId = null,
+  onSelect,
 }: {
   placements: SessionRosterEntryDto[];
   speakerId?: string | null;
+  /** 点头像进这个角色的管理页（与角色库行同一个入口）。 */
+  onSelect?: (id: string) => void;
 }) {
   const user = placements.find((p) => p.character_id.startsWith("user_"));
   const others = placements.filter((p) => p.character_id !== user?.character_id);
@@ -532,7 +535,13 @@ function PresenceStrip({
   return (
     <div className="flex items-end gap-2" data-slot="presence-strip">
       {rows.map(({ entry, size, dim, ring }) => (
-        <div key={entry.character_id} className="flex flex-col items-center gap-1">
+        <button
+          type="button"
+          key={entry.character_id}
+          onClick={() => onSelect?.(entry.character_id)}
+          aria-label={`打开${entry.name ?? entry.character_id}的角色页`}
+          className="dio-press flex flex-col items-center gap-1 rounded-md"
+        >
           <div
             className={`flex items-center justify-center overflow-hidden rounded-full bg-muted font-medium ${
               dim ? "opacity-50" : ""
@@ -556,7 +565,7 @@ function PresenceStrip({
               {entry.name}
             </span>
           ) : null}
-        </div>
+        </button>
       ))}
     </div>
   );

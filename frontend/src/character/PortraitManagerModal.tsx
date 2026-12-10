@@ -49,6 +49,11 @@ interface Staging {
   portraitBaked: string | null;
   /** 已烤好的 1:1 头像；null = 头像不动。 */
   avatarBaked: string | null;
+  /**
+   * 单独上传的头像原图（与立绘分开的一张）；null = 头像从立绘原图里截。
+   * 只在内存里：落盘的只有截好的方形头像，所以以后想重截这张，要再传一次。
+   */
+  avatarSource: string | null;
   /** 保存时把三个槽一起清空。 */
   cleared: boolean;
 }
@@ -105,6 +110,7 @@ export function PortraitManagerModal({
     run: () => Promise<void>;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const avatarFileRef = useRef<HTMLInputElement>(null);
   const savedAvatar = useSquareAvatar(characterId);
 
   /** 卡目录里现在读得到的三张图 + 链上的立绘 revision + 归档世代。 */
@@ -136,6 +142,7 @@ export function PortraitManagerModal({
       avatarCrop: loadedAvatarCrop,
       portraitBaked: null,
       avatarBaked: null,
+      avatarSource: null,
       cleared: false,
     }),
     [loadedPortraitCrop, loadedAvatarCrop],
@@ -150,6 +157,8 @@ export function PortraitManagerModal({
   // 裁剪器永远开在原图上；老卡没有 raw 时退到已存的立绘（唯一的例外，
   // 因为那种卡根本没有原图可退）。暂存里有新原图就用它。
   const editSource = staged?.raw ?? loaded.raw ?? loaded.portrait;
+  // 头像的裁剪源：单独传过头像图就用它，否则和立绘同一张原图。
+  const avatarEditSource = staged?.avatarSource ?? editSource;
   const previewPortrait = staged?.cleared ? null : (staged?.portraitBaked ?? staged?.raw ?? loaded.portrait);
   const previewAvatar = staged?.cleared ? null : (staged?.avatarBaked ?? savedAvatar);
   const hasSavedArt = loaded.raw !== null || loaded.portrait !== null;
@@ -168,16 +177,39 @@ export function PortraitManagerModal({
       avatarCrop: result.asset.avatar,
       portraitBaked: null,
       avatarBaked: square,
+      avatarSource: null,
       cleared: false,
     });
-    setNotice("新原图已暂存。保存后才会保留。");
+    setNotice("新原图已暂存，头像也按新图重新截取。保存后才会保留。");
   }, []);
+
+  /** 头像单独用一张图（作者 2026-12-11：头像和立绘可以是两张图）。 */
+  const pickAvatarFile = useCallback(
+    async (file: File) => {
+      setError(null);
+      const result = await importPortraitFile(file);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      const square = await renderAvatarSquare(result.asset, 512);
+      stage((s) => ({
+        ...s,
+        avatarSource: result.asset.dataUrl,
+        avatarCrop: result.asset.avatar,
+        avatarBaked: square,
+        cleared: false,
+      }));
+      setNotice("头像已换成单独的一张图并暂存，可以再截取头像调整取景。保存后才会保留。");
+    },
+    [stage],
+  );
 
   const confirmCrop = useCallback(
     async (value: AvatarCrop | RectCrop) => {
       const target = crop;
       setCrop(null);
-      const src = editSource;
+      const src = target === "avatar" ? avatarEditSource : editSource;
       if (!target || !src) return;
       if (target === "portrait") {
         const rc = value as RectCrop;
@@ -194,7 +226,7 @@ export function PortraitManagerModal({
         setNotice("头像已暂存。保存后才会保留。");
       }
     },
-    [crop, editSource, stage],
+    [crop, editSource, avatarEditSource, stage],
   );
 
   /** 一次原子落盘：把内存里的这套状态写进磁盘 + 版本链。 */
@@ -409,6 +441,18 @@ export function PortraitManagerModal({
                 e.target.value = "";
               }}
             />
+            <input
+              ref={avatarFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              data-testid="avatar-file-input"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void pickAvatarFile(f);
+                e.target.value = "";
+              }}
+            />
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => fileRef.current?.click()}
@@ -431,13 +475,23 @@ export function PortraitManagerModal({
               </button>
               <button
                 onClick={() => setCrop("avatar")}
-                disabled={isDraft || busy || !editSource}
+                disabled={isDraft || busy || !avatarEditSource}
                 className="cm-btn"
-                style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: !editSource ? 0.4 : 1 }}
-                title="在原图上取 1:1 方框，用于列表 / 聊天的圆头像"
+                style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: !avatarEditSource ? 0.4 : 1 }}
+                title="取 1:1 方框，用于列表 / 聊天的圆头像"
               >
                 <Crop style={{ width: 12, height: 12 }} />
                 截取头像
+              </button>
+              <button
+                onClick={() => avatarFileRef.current?.click()}
+                disabled={isDraft || busy}
+                className="cm-btn"
+                style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: isDraft ? 0.4 : 1 }}
+                title="头像用另一张图，和立绘分开"
+              >
+                <Upload style={{ width: 12, height: 12 }} />
+                单独上传头像
               </button>
               <button
                 onClick={() => void save()}
@@ -651,9 +705,9 @@ export function PortraitManagerModal({
         )}
       </div>
 
-      {crop && editSource && (
+      {crop && (crop === "avatar" ? avatarEditSource : editSource) && (
         <CropEditor
-          src={editSource}
+          src={(crop === "avatar" ? avatarEditSource : editSource) as string}
           initial={
             crop === "avatar"
               ? (staged?.avatarCrop ?? loadedAvatarCrop)

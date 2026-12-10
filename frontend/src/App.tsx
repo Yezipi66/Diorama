@@ -466,6 +466,7 @@ export default function App() {
               roster={roster}
               avatars={avatarMap}
               onSessionLost={refresh}
+              onOpenCharacter={(id) => openCharacterManager(id)}
               onOpenProposals={() => {
                 setCharacterManagerSelected(null);
                 setCharacterManagerProposalsOpen(true);
@@ -481,11 +482,11 @@ export default function App() {
           贴右下角、向左渐隐，渐隐起点与不透明度在设置页「外观」里调。 */}
       {characterManagerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
           style={MANAGER_BACKDROP}
         >
           <div
-            className="overflow-hidden rounded-xl relative"
+            className="dio-enter overflow-hidden rounded-xl relative"
             style={{
               // 左列表 220，详情区占其余宽度。
               // 面板 1180 × 860：详情区按三列排字段时有富余。
@@ -519,11 +520,11 @@ export default function App() {
           居中，后面 50% 黑遮罩。设定集读的是运行配置里的 store，不需要会话 id。 */}
       {lorebookManagerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
           style={MANAGER_BACKDROP}
         >
           <div
-            className="overflow-hidden rounded-xl relative"
+            className="dio-enter overflow-hidden rounded-xl relative"
             style={{
               width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
@@ -547,11 +548,11 @@ export default function App() {
           树来自 `get_scene_tree`（位置列的投影），改名的级联在后端一个事务里做完。 */}
       {sceneManagerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
           style={MANAGER_BACKDROP}
         >
           <div
-            className="overflow-hidden rounded-xl relative"
+            className="dio-enter overflow-hidden rounded-xl relative"
             style={{
               width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
