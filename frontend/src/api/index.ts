@@ -1084,9 +1084,20 @@ export interface AppSettingsDto {
   card_model: string;
   /** 对话模型是否被提供「生成角色卡」调用。默认开，关需要显式写 `false`。 */
   card_tool_enabled: boolean;
-  /** 立绘服务地址与工作流文件。空串 = 没有立绘步骤 / 用内置工作流。 */
+  /**
+   * 立绘这一路（图像生成）的地址与 ComfyUI 工作流文件。空串 = 没有立绘步骤 /
+   * 用内置工作流。地址、模型、超时、类型、密钥由「连接与模型」的立绘一路写入，
+   * 这里只是整包回传。
+   */
   portrait_endpoint: string;
   portrait_workflow: string;
+  /** 立绘一路的模型 / checkpoint。 */
+  portrait_model: string;
+  portrait_timeout_secs: number | null;
+  /** 立绘端点的类型；没有立绘端点时为空串。 */
+  portrait_kind: EndpointKind | "";
+  portrait_api_key: string;
+  portrait_key_set: boolean;
   // 超时（秒；null = 后端默认）
   chat_timeout_secs: number | null;
   write_timeout_secs: number | null;
@@ -1202,11 +1213,19 @@ export async function saveSettings(settings: AppSettingsDto): Promise<void> {
  * `api_key` **只可能是空串或掩码**：真密钥不出后端。判断「有没有存过」看它是否
  * 非空即可，不要拿它去请求。
  */
+/**
+ * 端点说哪种协议。文字五路只用 `openai`；立绘一路三种都能用。
+ * 后端 `dio_app::endpoints::EndpointKind` 认的词。
+ */
+export type EndpointKind = "openai" | "comfyui" | "sdwebui";
+
 export interface EndpointCardDto {
   id: string;
   name: string;
   base_url: string;
   api_key: string;
+  /** 缺省 = `openai`：立绘一路出现之前的端点都是 OpenAI 兼容的。 */
+  kind?: EndpointKind;
   /**
    * 上次探测到的模型清单，存在 `endpoints.json` 里。
    *
@@ -1216,8 +1235,8 @@ export interface EndpointCardDto {
   models: string[];
 }
 
-/** 五路的机器名，与后端 `Lane::parse` 认的词一致。 */
-export type LaneId = "chat" | "write" | "director" | "state" | "card";
+/** 各路的机器名（五路文字 + 立绘），与后端 `Lane::parse` 认的词一致。 */
+export type LaneId = "chat" | "write" | "director" | "state" | "card" | "portrait";
 
 /** 一路绑在哪条端点的哪个模型上。 */
 export interface LaneBindingDto {
@@ -1237,13 +1256,16 @@ export interface EndpointSubmissionDto {
   /** 空串或后端给回来的掩码；两者都会被后端读成「保持原值」。 */
   api_key: string;
   models: string[];
+  kind: EndpointKind;
 }
 
 export interface RoutingPayloadDto {
   /** 交上来的清单**就是**保存后的清单：没交的端点会被删掉。 */
   endpoints: EndpointSubmissionDto[];
+  /** 只含要改的路；没交的路保持原样。 */
   lanes: LaneBindingDto[];
-  chat_thinking: boolean;
+  /** 省略 = 不改对话思考开关。 */
+  chat_thinking?: boolean;
   /**
    * 要清掉密钥的端点 id。
    *
@@ -1279,8 +1301,9 @@ export async function probeEndpointModels(
   baseUrl: string,
   endpointId: string | null,
   apiKey: string,
+  kind: EndpointKind = "openai",
 ): Promise<string[]> {
-  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey });
+  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey, kind });
 }
 
 // ─── 实验性功能：语义召回模型 ───

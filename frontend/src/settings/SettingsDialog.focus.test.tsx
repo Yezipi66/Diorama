@@ -90,7 +90,7 @@ describe("设置页分区定位", () => {
 
   it("导航按系统分，五个系统页在连接与模型之下", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
-    for (const label of ["连接与模型", "对话", "导演", "状态", "写入", "角色卡", "世界与数据"]) {
+    for (const label of ["连接与模型", "对话", "导演", "状态", "写入", "角色与立绘", "世界与数据"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
     expect(screen.queryByRole("button", { name: "UI 体验" })).toBeNull();
@@ -105,7 +105,7 @@ describe("设置页分区定位", () => {
     const grid = nav.parentElement as HTMLElement;
     expect(grid.className.split(/\s+/)).toContain("grid-cols-[minmax(0,1fr)]");
     expect(grid.className.split(/\s+/)).not.toContain("grid-cols-1");
-    const tab = screen.getByRole("button", { name: "角色卡" });
+    const tab = screen.getByRole("button", { name: "角色与立绘" });
     expect(tab.className).toContain("shrink-0");
     expect(tab.className).toContain("whitespace-nowrap");
   });
