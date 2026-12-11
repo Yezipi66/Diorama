@@ -425,6 +425,38 @@ export async function replaceReplyText(
   return invoke<ReplaceReplyReportDto>("replace_reply_text", { sessionId, turnId, text });
 }
 
+/** 长按菜单「编辑」：手动改一句话，旧文字留作一个版本。 */
+export async function editLineText(
+  sessionId: string,
+  turnId: string,
+  text: string,
+): Promise<ReplaceReplyReportDto> {
+  return invoke<ReplaceReplyReportDto>("edit_line_text", { sessionId, turnId, text });
+}
+
+/** 一句话的一个版本。 */
+export interface TurnVersionDto {
+  turn_id: string;
+  text: string;
+  current: boolean;
+}
+
+/** 一句话的全部版本（旧→新）。 */
+export async function turnVersions(sessionId: string, turnId: string): Promise<TurnVersionDto[]> {
+  return invoke<TurnVersionDto[]>("turn_versions", { sessionId, turnId });
+}
+
+/** 有不止一个版本的当前行：turn_id → [第几版, 共几版]。 */
+export async function versionPositions(sessionId: string): Promise<Map<string, [number, number]>> {
+  const rows = await invoke<[string, number, number][]>("version_positions", { sessionId });
+  return new Map((rows ?? []).map(([id, index, total]) => [id, [index, total]]));
+}
+
+/** 切到一句话的另一个版本。落库：下一次发送读到的就是这一版。 */
+export async function switchTurnVersion(sessionId: string, turnId: string): Promise<ReplaceReplyReportDto> {
+  return invoke<ReplaceReplyReportDto>("switch_turn_version", { sessionId, turnId });
+}
+
 /**
  * 后端 `ChatOutput` 的真实形状（src-tauri/src/lib.rs）。
  *
@@ -1084,9 +1116,20 @@ export interface AppSettingsDto {
   card_model: string;
   /** 对话模型是否被提供「生成角色卡」调用。默认开，关需要显式写 `false`。 */
   card_tool_enabled: boolean;
-  /** 立绘服务地址与工作流文件。空串 = 没有立绘步骤 / 用内置工作流。 */
+  /**
+   * 立绘这一路（图像生成）的地址与 ComfyUI 工作流文件。空串 = 没有立绘步骤 /
+   * 用内置工作流。地址、模型、超时、类型、密钥由「连接与模型」的立绘一路写入，
+   * 这里只是整包回传。
+   */
   portrait_endpoint: string;
   portrait_workflow: string;
+  /** 立绘一路的模型 / checkpoint。 */
+  portrait_model: string;
+  portrait_timeout_secs: number | null;
+  /** 立绘端点的类型；没有立绘端点时为空串。 */
+  portrait_kind: EndpointKind | "";
+  portrait_api_key: string;
+  portrait_key_set: boolean;
   // 超时（秒；null = 后端默认）
   chat_timeout_secs: number | null;
   write_timeout_secs: number | null;
@@ -1202,11 +1245,19 @@ export async function saveSettings(settings: AppSettingsDto): Promise<void> {
  * `api_key` **只可能是空串或掩码**：真密钥不出后端。判断「有没有存过」看它是否
  * 非空即可，不要拿它去请求。
  */
+/**
+ * 端点说哪种协议。文字五路只用 `openai`；立绘一路三种都能用。
+ * 后端 `dio_app::endpoints::EndpointKind` 认的词。
+ */
+export type EndpointKind = "openai" | "comfyui" | "sdwebui";
+
 export interface EndpointCardDto {
   id: string;
   name: string;
   base_url: string;
   api_key: string;
+  /** 缺省 = `openai`：立绘一路出现之前的端点都是 OpenAI 兼容的。 */
+  kind?: EndpointKind;
   /**
    * 上次探测到的模型清单，存在 `endpoints.json` 里。
    *
@@ -1216,8 +1267,8 @@ export interface EndpointCardDto {
   models: string[];
 }
 
-/** 五路的机器名，与后端 `Lane::parse` 认的词一致。 */
-export type LaneId = "chat" | "write" | "director" | "state" | "card";
+/** 各路的机器名（五路文字 + 立绘），与后端 `Lane::parse` 认的词一致。 */
+export type LaneId = "chat" | "write" | "director" | "state" | "card" | "portrait";
 
 /** 一路绑在哪条端点的哪个模型上。 */
 export interface LaneBindingDto {
@@ -1237,13 +1288,16 @@ export interface EndpointSubmissionDto {
   /** 空串或后端给回来的掩码；两者都会被后端读成「保持原值」。 */
   api_key: string;
   models: string[];
+  kind: EndpointKind;
 }
 
 export interface RoutingPayloadDto {
   /** 交上来的清单**就是**保存后的清单：没交的端点会被删掉。 */
   endpoints: EndpointSubmissionDto[];
+  /** 只含要改的路；没交的路保持原样。 */
   lanes: LaneBindingDto[];
-  chat_thinking: boolean;
+  /** 省略 = 不改对话思考开关。 */
+  chat_thinking?: boolean;
   /**
    * 要清掉密钥的端点 id。
    *
@@ -1279,8 +1333,9 @@ export async function probeEndpointModels(
   baseUrl: string,
   endpointId: string | null,
   apiKey: string,
+  kind: EndpointKind = "openai",
 ): Promise<string[]> {
-  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey });
+  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey, kind });
 }
 
 // ─── 实验性功能：语义召回模型 ───
@@ -1378,9 +1433,195 @@ export async function getToolCalls(turnId: string): Promise<ToolCallMeta[]> {
 
 // ─── 记忆 ───
 
-export async function getMemories(characterId: string): Promise<MemoryDto[]> {
-  return invoke<MemoryDto[]>("get_memories", { characterId });
+export async function getMemories(characterId: string, sessionId?: string | null): Promise<MemoryDto[]> {
+  return invoke<MemoryDto[]>("get_memories", { characterId, sessionId: sessionId ?? null });
 }
+
+/** 改一条记忆：追加一个修订版本，旧版本留在审计里。 */
+export async function updateMemory(memoryId: string, content: string): Promise<void> {
+  return invoke("update_memory", { memoryId, content, reason: "ui" });
+}
+
+/** 手动加一条记忆，返回新记忆的 id。 */
+export async function addMemory(characterId: string, content: string, sessionId?: string | null): Promise<string> {
+  return invoke<string>("add_memory", { characterId, content, sessionId: sessionId ?? null });
+}
+
+/** 删除一条记忆（软删）。 */
+export async function deleteMemory(memoryId: string): Promise<void> {
+  return invoke("delete_memory", { memoryId });
+}
+
+// ─── 世界管理：章节、故事书、章节记忆、世界背景 ───
+
+/** 章节层级：1 章，2 节，3 小节。 */
+export type ChapterLevel = 1 | 2 | 3;
+
+export interface ChapterDto {
+  id: string;
+  level: ChapterLevel;
+  /** 上级章节 id；章为空串。 */
+  parent: string;
+  title: string;
+  summary: string;
+  /** 现在读到的每句话（现行版本），按故事顺序。 */
+  turn_ids: string[];
+  first_seq: number | null;
+  /** 摘要保存之后原文变过。 */
+  summary_stale: boolean;
+  /** 记忆写入之后原文变过。 */
+  memory_stale: boolean;
+  has_memories: boolean;
+  /** 出场角色（含玩家）。 */
+  cast: string[];
+}
+
+export interface ChapterLineDto {
+  turn_id: string;
+  seq: number;
+  speaker: string;
+  name: string | null;
+  body: string;
+}
+
+export interface UnifiedDraftDto {
+  character_id: string;
+  name: string | null;
+  body: string;
+  updates_existing: boolean;
+}
+
+export interface ChapterWriteDto {
+  character_id: string;
+  created: string[];
+  updated: string[];
+}
+
+export interface ChapterMemorySourceDto {
+  memory_id: string;
+  chapter_id: string;
+  character_id: string;
+  mode: "each" | "unified";
+  include_private: boolean;
+}
+
+export async function listChapters(sessionId: string): Promise<ChapterDto[]> {
+  return invoke<ChapterDto[]>("list_chapters", { sessionId });
+}
+
+export async function createChapter(
+  sessionId: string,
+  level: ChapterLevel,
+  parent: string,
+  title: string,
+  turnIds: string[],
+): Promise<string> {
+  return invoke<string>("create_chapter", { sessionId, level, parent, title, turnIds });
+}
+
+export async function renameChapter(chapterId: string, title: string): Promise<void> {
+  return invoke("rename_chapter", { chapterId, title });
+}
+
+export async function setChapterTurns(chapterId: string, turnIds: string[]): Promise<void> {
+  return invoke("set_chapter_turns", { chapterId, turnIds });
+}
+
+export async function deleteChapter(chapterId: string): Promise<void> {
+  return invoke("delete_chapter", { chapterId });
+}
+
+export async function chapterLines(chapterId: string): Promise<ChapterLineDto[]> {
+  return invoke<ChapterLineDto[]>("chapter_lines", { chapterId });
+}
+
+/** 一个角色在这些章节里参与过的话；`chapterIds` 为空 = 所有章。 */
+export async function characterChapterLines(
+  sessionId: string,
+  characterId: string,
+  chapterIds: string[] = [],
+): Promise<ChapterLineDto[]> {
+  return invoke<ChapterLineDto[]>("character_chapter_lines", { sessionId, characterId, chapterIds });
+}
+
+/** AI 预填摘要，不保存。 */
+export async function draftChapterSummary(chapterId: string): Promise<string> {
+  return invoke<string>("draft_chapter_summary", { chapterId });
+}
+
+export async function saveChapterSummary(chapterId: string, summary: string): Promise<void> {
+  return invoke("save_chapter_summary", { chapterId, summary });
+}
+
+/** AI 预填统一写入（上帝视角），每个角色一条，不保存。 */
+export async function draftUnifiedMemories(
+  chapterId: string,
+  characterIds: string[],
+  includePrivate: boolean,
+): Promise<UnifiedDraftDto[]> {
+  return invoke<UnifiedDraftDto[]>("draft_unified_memories", { chapterId, characterIds, includePrivate });
+}
+
+export async function saveUnifiedMemories(
+  chapterId: string,
+  items: { character_id: string; body: string }[],
+  includePrivate: boolean,
+): Promise<ChapterWriteDto[]> {
+  return invoke<ChapterWriteDto[]>("save_unified_memories", { chapterId, items, includePrivate });
+}
+
+export interface EachDraftItemDto {
+  body: string;
+  /** 要更新的旧记忆；空 = 新写一条。 */
+  target_memory_id: string | null;
+  target_body: string | null;
+  cite_turn_ids: string[];
+}
+
+export interface EachDraftDto {
+  character_id: string;
+  name: string | null;
+  items: EachDraftItemDto[];
+}
+
+/** 分视角预填：每个角色按自己的视角提取，标出要更新的旧记忆。不保存。 */
+export async function draftChapterEach(chapterId: string, characterIds: string[]): Promise<EachDraftDto[]> {
+  return invoke<EachDraftDto[]>("draft_chapter_each", { chapterId, characterIds });
+}
+
+/** 保存确认过的分视角记忆。 */
+export async function saveChapterEach(
+  chapterId: string,
+  items: { character_id: string; body: string; target_memory_id: string | null; cite_turn_ids: string[] }[],
+): Promise<ChapterWriteDto[]> {
+  return invoke<ChapterWriteDto[]>("save_chapter_each", { chapterId, items });
+}
+
+export async function chapterMemorySources(
+  sessionId: string,
+  characterId?: string | null,
+): Promise<ChapterMemorySourceDto[]> {
+  return invoke<ChapterMemorySourceDto[]>("chapter_memory_sources", {
+    sessionId,
+    characterId: characterId ?? null,
+  });
+}
+
+/** 批量删除统一记忆（软删）；混进非统一记忆整批拒绝。 */
+export async function deleteUnifiedMemories(sessionId: string, memoryIds: string[]): Promise<number> {
+  return invoke<number>("delete_unified_memories", { sessionId, memoryIds });
+}
+
+export async function getWorldBackground(sessionId: string): Promise<string> {
+  return invoke<string>("get_world_background", { sessionId });
+}
+
+export async function setWorldBackground(sessionId: string, background: string): Promise<void> {
+  return invoke("set_world_background", { sessionId, background });
+}
+
+/** 世界背景改了：聊天区据此重读。 */
+export const WORLD_BACKGROUND_CHANGED = "dio:world-background-changed";
 
 // ─── 队列/后台 ───
 
@@ -1813,6 +2054,66 @@ export async function generateUserCard(
     nameHint,
     speciesHint,
   });
+}
+
+// ─── AI 创建世界（新建世界向导第 1 步） ───
+
+/** 一问一答。答案为空 = 跳过了这一题。 */
+export interface WorldPlanQuestionAnswerDto {
+  question: string;
+  answer: string;
+}
+
+/** 一次「AI 创建世界」请求：问卷、已答的追问轮、是否允许追问。 */
+export interface WorldPlanRequestDto {
+  answers: WorldPlanQuestionAnswerDto[];
+  follow_ups: WorldPlanQuestionAnswerDto[][];
+  allow_follow_up: boolean;
+  /** 追问次数；缺省 2，至少 1，不设上限。 */
+  max_follow_up_rounds?: number;
+}
+
+/** 方案里的一名角色。`existing_id` 有值 = 复用现有卡，否则是待生成的意图。 */
+export interface WorldPlanCharacterDto {
+  name: string;
+  intent: string;
+  species?: string | null;
+  importance: CardProposalDto["importance"];
+  is_player: boolean;
+  existing_id?: string | null;
+  /** 出场地点：方案场景树里的一条路径（`界/域/场/处`）。 */
+  location?: string | null;
+}
+
+export interface WorldPlanChapterDto {
+  title: string;
+  entries: Array<{ name: string; content: string; keys: string[] }>;
+}
+
+/** 整理过的世界方案：上限都已执行，可以直接回填向导草稿。 */
+export interface WorldPlanDto {
+  world_name: string;
+  summary: string;
+  characters: WorldPlanCharacterDto[];
+  /** 场景节点路径，父节点在前。 */
+  scenes: string[];
+  lore: WorldPlanChapterDto[];
+}
+
+export type WorldPlanOutcomeDto =
+  | { kind: "follow_up"; questions: string[] }
+  | { kind: "plan"; plan: WorldPlanDto };
+
+/**
+ * AI 创建世界：问卷进，一轮追问或一份世界方案出。
+ *
+ * 走角色卡通道；模型先读角色库与旧世界（只读），再交方案。不写任何存储。
+ */
+export async function planWorld(
+  cardsDir: string,
+  request: WorldPlanRequestDto,
+): Promise<WorldPlanOutcomeDto> {
+  return invoke<WorldPlanOutcomeDto>("plan_world", { cardsDir, request });
 }
 
 /**

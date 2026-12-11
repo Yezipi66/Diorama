@@ -57,6 +57,8 @@ use std::fmt;
 use dio_core::session::CharacterId;
 
 pub mod bg_jobs;
+pub mod chapter_book;
+pub mod memory_merge;
 pub mod card_apply;
 pub mod card_gen;
 pub mod card_gen_handler;
@@ -116,6 +118,11 @@ pub mod multi_char;
 /// which is what a second reader needs and what this process could not do.
 pub mod perspective;
 pub mod portrait;
+pub mod portrait_lane;
+pub mod portrait_openai;
+pub mod portrait_sdwebui;
+#[cfg(test)]
+mod test_http;
 pub mod prompt_templates;
 /// 「重写这条回复」：生成几句候选，挑一句替换（只换文案，不动轮次）。
 pub mod reply_rewrite;
@@ -138,6 +145,7 @@ pub mod tool_call;
 pub mod unanswered;
 pub mod voice;
 pub mod world_activity;
+pub mod world_plan;
 
 pub use cards::{create_card_full, CardLibrary, CardLoadError, IdNamespace, LoadedCard, MintError};
 pub use chat::{

@@ -82,6 +82,29 @@ export interface WorldDraft {
   lore: LoreDraft;
   scene: SceneDraft;
   step: 1 | 2 | 3 | 4;
+  /**
+   * AI 方案提议的角色（第 1 步「AI 创建世界」回填）。手动路径恒为空。
+   *
+   * 复用现有卡的直接勾选；其余是**意图**，第 2 步由作者逐个点「生成」交给
+   * 车卡链路 —— 回填本身不花一次模型调用。
+   */
+  aiCast: AiCastIntent[];
+  /** AI 方案的一两句世界概述；手动路径为空。 */
+  aiSummary: string;
+}
+
+/** AI 方案里的一名角色。 */
+export interface AiCastIntent {
+  key: string;
+  name: string;
+  intent: string;
+  species: string;
+  importance: "one_shot" | "minor" | "major" | "protagonist";
+  isPlayer: boolean;
+  /** 出场地点：草稿场景树上的路径。 */
+  location: string | null;
+  /** 已对上的卡 id：方案复用的现有卡，或生成之后按名字 / 新增对上的卡。 */
+  cardId: string | null;
 }
 
 export function createDraft(playerId: string): WorldDraft {
@@ -92,6 +115,8 @@ export function createDraft(playerId: string): WorldDraft {
     lore: { chapters: [], written: false, skipped: false },
     scene: { nodes: [], skipped: false },
     step: 1,
+    aiCast: [],
+    aiSummary: "",
   };
 }
 
@@ -425,4 +450,179 @@ export function sceneStatus(draft: WorldDraft): string {
   if (count > 0) parts.push(`${count} 个地点`);
   if (placed > 0) parts.push(`${placed} 名角色已落位`);
   return parts.join("，");
+}
+
+// ─── AI 创建世界：方案回填 ───
+
+/** 回填只用到的方案形状（与 `WorldPlanDto` 同形，这里不依赖 api 模块）。 */
+export interface WorldPlanInput {
+  world_name: string;
+  summary: string;
+  characters: Array<{
+    name: string;
+    intent: string;
+    species?: string | null;
+    importance: AiCastIntent["importance"];
+    is_player: boolean;
+    existing_id?: string | null;
+    location?: string | null;
+  }>;
+  scenes: string[];
+  lore: Array<{ title: string; entries: Array<{ name: string; content: string; keys: string[] }> }>;
+}
+
+/** 角色清单：第 2 步的两列。 */
+export interface CardLists {
+  characters: Array<{ character_id: string; name: string }>;
+  user_cards: Array<{ character_id: string; name: string }>;
+}
+
+/**
+ * 把 AI 方案回填成一份新草稿。
+ *
+ * 名字、场景、设定、出场角色整份换成方案里的；只有方案没对上玩家卡时沿用
+ * 原来的玩家。复用的卡在对应清单里真的存在才勾选（清单可能在方案生成之后
+ * 变过）。场景按方案顺序建（父节点在前），已勾选角色按方案落位。
+ * `makeKey` 由调用方给，保证纯函数可测。
+ */
+export function applyWorldPlan(
+  draft: WorldDraft,
+  plan: WorldPlanInput,
+  cards: CardLists,
+  makeKey: () => string,
+): WorldDraft {
+  let next: WorldDraft = {
+    ...createDraft(draft.playerId),
+    step: draft.step,
+    name: plan.world_name.trim().slice(0, 20),
+    aiSummary: plan.summary.trim(),
+  };
+
+  for (const path of plan.scenes) {
+    const parts = path.split("/").filter(Boolean);
+    if (parts.length === 0) continue;
+    const parentPath = parts.length > 1 ? parts.slice(0, -1).join("/") : null;
+    next = addSceneNode(next, parentPath, parts[parts.length - 1]) ?? next;
+  }
+
+  const chapters: LoreChapterDraft[] = plan.lore
+    .map((chapter) => ({
+      key: makeKey(),
+      title: chapter.title,
+      entries: chapter.entries
+        .filter((entry) => entry.content.trim() !== "")
+        .map((entry) => ({
+          key: makeKey(),
+          name: entry.name,
+          content: entry.content,
+          keysText: entry.keys.join("\n"),
+        })),
+    }))
+    .filter((chapter) => chapter.entries.length > 0);
+  next = { ...next, lore: { chapters, written: false, skipped: false } };
+  next = { ...next, lore: { ...next.lore, written: loreHasContent(next) } };
+
+  const aiCast: AiCastIntent[] = plan.characters.map((character) => {
+    const list = character.is_player ? cards.user_cards : cards.characters;
+    const id = character.existing_id ?? null;
+    const valid = id !== null && list.some((card) => card.character_id === id);
+    const location =
+      character.location && next.scene.nodes.some((node) => node.path === character.location)
+        ? character.location
+        : null;
+    return {
+      key: makeKey(),
+      name: character.name,
+      intent: character.intent,
+      species: character.species ?? "",
+      importance: character.importance,
+      isPlayer: character.is_player,
+      location,
+      cardId: valid ? id : null,
+    };
+  });
+  next = { ...next, aiCast };
+  for (const intent of aiCast) {
+    if (intent.cardId) next = selectIntentCard(next, intent, intent.cardId);
+  }
+  return next;
+}
+
+/** 一名 AI 角色对上了卡：玩家设为玩家，其余勾选并按方案落位。 */
+function selectIntentCard(draft: WorldDraft, intent: AiCastIntent, cardId: string): WorldDraft {
+  let next: WorldDraft = {
+    ...draft,
+    aiCast: draft.aiCast.map((item) => (item.key === intent.key ? { ...item, cardId } : item)),
+  };
+  if (intent.isPlayer) return { ...next, playerId: cardId };
+  if (!next.selectedCast.includes(cardId)) next = toggleCast(next, cardId);
+  if (intent.location && placementOf(next, cardId) === null) {
+    next = placeCharacter(next, cardId, intent.location);
+  }
+  return next;
+}
+
+/** 还没对上卡的 AI 角色（第 2 步显示「生成」按钮的那几名）。 */
+export function pendingAiCast(draft: WorldDraft): AiCastIntent[] {
+  return draft.aiCast.filter((intent) => intent.cardId === null);
+}
+
+/** 作者不要某名 AI 角色：从提议里移除（已勾选的卡不受影响）。 */
+export function dismissAiCast(draft: WorldDraft, key: string): WorldDraft {
+  return { ...draft, aiCast: draft.aiCast.filter((intent) => intent.key !== key) };
+}
+
+/**
+ * 从角色管理页回来之后对账：新出现的卡自动勾选，AI 角色按名字对上卡。
+ *
+ * - `before` 是离开向导时两列卡 id 的快照；`null` = 没有快照，不做自动勾选。
+ * - `forIntent` 是这次离开是为了生成哪名 AI 角色：新卡里同类的第一张归它，
+ *   即使模型给它起了别的名字。
+ * - 新的角色卡勾选；新的玩家卡设为玩家（作者刚为这个世界建的）。
+ * - 其余没对上的 AI 角色按名字与清单精确匹配。
+ */
+export function reconcileCards(
+  draft: WorldDraft,
+  cards: CardLists,
+  before: Set<string> | null,
+  forIntent: string | null = null,
+): WorldDraft {
+  let next = draft;
+  const newChars = before
+    ? cards.characters.map((c) => c.character_id).filter((id) => !before.has(id))
+    : [];
+  const newUsers = before
+    ? cards.user_cards.map((c) => c.character_id).filter((id) => !before.has(id))
+    : [];
+
+  const target = forIntent ? next.aiCast.find((item) => item.key === forIntent) : undefined;
+  if (target && target.cardId === null) {
+    const id = target.isPlayer ? newUsers[0] : newChars[0];
+    if (id) next = selectIntentCard(next, target, id);
+  }
+
+  for (const id of newChars) {
+    if (!next.selectedCast.includes(id)) next = toggleCast(next, id);
+  }
+  if (newUsers.length > 0) next = { ...next, playerId: newUsers[newUsers.length - 1] };
+
+  const claimed = new Set(next.aiCast.map((item) => item.cardId).filter(Boolean) as string[]);
+  for (const intent of next.aiCast) {
+    if (intent.cardId !== null) continue;
+    const list = intent.isPlayer ? cards.user_cards : cards.characters;
+    const hit = list.find((card) => card.name === intent.name && !claimed.has(card.character_id));
+    if (hit) {
+      claimed.add(hit.character_id);
+      next = selectIntentCard(next, intent, hit.character_id);
+    }
+  }
+  return next;
+}
+
+/** 两列卡 id 的快照（离开向导去建角色之前拍一次）。 */
+export function cardSnapshot(cards: CardLists): Set<string> {
+  return new Set([
+    ...cards.characters.map((c) => c.character_id),
+    ...cards.user_cards.map((c) => c.character_id),
+  ]);
 }

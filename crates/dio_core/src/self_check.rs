@@ -111,6 +111,23 @@ pub fn pre_speech_self_check(
     someone_else_is_here.then(|| SELF_CHECK_LINE.to_string())
 }
 
+/// [`pre_speech_self_check`] 在一屋里的样子：地图完全为空
+/// （[`crate::session::scene_map`]）时，名册上的每个别人都在场。
+///
+/// 站位列在这里不算数 —— 它们写的是地图之外的地点，或者干脆是空的；按
+/// [`CharacterPosition::shares_scene`] 判，一张空地图上谁都「不在一起」，
+/// 自检就永远不会出现。`roster` 已经由调用方去掉了感知不到的人（隐身寄宿者）。
+#[must_use]
+pub fn pre_speech_self_check_in_one_room(
+    target: &CharacterId,
+    roster: &HashMap<CharacterId, CharacterPosition>,
+) -> Option<String> {
+    roster
+        .keys()
+        .any(|id| id != target)
+        .then(|| SELF_CHECK_LINE.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +233,20 @@ mod tests {
             !line.contains("Before you answer"),
             "英文半句已删，别让它回来: {line}"
         );
+    }
+
+    /// 一屋：没人落位（或落在地图之外），有别人在名册上就算有人在场。
+    #[test]
+    fn in_one_room_anyone_else_on_the_roster_is_company() {
+        let a = CharacterId::new("char_00000002");
+        let b = CharacterId::new("char_00000003");
+        let nowhere = CharacterPosition::new("", "", "");
+        let mut r = HashMap::new();
+        r.insert(a.clone(), nowhere.clone());
+        assert_eq!(pre_speech_self_check_in_one_room(&a, &r), None, "只有自己");
+        r.insert(b, nowhere.clone());
+        assert!(pre_speech_self_check_in_one_room(&a, &r).is_some());
+        //  原规则在同一份名册上不认：两个「哪儿都不在」不算在一起。
+        assert_eq!(pre_speech_self_check(&a, Some(&nowhere), &r), None);
     }
 }

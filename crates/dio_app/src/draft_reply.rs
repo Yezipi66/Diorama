@@ -41,15 +41,7 @@ pub struct DraftTurn {
 ///
 /// 写成「只输出这一句」而不是「请简洁」：后者对模型是建议，前者是可检验的格式，
 /// 而输出会直接落进输入框 —— 多出来的解释、引号、`你：` 前缀都要用户手动删。
-const INSTRUCTION: &str = "\
-你是这部互动小说的玩家。下面是你和角色之间最近发生的事。
-
-请写出玩家此刻最可能说的一句话：
-- 接得上最后一段（回应它、追问、或推动下一步），不要复述已经发生过的事；
-- 用第一人称，一到两句，长度像真人打字，不要写成旁白；
-- 不要替角色说话，不要加动作描写之外的说明。
-
-只输出这一句话本身：不加引号，不加「你：」或「玩家：」这类前缀，不解释，不分点。";
+// 任务说明是可改写的模板 `draft_reply`（`prompt_templates::DRAFT_REPLY`）。
 
 /// 把历史拼成一次请求。
 ///
@@ -74,7 +66,7 @@ pub fn build_input(turns: &[DraftTurn]) -> RenderedInput {
         segments: vec![
             RenderedSegment {
                 label: "draft.system".into(),
-                text: INSTRUCTION.to_string(),
+                text: crate::prompt_templates::render_fresh(&crate::prompt_templates::DRAFT_REPLY, &[]),
                 speaker: None,
             },
             RenderedSegment {

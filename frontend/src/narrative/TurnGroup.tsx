@@ -2,6 +2,21 @@ import { Fragment } from "react";
 import { NarrativeMessage } from "./NarrativeMessage";
 import { SceneShift, sceneShiftBetween, type SceneShiftPair } from "./SceneShift";
 import type { SpeakerRun } from "./mergeSpeakerRuns";
+import { SelectMark, useLongPress, VersionSwitcher, type MenuPoint } from "./MessageActions";
+import type { Message } from "../types/Message";
+
+/** 长按菜单、多选、版本切换要的东西；不给就是只读的叙事流。 */
+export interface MessageActionHooks {
+  onOpenMenu: (message: Message, point: MenuPoint) => void;
+  selecting: boolean;
+  selected: ReadonlySet<string>;
+  onToggleSelect: (message: Message) => void;
+  /** turn_id → [第几版, 共几版]。 */
+  versions: ReadonlyMap<string, [number, number]>;
+  onSwitchVersion: (message: Message, step: -1 | 1) => void;
+  /** 正在切版本的那一句。 */
+  switching: string | null;
+}
 
 /**
  * 一段叙事：cue rail（左侧 2px 竖条）+ 场景行 + 若干发言容器。
@@ -37,6 +52,13 @@ export interface TurnGroupProps {
   positions?: Record<string, string>;
   /** 读图用的会话 id；没有它就不显示附件缩略图。 */
   sessionId?: string | null;
+  /** 用户在名册里的 id 与名字；用户发言据此取头像。 */
+  userId?: string | null;
+  userName?: string | null;
+  /** 点头像：打开那个人的角色页。 */
+  onAvatarClick?: (id: string) => void;
+  /** 长按菜单、多选、版本切换。 */
+  actions?: MessageActionHooks;
 }
 
 export function TurnGroup({
@@ -49,6 +71,10 @@ export function TurnGroup({
   avatars,
   positions,
   sessionId = null,
+  userId = null,
+  userName = null,
+  onAvatarClick,
+  actions,
 }: TurnGroupProps) {
   //  换场行是**显示元素**，不往消息数组里塞假消息：消息 id、视角高亮、
   //  删除都按真实消息算，多一条就会被算进去。
@@ -111,6 +137,7 @@ export function TurnGroup({
               return (
                 <Fragment key={m.id}>
                   {shift ? <SceneShift from={shift.from} to={shift.to} /> : null}
+                  <MessageShell message={m} actions={actions}>
                   <NarrativeMessage
                     text={m.text}
                     characterName={m.characterName ?? null}
@@ -124,7 +151,18 @@ export function TurnGroup({
                     showHeader={index === 0}
                     attachments={m.attachments}
                     sessionId={sessionId}
+                    userName={userName}
+                    userAvatarUrl={userId ? avatars?.[userId] ?? null : null}
+                    onAvatarClick={
+                      onAvatarClick
+                        ? () => {
+                            const target = speakerId ?? userId;
+                            if (target) onAvatarClick(target);
+                          }
+                        : undefined
+                    }
                   />
+                  </MessageShell>
                 </Fragment>
               );
             })}
@@ -132,5 +170,66 @@ export function TurnGroup({
         ))}
       </div>
     </section>
+  );
+}
+
+/**
+ * 一条消息外面那一层：长按 / 右键开菜单，多选时点一下就勾上，多版本时画「‹ 2/3 ›」。
+ *
+ * 没有 turn_id 的消息（实时流里 @turn 还没到的那一瞬）不接任何操作：
+ * 编辑、切版本、复制所选都要靠 turn_id 找到那一行。
+ */
+function MessageShell({
+  message,
+  actions,
+  children,
+}: {
+  message: Message;
+  actions?: MessageActionHooks;
+  children: React.ReactNode;
+}) {
+  const turnId = message.turn_id ?? null;
+  const enabled = !!actions && !!turnId && !actions.selecting;
+  const press = useLongPress((point) => actions?.onOpenMenu(message, point), enabled);
+  if (!actions || !turnId) return <>{children}</>;
+
+  const version = actions.versions.get(turnId);
+  const isSelected = actions.selected.has(turnId);
+
+  if (actions.selecting) {
+    return (
+      <div
+        role="checkbox"
+        aria-checked={isSelected}
+        tabIndex={0}
+        data-slot="message-shell"
+        onClick={() => actions.onToggleSelect(message)}
+        onKeyDown={(e) => {
+          if (e.key === " " || e.key === "Enter") {
+            e.preventDefault();
+            actions.onToggleSelect(message);
+          }
+        }}
+        className={`dio-message dio-press-surface -mx-2 flex cursor-pointer gap-2 rounded-md px-2 py-1 ${isSelected ? "bg-primary/10" : ""}`}
+      >
+        <SelectMark selected={isSelected} />
+        <div className="min-w-0 flex-1">{children}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div data-slot="message-shell" className="dio-message dio-press-surface -mx-2 rounded-md px-2 py-0.5" {...press}>
+      {children}
+      {version ? (
+        <VersionSwitcher
+          index={version[0]}
+          total={version[1]}
+          busy={actions.switching === turnId}
+          onPrev={() => actions.onSwitchVersion(message, -1)}
+          onNext={() => actions.onSwitchVersion(message, 1)}
+        />
+      ) : null}
+    </div>
   );
 }

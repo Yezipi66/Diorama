@@ -62,6 +62,7 @@ import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 import { detailPortraitMask, useAppearancePrefs } from "./appearancePrefs";
 import { toast } from "sonner";
+import { MemoryPanel } from "../world/MemoryPanel";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -88,6 +89,23 @@ function policyLabel(policy: string): string {
   return policy;
 }
 
+/**
+ * 打开页面时立即要做的一件事（从新建世界向导进来时用）。
+ *
+ * `manual`：开一张空白新卡，与左栏「+ 新建角色」相同。
+ * `generate`：打开「生成角色」对话框，按给定值预填；生成仍要作者点。
+ */
+export type CharacterManagerInitialAction =
+  | { mode: "manual" }
+  | {
+      mode: "generate";
+      kind: "character" | "user";
+      intent?: string;
+      nameHint?: string;
+      speciesHint?: string;
+      importance?: (typeof GEN_IMPORTANCE_OPTIONS)[number]["value"];
+    };
+
 export interface CharacterManagerProps {
   sessionId: string | null;
   onClose: () => void;
@@ -102,6 +120,14 @@ export interface CharacterManagerProps {
   onSelect: (id: string | null) => void;
   /** 从叙事流的提案横幅进来时直接打开提案面板。 */
   initialProposalsOpen?: boolean;
+  /** 打开时立即开新卡或打开「生成角色」对话框。只在挂载（及动作对象变化）时执行。 */
+  initialAction?: CharacterManagerInitialAction | null;
+  /**
+   * 看的是一个没在进行的世界（从世界管理点进来）：状态只读。
+   *
+   * 改状态的命令写的是正在进行的那个世界，放开修改会把改动写错地方。
+   */
+  readOnlyState?: boolean;
 }
 
 // ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
@@ -230,7 +256,14 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
   return field.read(card);
 }
 
-export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false }: CharacterManagerProps) {
+export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false, initialAction = null, readOnlyState = false }: CharacterManagerProps) {
+  /** 只读时改状态的动作一律退回并说明原因。 */
+  function stateAction<F extends (...args: never[]) => unknown>(fn: F): F {
+    if (!readOnlyState) return fn;
+    return (async () => {
+      toast.info("所看的世界没在进行，状态只读；进入该世界后可修改。");
+    }) as unknown as F;
+  }
   const [cardsDir, setCardsDir] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSummaryDto[]>([]);
   const [userCards, setUserCards] = useState<CharacterSummaryDto[]>([]);
@@ -565,6 +598,66 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     setPortraitDirty(false);
     portraitSaveRef.current = null;
   }, [selectedId]);
+
+  // 新建空白卡：左栏「+ 新建角色」与向导的 `initialAction: manual` 共用。
+  const startNewCharacter = () => {
+    // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
+    if (listDrawer.phone) {
+      listDrawer.hide();
+      toast.success("已新建角色，填写后点保存。");
+    }
+    // 创建内存草稿，不落盘。
+    // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
+    // 绝不写盘；点「保存」时才调 create_character 由后端 mint 真实 id。
+    // 导入同理：必须走保存（mint），不能直接写文件，否则会和 mint 撞号。
+    const draft: CharacterCardData = {
+      schema_version: "v2",
+      character_id: `draft-${Math.random().toString(36).slice(2, 10)}`,
+      core: {
+        name: "未命名",
+        species: "human",
+        core_identity: "",
+        core_personality: [],
+        core_principles: [],
+        role_anchors: [],
+        long_term_goals: [],
+        gender: "unspecified",
+      },
+      cold_start: null,
+      adaptive_interface: {},
+      extensions: {},
+    };
+    setCardData(draft);
+    setIsDraft(true);
+    setEditing(true);
+    const values: Record<string, string> = {};
+    for (const f of CARD_FIELDS) values[f.path] = readFieldValue(draft, f);
+    setFieldValues(values);
+    setDiff([]);
+    setActiveTab("card");
+  };
+  const startNewRef = useRef(startNewCharacter);
+  startNewRef.current = startNewCharacter;
+
+  // 从向导进来：开新卡或打开「生成角色」对话框。放在「换人」清空之后，
+  // 挂载时同一批 effect 里先清空、再开新卡，草稿不会被清掉。
+  // 依赖只有动作对象本身：开新卡的函数走 ref，避免每次渲染重开一张。
+  useEffect(() => {
+    if (!initialAction) return;
+    if (initialAction.mode === "manual") {
+      startNewRef.current();
+      return;
+    }
+    setGenForm({
+      intent: initialAction.intent ?? "",
+      importance: initialAction.importance ?? (initialAction.kind === "user" ? "protagonist" : "minor"),
+      nameHint: initialAction.nameHint ?? "",
+      speciesHint: initialAction.speciesHint ?? "",
+      kind: initialAction.kind,
+    });
+    setGenError(null);
+    setGenFormOpen(true);
+  }, [initialAction]);
 
   // 加载选中角色的卡片 + 已落盘的立绘（卡目录为主，localStorage 旧副本一次性搬进来）
   useEffect(() => {
@@ -1144,42 +1237,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
-                onClick={() => {
-                  // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
-                  if (listDrawer.phone) {
-                    listDrawer.hide();
-                    toast.success("已新建角色，填写后点保存。");
-                  }
-                  // 创建内存草稿，不落盘。
-                  // 这里的 id 只是内存里的随机占位（用于前端 key / 心智模型），
-                  // 绝不写盘；点「保存」时才调 create_character 由后端 mint 真实 id。
-                  // 导入同理：必须走保存（mint），不能直接写文件，否则会和 mint 撞号。
-                  const draft: CharacterCardData = {
-                    schema_version: "v2",
-                    character_id: `draft-${Math.random().toString(36).slice(2, 10)}`,
-                    core: {
-                      name: "未命名",
-                      species: "human",
-                      core_identity: "",
-                      core_personality: [],
-                      core_principles: [],
-                      role_anchors: [],
-                      long_term_goals: [],
-                      gender: "unspecified",
-                    },
-                    cold_start: null,
-                    adaptive_interface: {},
-                    extensions: {},
-                  };
-                  setCardData(draft);
-                  setIsDraft(true);
-                  setEditing(true);
-                  const values: Record<string, string> = {};
-                  for (const f of CARD_FIELDS) values[f.path] = readFieldValue(draft, f);
-                  setFieldValues(values);
-                  setDiff([]);
-                  setActiveTab("card");
-                }}
+                onClick={startNewCharacter}
               >
                 + 新建角色
               </button>
@@ -1307,6 +1365,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     className="absolute inset-0 overflow-y-auto"
                     style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}
                   >
+                    {activeTab === "state" && readOnlyState ? (
+                      <p data-slot="state-read-only" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+                        所看的世界没在进行，状态只读；进入该世界后可修改。
+                      </p>
+                    ) : null}
                     {activeTab === "state" ? (
                       <StateTab
                         entry={rosterEntry}
@@ -1316,16 +1379,20 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                         runtime={runtime}
                         runtimeError={runtimeError}
                         roster={roster}
-                        onSaveHealth={saveHealth}
-                        onSavePosition={savePosition}
-                        onSaveEmotional={saveEmotional}
-                        onSaveRelationship={saveRelationship}
-                        onDeleteRelationship={removeRelationship}
-                        onSaveInterior={saveInterior}
-                        onRetireCold={retireCold}
-                        onCompanion={saveCompanion}
+                        onSaveHealth={stateAction(saveHealth)}
+                        onSavePosition={stateAction(savePosition)}
+                        onSaveEmotional={stateAction(saveEmotional)}
+                        onSaveRelationship={stateAction(saveRelationship)}
+                        onDeleteRelationship={stateAction(removeRelationship)}
+                        onSaveInterior={stateAction(saveInterior)}
+                        onRetireCold={stateAction(retireCold)}
+                        onCompanion={stateAction(saveCompanion)}
                       />
-                    ) : (
+                    ) : null}
+                    {activeTab === "state" && sessionId && selectedId && !isDraft ? (
+                      <MemoryPanel sessionId={sessionId} characterId={selectedId} />
+                    ) : null}
+                    {activeTab === "state" ? null : (
                       <CardTab
                         card={cardData}
                         characterId={isDraft ? "草稿（未保存）" : (selectedId ?? "")}
@@ -2645,4 +2712,5 @@ function InteriorSection({
     </div>
   );
 }
+
 

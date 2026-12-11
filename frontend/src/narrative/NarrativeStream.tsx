@@ -11,6 +11,32 @@ import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
 import { exitNotice } from "./exitNotice";
+import { copyText, MessageMenu, type MenuPoint } from "./MessageActions";
+import type { MessageActionHooks } from "./TurnGroup";
+import type { Message } from "../types/Message";
+import {
+  editLineText,
+  getWorldBackground,
+  replaceReplyText,
+  replyCandidates,
+  switchTurnVersion,
+  turnVersions,
+  WORLD_BACKGROUND_CHANGED,
+} from "../api";
+import { CreateChapterDialog, SummaryDialog } from "../world/ChapterDialogs";
+import type { ChapterDto } from "../api";
+import { rosterName } from "../utils/roster";
+import { toast } from "sonner";
+import { Button } from "../components/ui/button";
+import { Textarea } from "../components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../components/ui/dialog";
 import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
@@ -34,6 +60,8 @@ export interface NarrativeStreamProps {
   onSessionLost?: () => void;
   /** 打开角色卡提案面板。提案占住回合时，叙事流只给这个出口。 */
   onOpenProposals?: () => void;
+  /** 点头像：打开这个角色（或用户）的角色页。 */
+  onOpenCharacter?: (id: string) => void;
 }
 
 export function NarrativeStream({
@@ -44,7 +72,10 @@ export function NarrativeStream({
   positions,
   onSessionLost,
   onOpenProposals,
+  onOpenCharacter,
 }: NarrativeStreamProps) {
+  // 名册里的用户：用户头像和角色头像没有本质区别，有就画（作者 2026-12-11）。
+  const userEntry = Object.entries(roster).find(([id]) => id.startsWith("user_")) ?? null;
   const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
@@ -53,6 +84,34 @@ export function NarrativeStream({
   // 提案出现时这一回合停在半空；只有引擎重新报告回合开始才解除暂停。
   // 事件里的 id 只用于定位，面板始终从 `.pending/` 读正本。
   const [heldProposal, setHeldProposal] = useState<CardProposalEvent | null>(null);
+  // 世界背景（世界管理里设的），也是聊天区的背景。
+  const [background, setBackground] = useState("");
+  // 多选后「建章节」：所选发言 → 建章节对话框 → 建好后直接预填摘要。
+  const [chapterTurns, setChapterTurns] = useState<string[] | null>(null);
+  const [summaryChapter, setSummaryChapter] = useState<ChapterDto | null>(null);
+  useEffect(() => {
+    if (!sessionId) {
+      setBackground("");
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void Promise.resolve()
+        .then(() => getWorldBackground(sessionId))
+        .then((url) => !cancelled && setBackground(url ?? ""))
+        .catch(() => !cancelled && setBackground(""));
+    };
+    load();
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ sessionId?: string }>).detail;
+      if (!detail?.sessionId || detail.sessionId === sessionId) load();
+    };
+    window.addEventListener(WORLD_BACKGROUND_CHANGED, onChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(WORLD_BACKGROUND_CHANGED, onChange);
+    };
+  }, [sessionId]);
 
   // 事件接线：新消息、轮到谁、世界状态。
   useTauriEvent<ChatOutputEvent>("chat-output", (event) => {
@@ -114,6 +173,111 @@ export function NarrativeStream({
     return null;
   }, [stream.messages]);
 
+  // 最近一轮没拿到台词（429、超时、模型报错）：用户那句话之后没有任何角色发言。
+  // 这时「重新生成」指的是**这一轮**，不能落到上一轮那句已经说完的台词上
+  // （作者 2026-12-11：「是上一句而不是这一句，我是无法接受的」）。
+  const lastRoundUnanswered = useMemo(() => {
+    for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
+      const role = stream.messages[i].role;
+      if (role === "character") return false;
+      if (role === "user") return true;
+    }
+    return false;
+  }, [stream.messages]);
+
+  // ── 长按菜单、多选、版本 ──
+  const [menu, setMenu] = useState<{ message: Message; point: MenuPoint } | null>(null);
+  const [editing, setEditing] = useState<Message | null>(null);
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const [switching, setSwitching] = useState<string | null>(null);
+
+  // 「重新生成」只给最近的那一句（作者 2026-12-11）。
+  const latest = useMemo(() => {
+    for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
+      const message = stream.messages[i];
+      if (message.role !== "system") return message;
+    }
+    return null;
+  }, [stream.messages]);
+
+  const speakerLabel = (m: Message) =>
+    m.role === "user" ? (userEntry ? rosterName(userEntry[1]) : "用户") : m.characterName ? rosterName(m.characterName) : "角色";
+
+  const copyMessages = async (list: Message[]) => {
+    const text =
+      list.length === 1 ? list[0].text : list.map((m) => `${speakerLabel(m)}：${m.text}`).join("\n\n");
+    try {
+      await copyText(text);
+      toast.success(list.length === 1 ? "已复制" : `已复制 ${list.length} 条`);
+    } catch (e) {
+      toast.error(`复制失败：${String(e)}`);
+    }
+  };
+
+  const regenerate = async (m: Message) => {
+    if (!sessionId || !m.turn_id) return;
+    if (m.role === "user") {
+      // 最近一句是用户的话（没拿到回复）：原样重跑，用户那句话不变。
+      void stream.runCommand("/retry");
+      return;
+    }
+    // 只重新生成这一句：前面的话一句不动，旧文字留作一个版本。
+    const turnId = m.turn_id;
+    const work = (async () => {
+      const [line] = await replyCandidates(sessionId, turnId, 1);
+      if (!line) throw new Error("模型没有给出新的台词");
+      await replaceReplyText(sessionId, turnId, line);
+      await stream.reload();
+    })();
+    toast.promise(work, {
+      loading: "正在重新生成…",
+      success: "已重新生成，旧文字留作上一版",
+      error: (e) => `重新生成失败：${String(e)}`,
+    });
+  };
+
+  const switchVersion = async (m: Message, step: -1 | 1) => {
+    if (!sessionId || !m.turn_id || switching) return;
+    setSwitching(m.turn_id);
+    try {
+      const list = await turnVersions(sessionId, m.turn_id);
+      const at = list.findIndex((v) => v.current);
+      const target = list[at + step];
+      if (at < 0 || !target) return;
+      await switchTurnVersion(sessionId, target.turn_id);
+      await stream.reload();
+    } catch (e) {
+      toast.error(`切换失败：${String(e)}`);
+    } finally {
+      setSwitching(null);
+    }
+  };
+
+  const selectedMessages = selected
+    ? stream.messages.filter((m) => m.turn_id && selected.has(m.turn_id))
+    : [];
+
+  const actions: MessageActionHooks | undefined = sessionId
+    ? {
+        onOpenMenu: (message, point) => setMenu({ message, point }),
+        selecting: selected !== null,
+        selected: selected ?? new Set(),
+        onToggleSelect: (m) => {
+          if (!m.turn_id) return;
+          const id = m.turn_id;
+          setSelected((prev) => {
+            const next = new Set(prev ?? []);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          });
+        },
+        versions: stream.versions,
+        onSwitchVersion: (m, step) => void switchVersion(m, step),
+        switching,
+      }
+    : undefined;
+
   const disabled = stream.noSession || heldProposal !== null;
   const disabledReason = stream.noSession
     ? "还没有进入世界。新建或进入一个世界后再发送。"
@@ -125,10 +289,26 @@ export function NarrativeStream({
   const canReplay =
     !disabled && !stream.generating && !stream.commanding && stream.messages.length > 0;
   // 没有角色台词时那颗按钮没有对象可改 —— 藏起来，而不是点下去什么都不发生。
-  const canRewrite = canReplay && lastReply !== null;
+  const canRewrite = canReplay && (lastRoundUnanswered || lastReply !== null);
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden">
+    <div
+      className="relative isolate flex-1 flex flex-col overflow-hidden"
+      data-slot="narrative-stream"
+      data-has-background={background ? "true" : undefined}
+    >
+      {background ? (
+        <div
+          aria-hidden
+          data-slot="world-background"
+          className="pointer-events-none absolute inset-0 -z-10"
+          style={{
+            backgroundImage: `linear-gradient(color-mix(in srgb, var(--background) 78%, transparent), color-mix(in srgb, var(--background) 88%, transparent)), url(${background})`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+          }}
+        />
+      ) : null}
       {stream.error ? (
         <div
           role="alert"
@@ -175,6 +355,10 @@ export function NarrativeStream({
               avatars={avatars}
               positions={positions}
               sessionId={sessionId}
+              userId={userEntry?.[0] ?? null}
+              userName={userEntry?.[1] ?? null}
+              onAvatarClick={onOpenCharacter}
+              actions={actions}
             />
           ))}
 
@@ -221,7 +405,13 @@ export function NarrativeStream({
           {canReplay ? (
             <ReplayActions
               onContinue={() => void stream.runCommand("/continue")}
+              unanswered={lastRoundUnanswered}
               onRewrite={() => {
+                if (lastRoundUnanswered) {
+                  // 原样重跑这一轮：用户那句话已经在库里，后端 /retry 拿它重新要回答。
+                  void stream.runCommand("/retry");
+                  return;
+                }
                 if (!lastReply?.turn_id) return;
                 setRetryTarget({
                   turnId: lastReply.turn_id,
@@ -247,6 +437,89 @@ export function NarrativeStream({
             // 那句已经被换掉的话。
             void stream.reload();
           }}
+        />
+      ) : null}
+
+      {menu ? (
+        <MessageMenu
+          point={menu.point}
+          canEdit={!stream.generating && (menu.message.role === "user" || menu.message.role === "character")}
+          canRegenerate={canReplay && latest?.id === menu.message.id}
+          onCopy={() => void copyMessages([menu.message])}
+          onEdit={() => setEditing(menu.message)}
+          onRegenerate={() => void regenerate(menu.message)}
+          onSelect={() => setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []))}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
+
+      {editing && sessionId && editing.turn_id ? (
+        <EditLineDialog
+          speaker={speakerLabel(editing)}
+          text={editing.text}
+          onClose={() => setEditing(null)}
+          onSave={async (text) => {
+            await editLineText(sessionId, editing.turn_id as string, text);
+            setEditing(null);
+            await stream.reload();
+            toast.success("已修改，原文字留作上一版");
+          }}
+        />
+      ) : null}
+
+      {selected ? (
+        <div
+          data-slot="selection-bar"
+          className="dio-enter flex items-center gap-2 border-t border-border px-6 py-2 text-sm"
+        >
+          <span className="flex-1 text-muted-foreground">已选 {selected.size} 条</span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={selectedMessages.length === 0}
+            onClick={() => void copyMessages(selectedMessages)}
+          >
+            复制所选
+          </Button>
+          {sessionId ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedMessages.length === 0}
+              onClick={() =>
+                setChapterTurns(
+                  selectedMessages.map((m) => m.turn_id).filter((id): id is string => Boolean(id)),
+                )
+              }
+            >
+              建章节
+            </Button>
+          ) : null}
+          <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
+            退出多选
+          </Button>
+        </div>
+      ) : null}
+
+      {chapterTurns && sessionId ? (
+        <CreateChapterDialog
+          sessionId={sessionId}
+          turnIds={chapterTurns}
+          onClose={() => setChapterTurns(null)}
+          onCreated={(made) => {
+            setChapterTurns(null);
+            setSelected(null);
+            toast.success(`已建「${made.title}」，收进世界管理的故事书`);
+            setSummaryChapter(made);
+          }}
+        />
+      ) : null}
+      {summaryChapter ? (
+        <SummaryDialog
+          chapter={summaryChapter}
+          prefill
+          onClose={() => setSummaryChapter(null)}
+          onSaved={() => setSummaryChapter(null)}
         />
       ) : null}
 
@@ -291,9 +564,12 @@ export function ReplayActions({
   onContinue,
   onRewrite,
   rewriteEnabled = true,
+  unanswered = false,
 }: {
   onContinue: () => void;
   onRewrite: () => void;
+  /** 最近一轮没有台词：按钮改为重新生成这一轮。 */
+  unanswered?: boolean;
   /** 没有可改的台词时那颗按钮只是摆着，点下去不会有反应 —— 那时置灰。 */
   rewriteEnabled?: boolean;
 }) {
@@ -316,8 +592,12 @@ export function ReplayActions({
       </button>
       <button
         type="button"
-        aria-label="修改这句台词"
-        title="修改这句台词：生成几句候选，选一句替换（用户回合不变）"
+        aria-label={unanswered ? "重新生成回复" : "修改这句台词"}
+        title={
+          unanswered
+            ? "重新生成回复：最近一次没有拿到回复，用同一句话再要一次"
+            : "修改这句台词：生成几句候选，选一句替换（用户回合不变）"
+        }
         onClick={onRewrite}
         disabled={!rewriteEnabled}
         className="rounded-md p-2 transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
@@ -325,5 +605,61 @@ export function ReplayActions({
         <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
       </button>
     </div>
+  );
+}
+
+/** 长按菜单「编辑」：只改文字，之后的发言不重新生成。 */
+function EditLineDialog({
+  speaker,
+  text,
+  onClose,
+  onSave,
+}: {
+  speaker: string;
+  text: string;
+  onClose: () => void;
+  onSave: (text: string) => Promise<void>;
+}) {
+  const [value, setValue] = useState(text);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const unchanged = value.trim() === text.trim() || value.trim() === "";
+  return (
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>编辑{speaker}的发言</DialogTitle>
+          <DialogDescription>只改文字，之后的发言不会重新生成。原文字留作上一版，随时可以切回。</DialogDescription>
+        </DialogHeader>
+        <Textarea
+          aria-label="发言内容"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          rows={6}
+          className="max-h-[50dvh]"
+        />
+        {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} disabled={saving}>
+            取消
+          </Button>
+          <Button
+            disabled={unchanged || saving}
+            onClick={async () => {
+              setSaving(true);
+              setError(null);
+              try {
+                await onSave(value.trim());
+              } catch (e) {
+                setError(`保存失败：${String(e)}`);
+                setSaving(false);
+              }
+            }}
+          >
+            保存
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

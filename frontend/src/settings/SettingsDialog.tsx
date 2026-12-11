@@ -20,6 +20,7 @@ import {
 } from "../api";
 import { isAndroidPlatform } from "../layout/windowApi";
 import { EndpointsSection } from "./EndpointsSection";
+import { PortraitSection } from "./PortraitSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
 import { NumberFieldSection, type NumberField } from "./NumberFieldSection";
 import { PromptSection } from "./PromptSection";
@@ -45,7 +46,8 @@ type SettingsPage =
   | "session"
   | "appearance"
   | "experimental"
-  | "semantic-model";
+  | "semantic-model"
+  | "advanced";
 
 /**
  * 导航项。
@@ -68,13 +70,18 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   { id: "director", label: "导演", child: true },
   { id: "state", label: "状态", child: true },
   { id: "write", label: "写入", child: true },
-  { id: "card", label: "角色卡", child: true },
+  // 「角色与立绘」：角色卡生成开关与立绘一路（图像生成）在同一页，因为立绘只为
+  // 生成的角色卡服务。页 id 仍是 `card`，跳转锚点不受改名影响。
+  { id: "card", label: "角色与立绘", child: true },
   { id: "session", label: "世界与数据" },
   // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
   // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
   { id: "appearance", label: "外观" },
   { id: "experimental", label: "实验性功能", available: () => !isAndroidPlatform() },
   { id: "semantic-model", label: "语义召回模型", child: true, available: () => !isAndroidPlatform() },
+  // 全部提示词的编辑都在这里（2026-12-11）：改提示词是高风险操作，不和各通道的
+  // 日常参数混在一起。
+  { id: "advanced", label: "高级" },
 ];
 
 /** 当前平台真正会生成的导航项。 */
@@ -85,8 +92,8 @@ function visiblePages(): ReadonlyArray<SettingsPageItem> {
 /**
  * 设置页：连接与模型、五个模型通道的调度参数与提示词、世界与数据、外观。
  *
- * 顶栏 ⚙️ 打开的就是它。提示词模板按模型通道拆开：对话的改写只在对话页，
- * 导演的只在导演页，避免一个总列表把不同模型的指令混在一起。
+ * 顶栏 ⚙️ 打开的就是它。提示词模板全部收在「高级」一页，按模型通道分组折叠，
+ * 各通道页只放日常参数。
  *
  * # 打开时才读盘
  *
@@ -116,6 +123,18 @@ export interface SettingsDialogProps {
   focusSection?: "session";
 }
 
+/** 切到「连接与模型」并把端点与分配那一块滚入视野。 */
+function goToConnections() {
+  const nav = document.querySelector<HTMLElement>('[data-settings-page="overview"]');
+  nav?.click();
+  // 导航切页之后才滚到稳定锚点；按 `data-slot` 定位，标题改名不影响跳转。
+  window.setTimeout(() => {
+    document
+      .querySelector<HTMLElement>('[data-slot="settings-connections"]')
+      ?.scrollIntoView({ block: "center" });
+  }, 0);
+}
+
 /** 系统页顶部的只读引用：连接配置集中在「连接与模型」页，这里只指路，不重复画表单。 */
 function ConnectionRef({ label }: { label: string }) {
   return (
@@ -124,53 +143,11 @@ function ConnectionRef({ label }: { label: string }) {
       <button
         type="button"
         className="shrink-0 text-foreground underline-offset-2 hover:underline"
-        onClick={() => {
-          const nav = document.querySelector<HTMLElement>('[data-settings-page="overview"]');
-          nav?.click();
-          // 导航切页之后才滚到稳定锚点；按 `data-slot` 定位，标题改名不影响跳转。
-          window.setTimeout(() => {
-            document
-              .querySelector<HTMLElement>('[data-slot="settings-connections"]')
-              ?.scrollIntoView({ block: "center" });
-          }, 0);
-        }}
+        onClick={goToConnections}
       >
         查看连接与模型
       </button>
     </div>
-  );
-}
-
-/**
- * 某一模型通道自己的提示词模板。
- *
- * 模板必须在它实际影响的模型设置下面编辑：对话的改写不该出现在导演页，
- * 导演的改写也不该淹在「连接与模型」里。模板列表由后端带 `lane` 分组，
- * 这里只过滤，不复制文案。
- */
-function LanePrompts({
-  lane,
-  configDir,
-  templates,
-  loading,
-  onReload,
-}: {
-  lane: PromptTemplate["lane"];
-  configDir?: string | null;
-  templates: PromptTemplate[];
-  loading: boolean;
-  onReload: () => Promise<void> | void;
-}) {
-  const laneTemplates = templates.filter((template) => template.lane === lane);
-  return (
-    <section className="border-t border-border/60 pt-5">
-      <PromptSection
-        configDir={configDir}
-        templates={laneTemplates}
-        loading={loading}
-        onReload={onReload}
-      />
-    </section>
   );
 }
 
@@ -225,116 +202,6 @@ function NoticeField({
             setSaving(true);
             setError(null);
             void saveSettings({ ...settings, no_reply_notice: text })
-              .then(() => onSaved())
-              .catch((e) => setError(String(e)))
-              .finally(() => setSaving(false));
-          }}
-        >
-          {saving ? "保存中…" : "保存"}
-        </Button>
-      </div>
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-/**
- * 角色卡页：生成调用开关与立绘配置。三项一起交整包，避免只存一项时把
- * 另一项在盘上的值抹掉。开关的「关」用 `false` 明确表达 —— 删键会读回默认开。
- */
-function CardSettings({
-  settings,
-  onSaved,
-}: {
-  settings: AppSettingsDto | null;
-  onSaved: () => void;
-}) {
-  const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
-  const [endpointDraft, setEndpointDraft] = useState<string | null>(null);
-  const [workflowDraft, setWorkflowDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  if (!settings) {
-    return (
-      <section data-slot="settings-card" className="grid gap-3">
-        <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
-      </section>
-    );
-  }
-
-  const enabled = enabledDraft ?? settings.card_tool_enabled;
-  const endpoint = endpointDraft ?? settings.portrait_endpoint;
-  const workflow = workflowDraft ?? settings.portrait_workflow;
-  const dirty =
-    (enabledDraft !== null && enabledDraft !== settings.card_tool_enabled) ||
-    (endpointDraft !== null && endpointDraft !== settings.portrait_endpoint) ||
-    (workflowDraft !== null && workflowDraft !== settings.portrait_workflow);
-
-  return (
-    <section data-slot="settings-card" className="grid gap-3">
-      <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
-      <label className="flex items-start gap-2.5 rounded-md border p-3">
-        <input
-          type="checkbox"
-          data-testid="field-card-tool-enabled"
-          className="mt-0.5 size-4 shrink-0"
-          checked={enabled}
-          onChange={(event) => setEnabledDraft(event.target.checked)}
-        />
-        <span className="min-w-0">
-          <span className="block text-sm">角色卡生成调用</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground">
-            开启时对话模型可使用生成角色卡的调用；关闭时该调用不提供给模型。
-          </span>
-        </span>
-      </label>
-      <div className="grid gap-1.5">
-        <Label htmlFor="portrait-endpoint" className="text-xs">
-          立绘服务地址
-        </Label>
-        <Input
-          id="portrait-endpoint"
-          data-testid="field-portrait-endpoint"
-          value={endpoint}
-          onChange={(event) => setEndpointDraft(event.target.value)}
-          placeholder="例如：http://127.0.0.1:8188"
-        />
-        <p className="text-[11px] text-muted-foreground">留空表示不生成立绘。</p>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="portrait-workflow" className="text-xs">
-          立绘工作流文件
-        </Label>
-        <Input
-          id="portrait-workflow"
-          data-testid="field-portrait-workflow"
-          value={workflow}
-          onChange={(event) => setWorkflowDraft(event.target.value)}
-          placeholder="例如：/path/to/workflow.json"
-        />
-        <p className="text-[11px] text-muted-foreground">留空表示使用内置工作流。</p>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          data-testid="card-settings-save"
-          disabled={!dirty || saving}
-          onClick={() => {
-            setSaving(true);
-            setError(null);
-            void saveSettings({
-              ...settings,
-              card_tool_enabled: enabled,
-              portrait_endpoint: endpoint,
-              portrait_workflow: workflow,
-            })
               .then(() => onSaved())
               .catch((e) => setError(String(e)))
               .finally(() => setSaving(false));
@@ -445,7 +312,7 @@ const WRITE_FIELDS: NumberField[] = [
   {
     key: "self_write_rounds",
     label: "自动写入间隔（用户回合）",
-    hint: "每个角色各记一份；只在该角色说过话的用户回合计数，连续没有写入记忆的用户回合达到该值后补写一次，写入后归零。最小为 1。",
+    hint: "每个角色各记一份；只在该角色说过话的用户回合计数，连续没有写入记忆的用户回合达到该值后补写一次，写入后归零。默认与上下文窗口一致，与窗口相同时随窗口变化。最小为 1。",
     min: 1,
     testId: "field-self-write-rounds",
   },
@@ -685,13 +552,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   onSaved={reload}
                 />
               </section>
-              <LanePrompts
-                lane="chat"
-                configDir={configDir}
-                templates={templates}
-                loading={loading}
-                onReload={reload}
-              />
             </div>
 
             <div data-testid={`settings-page-director`} hidden={activePage !== "director"} className="space-y-5">
@@ -701,13 +561,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 fields={DIRECTOR_FIELDS}
                 settings={settings}
                 onSaved={reload}
-              />
-              <LanePrompts
-                lane="director"
-                configDir={configDir}
-                templates={templates}
-                loading={loading}
-                onReload={reload}
               />
             </div>
 
@@ -719,13 +572,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 settings={settings}
                 onSaved={reload}
               />
-              <LanePrompts
-                lane="state"
-                configDir={configDir}
-                templates={templates}
-                loading={loading}
-                onReload={reload}
-              />
             </div>
 
             <div data-testid={`settings-page-write`} hidden={activePage !== "write"} className="space-y-5">
@@ -736,24 +582,14 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 settings={settings}
                 onSaved={reload}
               />
-              <LanePrompts
-                lane="write"
-                configDir={configDir}
-                templates={templates}
-                loading={loading}
-                onReload={reload}
-              />
             </div>
 
             <div data-testid={`settings-page-card`} hidden={activePage !== "card"} className="space-y-5">
               <ConnectionRef label="角色卡" />
-              <CardSettings settings={settings} onSaved={reload} />
-              <LanePrompts
-                lane="card"
-                configDir={configDir}
-                templates={templates}
-                loading={loading}
-                onReload={reload}
+              <PortraitSection
+                settings={settings}
+                onSaved={reload}
+                onManageEndpoints={goToConnections}
               />
             </div>
 
@@ -801,6 +637,15 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 </div>
               </>
             ) : null}
+
+            <div data-testid={`settings-page-advanced`} hidden={activePage !== "advanced"} className="space-y-5">
+              <PromptSection
+                configDir={configDir}
+                templates={templates}
+                loading={loading}
+                onReload={reload}
+              />
+            </div>
           </div>
         </div>
 

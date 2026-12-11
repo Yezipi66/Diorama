@@ -275,3 +275,160 @@
 .animate-breathe { animation: breathe 2.4s ease-in-out infinite; }
 /* 息脉： idle，很淡（4s） */
 .animate-breathe-rest { animation: breathe-rest 4s ease-in-out infinite; }
+
+/* ── 动效与按压反馈（2026-12-11）─────────────────────────────────────
+ * 取 Material 3 的动效令牌：standard 用于状态变化，emphasized decelerate
+ * 用于进场，emphasized accelerate 用于退场；进场慢、退场快。
+ * 系统开了「减弱动画」时，进退场只剩淡入淡出，按压不缩放。 */
+:root {
+  --dio-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dio-ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --dio-ease-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --dio-dur-short: 150ms;
+  --dio-dur-enter: 350ms;
+  --dio-dur-exit: 200ms;
+  /* 状态层不透明度：悬停 8%，按下 12%（M3 是 8% / 10%，深色底上 10% 看不出来）。 */
+  --dio-state-hover: 8%;
+  --dio-state-press: 12%;
+}
+
+/* shadcn 组件写了 animate-in / fade-in-0 / zoom-in-95 这一套类，但项目没装
+ * tw-animate-css，这些类过去什么都不做：弹窗、菜单、下拉都是硬切。
+ * 这里用 Tailwind v4 的 @utility 自己补上，变体（data-[state=open]:）照常可用。 */
+@keyframes dio-enter {
+  from {
+    opacity: var(--dio-enter-opacity, 1);
+    transform: translate3d(var(--dio-enter-tx, 0), var(--dio-enter-ty, 0), 0)
+      scale(var(--dio-enter-scale, 1));
+  }
+}
+@keyframes dio-exit {
+  to {
+    opacity: var(--dio-exit-opacity, 1);
+    transform: translate3d(var(--dio-exit-tx, 0), var(--dio-exit-ty, 0), 0)
+      scale(var(--dio-exit-scale, 1));
+  }
+}
+@utility animate-in {
+  animation: dio-enter var(--dio-dur-enter) var(--dio-ease-emphasized-decel) both;
+}
+@utility animate-out {
+  animation: dio-exit var(--dio-dur-exit) var(--dio-ease-emphasized-accel) both;
+}
+@utility fade-in-0 { --dio-enter-opacity: 0; }
+@utility fade-out-0 { --dio-exit-opacity: 0; }
+@utility zoom-in-95 { --dio-enter-scale: 0.95; }
+@utility zoom-out-95 { --dio-exit-scale: 0.95; }
+@utility slide-in-from-top-2 { --dio-enter-ty: -0.5rem; }
+@utility slide-in-from-bottom-2 { --dio-enter-ty: 0.5rem; }
+@utility slide-in-from-left-2 { --dio-enter-tx: -0.5rem; }
+@utility slide-in-from-right-2 { --dio-enter-tx: 0.5rem; }
+
+/* 弹窗已经用 translate 居中：进场动画的 transform 会盖掉它。弹窗只淡入加
+ * 轻微放大，放在不改位置的 scale 上 —— 用独立的 scale 属性，不碰 transform。 */
+[data-slot="dialog-content"].animate-in,
+[data-slot="alert-dialog-content"].animate-in {
+  animation-name: dio-fade-scale-in;
+}
+[data-slot="dialog-content"].animate-out,
+[data-slot="alert-dialog-content"].animate-out {
+  animation-name: dio-fade-scale-out;
+}
+@keyframes dio-fade-scale-in {
+  from { opacity: 0; scale: 0.95; }
+}
+@keyframes dio-fade-scale-out {
+  to { opacity: 0; scale: 0.95; }
+}
+
+/* 新出现的东西（角色管理等自绘浮层、手机列表抽屉、折叠展开）用同一条进场。 */
+.dio-enter {
+  animation: dio-fade-rise var(--dio-dur-enter) var(--dio-ease-emphasized-decel) both;
+}
+@keyframes dio-fade-rise {
+  from { opacity: 0; translate: 0 0.75rem; }
+}
+.dio-scrim-enter {
+  animation: dio-fade var(--dio-dur-short) var(--dio-ease-standard) both;
+}
+@keyframes dio-fade {
+  from { opacity: 0; }
+}
+details[open] > :not(summary) {
+  animation: dio-fade-rise var(--dio-dur-enter) var(--dio-ease-emphasized-decel) both;
+}
+
+/* ── 状态层：悬停、按下、长按是同一层，只是深浅不同 ───────────────
+ * 手机上没有悬停，按下（含长按）就是它的悬停；桌面端两者都有。
+ * 叠在背景色之上（background-image），不改原来的底色，也不用伪元素 ——
+ * 不少按钮的伪元素已经有别的用处。 */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], summary, .dio-press) {
+  transition:
+    background-color var(--dio-dur-short) var(--dio-ease-standard),
+    background-image var(--dio-dur-short) var(--dio-ease-standard),
+    color var(--dio-dur-short) var(--dio-ease-standard),
+    box-shadow var(--dio-dur-short) var(--dio-ease-standard),
+    scale var(--dio-dur-short) var(--dio-ease-standard),
+    opacity var(--dio-dur-short) var(--dio-ease-standard);
+}
+@media (hover: hover) and (pointer: fine) {
+  :where(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], summary, .dio-press):not(:disabled):hover {
+    background-image: linear-gradient(
+      color-mix(in srgb, currentColor var(--dio-state-hover), transparent),
+      color-mix(in srgb, currentColor var(--dio-state-hover), transparent)
+    );
+  }
+}
+:where(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], summary, .dio-press):not(:disabled):active {
+  background-image: linear-gradient(
+    color-mix(in srgb, currentColor var(--dio-state-press), transparent),
+    color-mix(in srgb, currentColor var(--dio-state-press), transparent)
+  );
+}
+/* 触屏上按下时轻轻一沉：手指盖住了按钮，颜色变化看不全，形变看得见。 */
+@media (pointer: coarse) {
+  :where(button, [role="button"], [role="tab"], .dio-press):not(:disabled):active {
+    scale: 0.96;
+  }
+}
+:where(button, [role="button"], a, summary, .dio-press):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* 消息这种大块面：按下只加一层底色，不缩放（整段文字一缩会晃眼）。
+ * 底色晚 120ms 才出现：手指只是划过去滚动时不闪。 */
+.dio-press-surface {
+  transition: background-image var(--dio-dur-short) var(--dio-ease-standard) 120ms,
+    background-color var(--dio-dur-short) var(--dio-ease-standard);
+}
+.dio-press-surface:active {
+  background-image: linear-gradient(
+    color-mix(in srgb, currentColor var(--dio-state-hover), transparent),
+    color-mix(in srgb, currentColor var(--dio-state-hover), transparent)
+  );
+}
+/* 触屏上长按消息开的是菜单，不是系统选字；复制走菜单。 */
+@media (pointer: coarse) {
+  .dio-message {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dio-dur-enter: 120ms;
+    --dio-dur-exit: 80ms;
+  }
+  @keyframes dio-fade-rise {
+    from { opacity: 0; }
+  }
+  :where(button, [role="button"], [role="tab"], .dio-press):active {
+    scale: none !important;
+  }
+}

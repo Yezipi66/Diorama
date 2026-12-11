@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
-import { WorldCreationWizard } from "./sessions/WorldCreationWizard";
+import { WorldCreationWizard, type WizardCharacterRequest } from "./sessions/WorldCreationWizard";
 import { useSquareAvatarMap } from "./character/useSquareAvatar";
 import {
   getChatStatus,
@@ -21,10 +21,11 @@ import { RightPanel, RightRailIcon } from "./layout/RightPanel";
 import { MapApprovalPanel } from "./layout/MapApprovalPanel";
 import { StateApprovalPanel } from "./layout/StateApprovalPanel";
 import { HeartbeatLanes } from "./layout/HeartbeatLanes";
-import { CharacterManager } from "./layout/CharacterManager";
+import { CharacterManager, type CharacterManagerInitialAction } from "./layout/CharacterManager";
 import { applyTheme, useAppearancePrefs } from "./layout/appearancePrefs";
 import { LorebookManager } from "./layout/LorebookManager";
 import { SceneManager } from "./layout/SceneManager";
+import { WorldManager } from "./world/WorldManager";
 import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
 import { SessionPicker } from "./sessions/SessionPicker";
 import { SessionView } from "./sessions/SessionView";
@@ -129,10 +130,17 @@ export default function App() {
   const [lorebookTarget, setLorebookTarget] = useState<string | null>(null);
   /** 场景管理页开着吗（左栏「场景」标题的入口，与角色库同一套）。 */
   const [sceneManagerOpen, setSceneManagerOpen] = useState(false);
+  /** 场景页要看的世界（世界管理里点进来时）；空 = 正在跑的那个。 */
+  const [sceneTarget, setSceneTarget] = useState<string | null>(null);
+  /** 世界管理页正在看的世界；空 = 关着。 */
+  const [worldManagerTarget, setWorldManagerTarget] = useState<string | null>(null);
   /** 新建世界四步向导是否开着。关闭时组件内的内存草稿随之丢弃。 */
   const [wizardOpen, setWizardOpen] = useState(false);
   /** 从向导内进入角色编辑时，角色管理页不绑定任何世界。 */
   const [editingFromWizard, setEditingFromWizard] = useState(false);
+  /** 从向导第 2 步新建角色：角色管理页打开时立即开新卡或打开「生成角色」。 */
+  const [characterManagerAction, setCharacterManagerAction] =
+    useState<CharacterManagerInitialAction | null>(null);
   /** 会话卡实例弹窗当前打开的角色。null = 没开。 */
   const [sessionInstanceCharacter, setSessionInstanceCharacter] = useState<string | null>(null);
   /**
@@ -141,9 +149,12 @@ export default function App() {
    * 页内也要切过去。
    */
   const openCharacterManager = useCallback((id: string | null) => {
+    setCharacterManagerSession(null);
     setCharacterManagerSelected(id);
     setCharacterManagerOpen(true);
   }, []);
+  /** 角色页要看的世界（世界管理里点进来时）；空 = 正在进行的那个。 */
+  const [characterManagerSession, setCharacterManagerSession] = useState<string | null>(null);
   /** 打开世界设定管理页（左栏最上面的入口）。 */
   const openLorebook = useCallback(() => {
     setLorebookTarget(null);
@@ -214,7 +225,19 @@ export default function App() {
   const [characterEditToken, setCharacterEditToken] = useState(0);
   const openWizardCharacterEditor = useCallback((characterId: string) => {
     setEditingFromWizard(true);
+    setCharacterManagerAction(null);
     setCharacterManagerSelected(characterId);
+    setCharacterManagerOpen(true);
+  }, []);
+  /**
+   * 从向导第 2 步新建角色：同一扇不绑定世界的门，打开时直接开新卡或打开
+   * 「生成角色」对话框。关闭时与编辑一样自增 `characterEditToken`，向导据此
+   * 重读清单、把新卡自动勾选。
+   */
+  const openWizardCharacterCreator = useCallback((request: WizardCharacterRequest) => {
+    setEditingFromWizard(true);
+    setCharacterManagerSelected(null);
+    setCharacterManagerAction(request);
     setCharacterManagerOpen(true);
   }, []);
 
@@ -370,6 +393,10 @@ export default function App() {
             currentSessionId={sessionId}
             onNewStory={openNewStory}
             onOpenMemorySetting={openMemorySetting}
+            onManage={(session) => {
+              setMenuOpen(false);
+              setWorldManagerTarget(session.session_id);
+            }}
             /*
               一个世界被删掉之后（issue #54）。
 
@@ -451,6 +478,7 @@ export default function App() {
               roster={roster}
               avatars={avatarMap}
               onSessionLost={refresh}
+              onOpenCharacter={(id) => openCharacterManager(id)}
               onOpenProposals={() => {
                 setCharacterManagerSelected(null);
                 setCharacterManagerProposalsOpen(true);
@@ -464,13 +492,48 @@ export default function App() {
       {/* 角色管理：横向面板卡（左 220px 列表 + 右 1fr 详情）。
           外层是整屏的 50% 黑遮罩；选中角色的立绘铺在右侧详情区当背景，
           贴右下角、向左渐隐，渐隐起点与不透明度在设置页「外观」里调。 */}
-      {characterManagerOpen && (
+      {/* 世界管理：故事书、角色记忆、背景，以及设定集与场景的入口。放在角色页、
+          设定集、场景之前：从这里点进去的那几页叠在上面。 */}
+      {worldManagerTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
           style={MANAGER_BACKDROP}
         >
           <div
-            className="overflow-hidden rounded-xl relative"
+            className="dio-enter overflow-hidden rounded-xl relative"
+            style={{
+              width: "min(1180px, calc(100% - 1rem))",
+              height: "min(860px, calc(100% - 1rem))",
+              background: "var(--background)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
+            }}
+          >
+            <WorldManager
+              sessionId={worldManagerTarget}
+              currentSessionId={sessionId}
+              onClose={() => setWorldManagerTarget(null)}
+              onOpenLore={(id) => openLorebookFor(id)}
+              onOpenScenes={(id) => {
+                setSceneTarget(id);
+                setSceneManagerOpen(true);
+              }}
+              onOpenCharacter={(id) => {
+                openCharacterManager(id);
+                setCharacterManagerSession(worldManagerTarget);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {characterManagerOpen && (
+        <div
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
+          style={MANAGER_BACKDROP}
+        >
+          <div
+            className="dio-enter overflow-hidden rounded-xl relative"
             style={{
               // 左列表 220，详情区占其余宽度。
               // 面板 1180 × 860：详情区按三列排字段时有富余。
@@ -482,11 +545,14 @@ export default function App() {
             }}
           >
             <CharacterManager
-              sessionId={editingFromWizard ? null : sessionId}
+              sessionId={editingFromWizard ? null : (characterManagerSession ?? sessionId)}
+              readOnlyState={characterManagerSession !== null && characterManagerSession !== sessionId}
               selectedId={characterManagerSelected}
               onSelect={setCharacterManagerSelected}
               initialProposalsOpen={characterManagerProposalsOpen}
+              initialAction={characterManagerAction}
               onClose={() => {
+                setCharacterManagerAction(null);
                 setCharacterManagerOpen(false);
                 setCharacterManagerProposalsOpen(false);
                 // 从向导进来的：回去后重读角色清单，让编辑结果可见。
@@ -502,11 +568,11 @@ export default function App() {
           居中，后面 50% 黑遮罩。设定集读的是运行配置里的 store，不需要会话 id。 */}
       {lorebookManagerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
           style={MANAGER_BACKDROP}
         >
           <div
-            className="overflow-hidden rounded-xl relative"
+            className="dio-enter overflow-hidden rounded-xl relative"
             style={{
               width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
@@ -530,11 +596,11 @@ export default function App() {
           树来自 `get_scene_tree`（位置列的投影），改名的级联在后端一个事务里做完。 */}
       {sceneManagerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
+          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
           style={MANAGER_BACKDROP}
         >
           <div
-            className="overflow-hidden rounded-xl relative"
+            className="dio-enter overflow-hidden rounded-xl relative"
             style={{
               width: "min(1180px, calc(100% - 1rem))",
               height: "min(860px, calc(100% - 1rem))",
@@ -545,8 +611,11 @@ export default function App() {
           >
             <SceneManager
               names={preview ? worldRoster : roster}
-              sessionId={sessionId}
-              onClose={() => setSceneManagerOpen(false)}
+              sessionId={sceneTarget ?? sessionId}
+              onClose={() => {
+                setSceneManagerOpen(false);
+                setSceneTarget(null);
+              }}
             />
           </div>
         </div>
@@ -594,6 +663,7 @@ export default function App() {
         open={wizardOpen}
         onOpenChange={setWizardOpen}
         onEditCharacter={openWizardCharacterEditor}
+        onCreateCharacter={openWizardCharacterCreator}
         onCreated={handleWorldCreated}
         onOpenLorebook={openLorebookFor}
         refreshToken={characterEditToken}

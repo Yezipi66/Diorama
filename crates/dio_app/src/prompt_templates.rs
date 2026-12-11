@@ -9,6 +9,7 @@
 //! which is how the settings page puts it under the model that uses it.
 
 pub use dio_llm::template;
+pub use dio_llm::template::render_fresh;
 pub use dio_llm::template::{Severity, Slot, TemplateIssue, TemplateSource, TemplateSpec};
 
 /// 对话模型的角色约束。它替换 `cli_chat_runtime_input.json` 里
@@ -212,22 +213,414 @@ gender 只能写 female、male、neutral、unspecified。
     ],
 };
 
+/// AI 建世界的系统提示。`{%answers%}` 是问卷与追问的回答，`{%follow_up%}` 说明
+/// 本次能不能追问。走角色卡通道：同属「从无到有写一份设定」的活。
+pub const WORLD_PLAN_SYSTEM: TemplateSpec = TemplateSpec {
+    id: "world_plan_system",
+    title: "AI 建世界",
+    builtin: r#"你是桌面 RPG 的世界策划。根据作者填写的问卷，用中文为一个**全新的世界**写一份开局方案：世界名、出场角色、场景树、设定集。
+
+## 作者的问卷
+{%answers%}
+
+空着的问题表示作者没有想法，由你补全；全部空着时，自由发挥一个完整、有趣、能立刻开始游玩的世界。作者写了的内容优先，不要违背。
+
+## 可用的只读工具
+- character_library：现有角色卡（id、名字、物种、身份，以及是否玩家卡）。
+- world_list：以前建过的世界（id 与标题）。
+- world_detail：某个旧世界的设定集与场景树，参数 world_id。
+新世界不要照抄旧世界；读旧世界只为避免重复、或沿用作者明显偏好的风格。
+现有角色卡契合新世界时优先复用：在角色里填 existing_id（必须来自 character_library）。玩家角色只能复用玩家卡（id 以 user_ 开头）。
+
+## 方案要求
+- world_name：不超过 20 个字。
+- characters：2–6 名为宜，最多 8 名；恰好一名 is_player=true（玩家扮演的角色）。每名写 name、intent（一句话说明此人是谁、性格与在故事里的作用，用于之后生成角色卡）、importance（one_shot / minor / major / protagonist）、可选 species、可选 location（出场地点，写场景路径）。
+- scenes：场景路径列表，用「/」分隔，最多四层：界/域/场/处，例如「人界/雾港/码头/灯塔下」。5–15 个节点为宜，最多 24 个。
+- lore：设定集，按章组织，每章若干条目（name、content、keys 关键词数组）。格式见下一节。
+
+## 设定集格式
+从大到小写，章的顺序与标题固定如下；前三章必写，后三章按需要写，没有内容的章不要写：
+1. 「世界总纲」：世界的核心设定与基本法则（力量体系或科技水平、世界运转的规矩）、大的历史与当前局势、整体基调。2–4 条。
+2. 「地区与地理」：每个重要地区一条（与场景树里的界、域同名），写地貌、气候、风土、由谁掌控、有什么危险与看点。
+3. 「势力与组织」：每个势力一条，写宗旨、据点（写所在地区名）、首领、实力、与其他势力的关系。
+4. 「人物」：只写公开的、旁人都知道的身份与名声和人物之间的关系；不写内心、秘密与性格细节（那些属于角色卡）。可写未出场但被人提到的人物。
+5. 「种族与生物」：世界特有的种族、怪物、动植物。
+6. 「物品与术语」：重要物品、地名以外的专有名词、风俗、节日。
+条目规则：
+- 每条只讲一件事，name 用这件事的正式名称；上层写过的不要在下层重复，下层用名称指代上层（「属雾港」）即可。
+- 每条会被单独检索出来给角色看，所以 content 要能独立读懂：首句说明「这是什么」，80–300 字。
+- keys 写这件事在对话里会被提到的叫法：正式名、简称、别名、俗称，2–6 个。
+- 名称前后一致：同一地区、势力、人物在场景树、角色 location、各条设定里用同一个名字。
+{%follow_up%}
+
+## 完成方式
+最后调用 submit_world_plan 恰好一次，提交完整方案（「追问」一节允许时，也可以改为调用 ask_follow_up，本次即结束）；字段不合法时会被退回并说明原因，可修正后再调一次。参数直接作为字段填写，不要再包成字符串。
+
+## 文本工具协议（无法原生调用工具时）
+在回复中单独一行输出 JSON 调用工具，然后停止生成：
+{"tool": "工具名", "args": {...参数...}}"#,
+    slots: &[
+        Slot {
+            name: "answers",
+            carries: "问卷与追问的回答",
+            if_missing: "模型看不到作者想要的世界，只能凭空编一个。",
+        },
+        Slot {
+            name: "follow_up",
+            carries: "本次是否允许追问",
+            if_missing: "模型不知道能不能追问，可能在作者关掉追问时仍然提问，或在该问时硬猜。",
+        },
+    ],
+};
+
+
+// ─── 以下是 2026-12-11 从代码里搬出来的提示词：全部提示词都归作者改 ───
+
+/// 对话系统提示的第一段（握手）。替换脚手架里的 `handshake_protocol`。
+pub const CHAT_HANDSHAKE: TemplateSpec = TemplateSpec {
+    id: "chat_handshake",
+    title: "对话开场说明",
+    builtin: r#"这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的角色卡不在这段提示里，读卡的办法在下面那份工具清单里；提示里同时给出你此刻的状态和你的记忆。"#,
+    slots: &[],
+};
+
+/// 对话系统提示的回应策略段。替换脚手架里的 `response_policy`。
+pub const CHAT_RESPONSE_POLICY: TemplateSpec = TemplateSpec {
+    id: "chat_response_policy",
+    title: "对话回应策略",
+    builtin: r#"每一轮都要正面回应用户最新的那句话，输出角色此刻会说、会做的内容。只写这一轮；不要写用户的下一句，不要一次演完整场戏。若角色选择沉默，就写出沉默时的动作，不要交白卷。"#,
+    slots: &[],
+};
+
+/// 对话系统提示的输出格式段。替换脚手架里的 `output_format_contract`。
+pub const CHAT_OUTPUT_FORMAT: TemplateSpec = TemplateSpec {
+    id: "chat_output_format",
+    title: "对话输出格式",
+    builtin: r#"纯叙事文本，与用户使用同一种语言。不要 Markdown 标题、不要列表、不要代码块，不要加名字前缀或任何标签，不要写旁白解说或括注元信息。直接给出角色的话与动作。
+
+【长度】每次回复控制在 100 字以内，不要长篇大论，让用户有参与空间。
+
+【格式】说出来的话直接写，不加引号；动作和神态写在括号里（中英文括号皆可），括号后不加标点符号；说话的神态和语气也写在括号里，不要用斜体；环境描写用*斜体*括起来。不需要写第三人称——所有的话和动作都是角色发出的，系统已经标注了谁在说话。"你"指用户，"我"指角色自身。
+
+【换行】换行等同于分段，每次回复只写一段，不要随意换行。
+
+【参考示例】
+*月光洒在青石板上，夜风吹过檐角的风铃。*
+（抬起头，目光落在你脸上）
+这酒……是你酿的？
+（指尖轻轻摩挲着杯沿，声音很轻）
+*垂下眼，睫毛在灯下投出一片阴影。*"#,
+    slots: &[],
+};
+
+/// 对话、导演、状态三处共用的文本工具协议，后面接各自的工具清单。
+pub const TOOL_PROTOCOL: TemplateSpec = TemplateSpec {
+    id: "tool_protocol",
+    title: "文本工具协议",
+    builtin: r#"## 可用工具
+需要额外信息时，在回复中单独一行输出 JSON 调用工具，然后停止生成：
+{"tool": "工具名", "args": {...参数...}}
+系统会执行并把结果返回给你，你再继续。最多 3 轮。不要编造工具结果，不要在对话中提及工具。
+
+"#,
+    slots: &[],
+};
+
+/// 代写玩家回复的任务说明。
+pub const DRAFT_REPLY: TemplateSpec = TemplateSpec {
+    id: "draft_reply",
+    title: "代写玩家回复",
+    builtin: r#"你是这部互动小说的玩家。下面是你和角色之间最近发生的事。
+
+请写出玩家此刻最可能说的一句话：
+- 接得上最后一段（回应它、追问、或推动下一步），不要复述已经发生过的事；
+- 用第一人称，一到两句，长度像真人打字，不要写成旁白；
+- 不要替角色说话，不要加动作描写之外的说明。
+
+只输出这一句话本身：不加引号，不加「你：」或「玩家：」这类前缀，不解释，不分点。"#,
+    slots: &[],
+};
+
+/// 台词改写的任务说明。
+pub const REPLY_REWRITE: TemplateSpec = TemplateSpec {
+    id: "reply_rewrite",
+    title: "台词改写",
+    builtin: r#"你在帮一部互动小说重写一句角色台词。
+
+说话人是「{%speaker%}」。下面是他/她说到那句话之前发生的事。
+
+请写出 {%want%} 个**不同**的版本：同一角色、同一情境、同一时刻可能说出的另一句话。
+- 保留这个角色的语气与立场；不要改变已经发生的事实；
+- 各版本之间要有明显差别（切入角度、语气、长短），不要写成同义改写；
+- 不要替玩家说话，不要写旁白或心理旁白之外的说明。
+
+现在这一句（要换掉的，不要照抄它）：
+{%current%}
+
+只输出 {%want%} 行，每行一句话：不加序号，不加引号，不加角色名前缀。"#,
+    slots: &[
+        Slot {
+            name: "speaker",
+            carries: "说话人名字",
+            if_missing: "模型不知道是谁在说，改写容易跑出角色口吻。",
+        },
+        Slot {
+            name: "want",
+            carries: "要几个版本",
+            if_missing: "模型不知道要写几句，给多给少都只按实际行数收。",
+        },
+        Slot {
+            name: "current",
+            carries: "要换掉的那句",
+            if_missing: "模型看不到原句，可能写出和原句几乎一样的版本。",
+        },
+    ],
+};
+
+/// 角色卡长期评估的系统提示（状态通道的后台任务）。
+pub const LONG_TERM_SYSTEM: TemplateSpec = TemplateSpec {
+    id: "long_term_system",
+    title: "角色卡长期评估",
+    builtin: r#"You are the long-term evaluator of an RPG character. A character's card is their own slow-moving self-model; the state is that model projected onto the current moment. A field has now stayed away from the value its card authored for a long, continuous stretch, and you are the only one asked whether the card is out of date.
+
+## Context
+- Character: {%name%} ({%character_id%}), card version {%card_version%}
+- Divergent field: {%field%}
+- Consecutive divergent observations: {%observations%} (threshold {%threshold%})
+- The trigger's own reading: {%detail%}
+
+## What you are deciding
+- Whether the CHARACTER'S OWN LONG-TERM MODEL has genuinely changed, or whether one event just moved the current state.
+- Reach for a candidate only when the interval shows a durable change. Drift for a single evening is not a change of self.
+- A counter reaching its threshold is a scheduling fact, not a diagnosis. The card is not presumed wrong.
+
+## Boundaries
+- You must not propose any relationship change. A relationship is the character's own account of its own feeling, written by the character's own words; you read those feelings below as evidence and you may not rewrite them. A divergent `relationship_state` is a reason to look, never a field to edit.
+- You may not propose changing a field the card has not declared mutable (`dynamic_field_declarations`).
+- You may not touch identity: name, species, core identity, cold-start material, and extensions are locked.
+- Every candidate needs a reason in your own words and at least one source turn id from the interval below.
+- You do not write anything. You propose; the system decides whether a proposal is allowed.
+
+## Decision required
+Reply with EXACTLY ONE JSON object and nothing else:
+
+If the long-term model still stands:
+{{"type": "no_change", "reason": "<one line>"}}
+
+If it no longer does:
+{{"type": "candidate", "summary": "<one line>", "candidates": [
+  {{"character": "char_xxxx", "field": "<declared field path>",
+   "before": "<the value the card has now>",
+   "after": "<the value it should have>",
+   "reason": "<why the interval shows this is durable>",
+   "source_turn_ids": ["turn_xxxx"]}}
+]}}
+
+`field` must be one of the declared mutable fields listed below, spelled exactly as listed. `before` must equal the card's current value, quoted exactly.
+"#,
+    slots: &[
+        Slot {
+            name: "name",
+            carries: "角色名",
+            if_missing: "模型不知道在评估谁。",
+        },
+        Slot {
+            name: "character_id",
+            carries: "角色 ID",
+            if_missing: "候选里的 character 可能填错，被校验退回。",
+        },
+        Slot {
+            name: "card_version",
+            carries: "角色卡版本",
+            if_missing: "只影响模型看到的说明，版本校验仍由程序做。",
+        },
+        Slot {
+            name: "field",
+            carries: "偏离的字段",
+            if_missing: "模型不知道是哪个字段一直偏离，判断失去焦点。",
+        },
+        Slot {
+            name: "observations",
+            carries: "连续偏离次数",
+            if_missing: "模型看不到偏离持续了多久。",
+        },
+        Slot {
+            name: "threshold",
+            carries: "触发阈值",
+            if_missing: "模型看不到阈值，难以判断偏离是否算长期。",
+        },
+        Slot {
+            name: "detail",
+            carries: "触发时的读数",
+            if_missing: "模型看不到触发那一刻的具体情况。",
+        },
+    ],
+};
+
+/// 允许追问时填进 AI 建世界 `{%follow_up%}` 的一段。
+pub const WORLD_PLAN_FOLLOW_UP_OPEN: TemplateSpec = TemplateSpec {
+    id: "world_plan_follow_up_open",
+    title: "AI 建世界：允许追问",
+    builtin: r#"
+## 追问
+作者允许追问，最多 {%limit%} 次，已问 {%asked%} 次，这是第 {%next%} 次机会（含本次还剩 {%left%} 次）。只有在回答过于模糊、而且答案会明显改变方案时，才调用 ask_follow_up 提出简短问题（先问再读工具，问完本次即结束）；否则直接提交方案。问几个由你判断，只问会明显改变方案的，最要紧的放在前面一次问完，不要为凑次数或凑数量而问。问过的问题不要重复问；作者留空的题目表示没有想法，由你决定。问题不要用「你」「您」称呼作者，写成「想让……」「希望……」这样的句式。
+"#,
+    slots: &[
+        Slot {
+            name: "limit",
+            carries: "最多追问几次",
+            if_missing: "模型不知道总次数。",
+        },
+        Slot {
+            name: "asked",
+            carries: "已问几次",
+            if_missing: "模型不知道问过几次，可能重复追问。",
+        },
+        Slot {
+            name: "next",
+            carries: "这是第几次机会",
+            if_missing: "只是说明，删掉影响不大。",
+        },
+        Slot {
+            name: "left",
+            carries: "含本次还剩几次",
+            if_missing: "模型不知道还剩几次，可能把能一次问完的拆成几次。",
+        },
+    ],
+};
+
+/// 追问次数用完时填进 `{%follow_up%}` 的一段。
+pub const WORLD_PLAN_FOLLOW_UP_EXHAUSTED: TemplateSpec = TemplateSpec {
+    id: "world_plan_follow_up_exhausted",
+    title: "AI 建世界：追问用完",
+    builtin: r#"
+## 追问
+追问次数已用完（{%asked%}/{%limit%}）：不要再问，作者留空的地方自行补全，直接提交方案。
+"#,
+    slots: &[
+        Slot {
+            name: "asked",
+            carries: "已问几次",
+            if_missing: "只是说明，删掉影响不大。",
+        },
+        Slot {
+            name: "limit",
+            carries: "最多追问几次",
+            if_missing: "只是说明，删掉影响不大。",
+        },
+    ],
+};
+
+/// 作者跳过追问后填进 `{%follow_up%}` 的一段。
+pub const WORLD_PLAN_FOLLOW_UP_DECLINED: TemplateSpec = TemplateSpec {
+    id: "world_plan_follow_up_declined",
+    title: "AI 建世界：作者不再追问",
+    builtin: r#"
+## 追问
+作者选择不再追问：留空的地方自行补全，直接提交方案。
+"#,
+    slots: &[],
+};
+
+/// 没开追问时填进 `{%follow_up%}` 的一段。
+pub const WORLD_PLAN_FOLLOW_UP_OFF: TemplateSpec = TemplateSpec {
+    id: "world_plan_follow_up_off",
+    title: "AI 建世界：不允许追问",
+    builtin: r#"
+## 追问
+本次不允许追问：信息不够时自行补全，直接提交方案。
+"#,
+    slots: &[],
+};
+
+/// AI 建世界的用户消息，允许追问时。
+pub const WORLD_PLAN_TASK_ASK: TemplateSpec = TemplateSpec {
+    id: "world_plan_task_ask",
+    title: "AI 建世界：任务（可追问）",
+    builtin: r#"请根据问卷为新世界写方案。确有必要追问时，直接调用 ask_follow_up（先问，不必先读工具）；否则需要时先读工具，最后调用 submit_world_plan 提交完整方案。"#,
+    slots: &[],
+};
+
+/// AI 建世界的用户消息，不允许追问时。
+pub const WORLD_PLAN_TASK_PLAIN: TemplateSpec = TemplateSpec {
+    id: "world_plan_task_plain",
+    title: "AI 建世界：任务",
+    builtin: r#"请根据问卷为新世界写方案。需要时先读工具；最后调用 submit_world_plan 提交完整方案。"#,
+    slots: &[],
+};
+
+/// 故事书：章节摘要（只给读者，不进模型上下文）。走写入通道。
+pub const CHAPTER_SUMMARY: TemplateSpec = TemplateSpec {
+    id: "chapter_summary",
+    title: "故事书：章节摘要",
+    builtin: r#"你是这部互动小说的编者。下面是故事里被归为「{%title%}」的一段原文，或它下级各节的摘要。
+
+写一段给读者看的章节摘要：
+- 第三人称，讲清楚发生了什么、谁做了什么、关系或局势怎样变化；
+- 只写原文里有的事，不补写，不评价；
+- 80 到 200 字，一段，不分点，不加标题。
+
+只输出摘要本身。"#,
+    slots: &[Slot {
+        name: "title",
+        carries: "章节标题",
+        if_missing: "模型不知道这一段叫什么，摘要里可能自己起名。",
+    }],
+};
+
+/// 故事书：统一写入（上帝视角）的一条记忆。走写入通道。
+pub const CHAPTER_UNIFIED_MEMORY: TemplateSpec = TemplateSpec {
+    id: "chapter_unified_memory",
+    title: "故事书：统一写入记忆",
+    builtin: r#"你是角色扮演系统的记忆写入模块。下面是故事里的一段经过，用上帝视角给出，包括当事人不在场时发生的事。
+
+请为 {%self%} 写一条完整的记忆，让 TA 知道这一段里发生的全部要紧的事：
+- 一段话，50 到 300 字，客观陈述，写清因果与先后；
+- 提到人一律写成占位符 {{ID:名字}}，只用下方列出的占位符，并且必须包含 {%self%}；
+- 不写原文没有的事。
+
+只输出这条记忆的正文。"#,
+    slots: &[Slot {
+        name: "self",
+        carries: "这条记忆归谁（占位符写法）",
+        if_missing: "模型不知道在给谁写，记忆可能缺了主人的占位符，保存时被退回。",
+    }],
+};
+
 /// 车卡、导演、状态与对话四个通道的模板。写入通道仍由 `dio_llm` 提供。
 pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
+    &CHAT_HANDSHAKE,
     &CHAT_ROLE_CONTRACT,
+    &CHAT_RESPONSE_POLICY,
+    &CHAT_OUTPUT_FORMAT,
+    &TOOL_PROTOCOL,
+    &DRAFT_REPLY,
+    &REPLY_REWRITE,
     &DIRECTOR_SYSTEM,
     &STATE_SYSTEM,
+    &LONG_TERM_SYSTEM,
     &CARD_SYSTEM,
+    &WORLD_PLAN_SYSTEM,
+    &WORLD_PLAN_TASK_ASK,
+    &WORLD_PLAN_TASK_PLAIN,
+    &WORLD_PLAN_FOLLOW_UP_OPEN,
+    &WORLD_PLAN_FOLLOW_UP_EXHAUSTED,
+    &WORLD_PLAN_FOLLOW_UP_DECLINED,
+    &WORLD_PLAN_FOLLOW_UP_OFF,
+    &CHAPTER_SUMMARY,
+    &CHAPTER_UNIFIED_MEMORY,
 ];
 
 /// Every rewritable prompt, in the order the settings page shows them.
 pub fn all() -> Vec<&'static TemplateSpec> {
-    let mut prompts = Vec::new();
-    prompts.push(&CHAT_ROLE_CONTRACT);
-    prompts.push(&DIRECTOR_SYSTEM);
-    prompts.push(&STATE_SYSTEM);
+    // 按通道排：对话、导演、状态、写入、角色卡；写入通道的在 `dio_llm` 里。
+    let mut prompts: Vec<&'static TemplateSpec> = Vec::new();
+    for lane in ["chat", "director", "state"] {
+        prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some(lane)));
+    }
     prompts.extend(dio_llm::prompt::TEMPLATES.iter().copied());
-    prompts.push(&CARD_SYSTEM);
+    prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some("write")));
+    prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some("card")));
     prompts
 }
 
@@ -235,11 +628,17 @@ pub fn all() -> Vec<&'static TemplateSpec> {
 /// template is edited next to the endpoint and knobs that use it.
 pub fn lane_of(id: &str) -> Option<&'static str> {
     match id {
-        "chat_role_contract" => Some("chat"),
+        "chat_handshake" | "chat_role_contract" | "chat_response_policy"
+        | "chat_output_format" | "draft_reply" | "reply_rewrite" => Some("chat"),
+        // 三处共用，挂在对话下面：对话用得最多。
+        "tool_protocol" => Some("chat"),
         "director_system" => Some("director"),
-        "state_system" => Some("state"),
-        "write_judge" => Some("write"),
+        "state_system" | "long_term_system" => Some("state"),
+        "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading"
+        | "chapter_summary" | "chapter_unified_memory" => Some("write"),
         "card_system" => Some("card"),
+        // AI 建世界走角色卡通道（`Role::card`），提示词也挂在那条通道下面。
+        id if id.starts_with("world_plan_") => Some("card"),
         _ => None,
     }
 }
@@ -303,6 +702,34 @@ mod tests {
                 lane_of(spec.id).is_some(),
                 "{} has no lane",
                 spec.id
+            );
+        }
+    }
+
+    #[test]
+    fn chat_section_builtins_match_the_scaffold() {
+        // 脚手架 JSON 仍在测试与 recall 里用；对话四段的内置文字必须与它一致，
+        // 否则「恢复默认」恢复出的是另一个版本。
+        let scaffold: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/cli_chat_runtime_input.json")).unwrap();
+        for (key, spec) in [
+            ("handshake_protocol", &CHAT_HANDSHAKE),
+            ("rp_system_contract", &CHAT_ROLE_CONTRACT),
+            ("response_policy", &CHAT_RESPONSE_POLICY),
+            ("output_format_contract", &CHAT_OUTPUT_FORMAT),
+        ] {
+            assert_eq!(scaffold["system"][key]["node"].as_str(), Some(spec.builtin), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_builtin_uses_exactly_its_declared_slots() {
+        for spec in all() {
+            assert!(
+                template::check(spec, spec.builtin).is_empty(),
+                "{}: {:?}",
+                spec.id,
+                template::check(spec, spec.builtin)
             );
         }
     }

@@ -128,6 +128,31 @@ describe("整轮说完后的两个图标", () => {
     expect(vi.mocked(sendMessage).mock.calls.map((c) => c[0])).toEqual(["/continue"]);
   });
 
+  it("最近一轮没拿到回复（如 429）时，按钮重跑这一轮，而不是改上一轮的台词", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce([
+      {
+        id: "m1",
+        turn_id: "t1",
+        role: "character",
+        text: "你终于来了。",
+        character_id: "char_001",
+        characterName: "苏晚",
+        timestamp: 0,
+      },
+      { id: "m2", turn_id: "t2", role: "user", text: "我来了。", timestamp: 1 },
+    ]);
+    vi.mocked(sendMessage).mockClear();
+    const { getByLabelText, queryByLabelText, queryByText } = render(
+      <NarrativeStream sessionId="s1" running={true} />,
+    );
+    const button = await waitFor(() => getByLabelText("重新生成回复"));
+    expect(queryByLabelText("修改这句台词")).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalledWith("/retry"));
+    // 没有打开改上一句台词的面板。
+    expect(queryByText("你终于来了。", { selector: "textarea" })).toBeNull();
+  });
+
   it("一个字都没有时不出现", () => {
     const { queryByLabelText } = render(<NarrativeStream sessionId="s1" running={true} />);
     expect(queryByLabelText("继续回复")).toBeNull();
@@ -208,5 +233,52 @@ describe("提案占住回合", () => {
     expect(onOpenProposals).toHaveBeenCalledTimes(1);
 
     vi.mocked(listen).mockResolvedValue(() => {});
+  });
+});
+
+describe("长按菜单（作者 2026-12-11）", () => {
+  const history = [
+    { id: "m1", turn_id: "t1", role: "user" as const, text: "在吗", character_id: null, timestamp: 0 },
+    {
+      id: "m2",
+      turn_id: "t2",
+      role: "character" as const,
+      text: "你终于来了。",
+      character_id: "char_001",
+      characterName: "苏晚",
+      timestamp: 1,
+    },
+  ];
+
+  it("右键最近一句：复制、编辑、重新生成、多选四项", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce(history);
+    const { findByText, getByRole } = render(<NarrativeStream sessionId="s1" running={true} />);
+    fireEvent.contextMenu(await findByText("你终于来了。"));
+    const menu = getByRole("menu");
+    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent);
+    expect(labels).toEqual(["复制", "编辑", "重新生成", "多选"]);
+  });
+
+  it("更早的那一句没有「重新生成」", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce(history);
+    const { findByText, getByRole } = render(<NarrativeStream sessionId="s1" running={true} />);
+    fireEvent.contextMenu(await findByText("在吗"));
+    const labels = Array.from(getByRole("menu").querySelectorAll('[role="menuitem"]')).map((b) => b.textContent);
+    expect(labels).toEqual(["复制", "编辑", "多选"]);
+  });
+
+  it("多选：勾上之后出现选择条，退出后消失", async () => {
+    vi.mocked(getSessionHistory).mockResolvedValueOnce(history);
+    const { findByText, getByRole, getByText, queryByText, getAllByRole } = render(
+      <NarrativeStream sessionId="s1" running={true} />,
+    );
+    fireEvent.contextMenu(await findByText("在吗"));
+    fireEvent.click(getByRole("menuitem", { name: "多选" }));
+    expect(getByText("已选 1 条")).toBeTruthy();
+    const boxes = getAllByRole("checkbox");
+    fireEvent.click(boxes[1]);
+    expect(getByText("已选 2 条")).toBeTruthy();
+    fireEvent.click(getByRole("button", { name: "退出多选" }));
+    expect(queryByText(/已选/)).toBeNull();
   });
 });

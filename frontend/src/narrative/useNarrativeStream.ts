@@ -8,6 +8,7 @@ import {
   stageImage,
   NO_ACTIVE_SESSION,
   type StagedImageDto,
+  versionPositions,
 } from "../api";
 import { buildStreamSections } from "./mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTurnGroups";
@@ -68,6 +69,8 @@ export function useNarrativeStream(
 ) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [groups, setGroups] = useState<TurnGroupDto[]>([]);
+  /** 有不止一个版本的当前行：turn_id → [第几版, 共几版]。 */
+  const [versions, setVersions] = useState<Map<string, [number, number]>>(new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 正在输入的角色 id。speaker-change 设，chat-output 或换人时清。 */
@@ -129,6 +132,8 @@ export function useNarrativeStream(
       ]);
       setMessages(history);
       setGroups(groupDtos ?? []);
+      //  版本信息读不到不影响看对话：只是不画「‹ 2/3 ›」。
+      setVersions(await versionPositions(sessionId).catch(() => new Map()));
     } catch (e) {
       // 读历史失败**不影响发送**：会话是真的在跑，只是还没话说。
       // 把错误显示出来，别顺手把输入框也锁了 —— 那正是上一版的毛病。
@@ -388,6 +393,7 @@ export function useNarrativeStream(
   );
 
   return {
+    versions,
     messages,
     grouped,
     sections,

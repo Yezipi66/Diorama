@@ -49,6 +49,8 @@ use crate::writer::MAX_PROPOSALS;
 /// everywhere, the cast list and the transcript lines in the user prompt now
 /// carry `{{ID:name}}` too, and the chat-side speaker prefix was rewritten to
 /// the same shape.
+/// v13 (2026-12-11) gave back an optional `replaces` index: a known memory
+/// that a new fact develops is updated instead of duplicated.
 /// v11 taught the **chat** model to refer to other people by placeholder:
 /// the 「指代他人」 section ([`reference_others_section`]) says where the
 /// spelling comes from, that a bare name is not enough, and — the one the
@@ -64,7 +66,7 @@ use crate::writer::MAX_PROPOSALS;
 /// taught the speaker its own `{{id:名字}}`) live in code comments and the
 /// delivery report, **not** here. Bumping this for a chat-side edit would make
 /// stored provenance lie.
-pub const PROMPT_VERSION: u32 = 12;
+pub const PROMPT_VERSION: u32 = 13;
 
 /// The vocabulary block: one `word —— gloss` line per entry.
 pub fn vocabulary_block() -> String {
@@ -205,13 +207,102 @@ pub const WRITE_JUDGE: TemplateSpec = TemplateSpec {
     ],
 };
 
+/// 记忆提取的系统提示。`{%vocab%}` 是封闭类目表，`{%cap%}` 是每轮条数上限。
+pub const MEMORY_EXTRACTION: TemplateSpec = TemplateSpec {
+    id: "memory_extraction",
+    title: "记忆提取",
+    builtin: r#"你是角色扮演系统的记忆提取模块。读到一段对话，把角色和用户之间的共同记忆锚点写成条目。
+
+## Context
+- This is an RP session. Memories are character knowledge — what they **experienced**.
+- Good memories are anchors: preferences, habits, beliefs, important events, emotional reactions.
+- Bad memories are static attributes (职业、种族、头衔), pure action, greetings, or user monologue alone.
+
+## Response Guidelines
+1. **Worth remembering?** Is it a durable fact the character **experienced**? If it's just a card setting or pure action → skip.
+2. **Objective statement.** One sentence per memory. No third-person narration. Emotion only when clearly present.
+3. **Placeholders.** Use {{char_00000002:名字}} / {{user_00000001:名字}} — 角色 ID 在前，名字在后。名字照抄对话里用的写法。每个 memory MUST include {{char_当前角色ID:当前角色名}}。
+4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
+5. **Dedup.** Merge same-topic items. Cap {%cap%} per turn. None worth remembering → {{}}.
+6. **Update over insert.** 新事实若是【已记录记忆】里某一条的新发展或更正，写成合并后的完整一条，并加 `"replaces": 那条的编号`，不另开新条。
+
+## Categories (pick up to 3, 0 is OK if unsure)
+{%vocab%}
+
+## Output Format — STRICT JSON ONLY
+Output ONE JSON object, no code block, no explanation:
+
+{{"memories":[{{"body":"...","categories":["经历"],"cites":[0,2]}}]}}
+
+- `memories` is an OBJECT ARRAY (not strings).
+- Each object MUST have: `body` (string, 15-60 chars), `categories` (array), `cites` (array of ints, at least one).
+- Optional `replaces` (int): the [编号] of the known memory this object supersedes.
+- If empty: {{"memories":[]}}.
+"#,
+    slots: &[
+        Slot {
+            name: "vocab",
+            carries: "封闭类目表",
+            if_missing: "模型看不到可选类目，会自己编词；表外的类目被拒收，带类目的记忆整条丢掉。",
+        },
+        Slot {
+            name: "cap",
+            carries: "每轮最多几条",
+            if_missing: "模型不知道条数上限，可能一轮写出很多条，超出的被截掉。",
+        },
+    ],
+};
+
+/// 滑出窗口的早期对话的总结提示。
+pub const MEMORY_SUMMARY: TemplateSpec = TemplateSpec {
+    id: "memory_summary",
+    title: "早期对话总结",
+    builtin: r#"你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
+     请用一段话（100-200字）总结这段对话的核心内容。
+     
+     【要求】
+     - 以角色的第一人称视角总结（用「我」指代当前角色）
+     - 保留关键事实：用户透露的重要信息、角色经历的重要事件
+     - 保留情感弧线：对话中的情感变化和关系发展
+     - 只陈述事实，不加评价
+     - 时间只用故事里的说法（例如「那年冬天」）
+     ⛔ 不许写现实日期
+     
+     【输出格式】
+     只输出一段纯文本，不要 JSON，不要代码块，不要解释：
+     「我见到一个行旅客，他说自己走过七个大陆...」
+     "#,
+    slots: &[],
+};
+
+/// 角色对世界运转方式的理解（角色世界观）。
+pub const ROLE_WORLD_READING: TemplateSpec = TemplateSpec {
+    id: "role_world_reading",
+    title: "角色世界观",
+    builtin: r#"你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。
+
+请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、什么是不可能的、什么事会这样发展、什么事绝不会发生。
+
+【要求】
+- 用第一人称「我」，因为这是这个角色本人的想法
+- 直接说结论，不要复述世界规则原文
+- 200-400字
+- 如果你确实想不出任何看法，就回复空内容，不要编造"#,
+    slots: &[],
+};
+
 /// Every prompt in this crate the owner can rewrite.
 ///
 /// A prompt joins this list when its wording moves out of a `format!` call
 /// and into a [`TemplateSpec`]. The full list the settings page shows is
 /// assembled downstream (`dio_app::prompt_templates`), because some prompts
 /// live in crates this one cannot see.
-pub const TEMPLATES: &[&TemplateSpec] = &[&WRITE_JUDGE];
+pub const TEMPLATES: &[&TemplateSpec] = &[
+    &WRITE_JUDGE,
+    &MEMORY_EXTRACTION,
+    &MEMORY_SUMMARY,
+    &ROLE_WORLD_READING,
+];
 
 /// The full system instruction for the write model's **judging** call.
 pub fn system_prompt() -> String {
@@ -257,36 +348,11 @@ pub fn user_prompt(body: &str, known: &[&str]) -> String {
 /// [`crate::extract`]). The rest live here and nowhere else, which is why this
 /// wording is load-bearing and why changing it bumps [`PROMPT_VERSION`].
 pub fn extraction_system_prompt() -> String {
-    format!(
-        "你是角色扮演系统的记忆提取模块。读到一段对话，把角色和用户之间的共同记忆锚点写成条目。
-
-## Context
-- This is an RP session. Memories are character knowledge — what they **experienced**.
-- Good memories are anchors: preferences, habits, beliefs, important events, emotional reactions.
-- Bad memories are static attributes (职业、种族、头衔), pure action, greetings, or user monologue alone.
-
-## Response Guidelines
-1. **Worth remembering?** Is it a durable fact the character **experienced**? If it's just a card setting or pure action → skip.
-2. **Objective statement.** One sentence per memory. No third-person narration. Emotion only when clearly present.
-3. **Placeholders.** Use {{{{char_00000002:名字}}}} / {{{{user_00000001:名字}}}} — 角色 ID 在前，名字在后。\
-   名字照抄对话里用的写法。每个 memory MUST include {{{{char_当前角色ID:当前角色名}}}}。
-4. **Causal + time.** Explicit causality. In-fiction time only (no real dates).
-5. **Dedup.** Merge same-topic items. Cap {cap} per turn. None worth remembering → {{{{}}}}.
-
-## Categories (pick up to 3, 0 is OK if unsure)
-{vocab}
-
-## Output Format — STRICT JSON ONLY
-Output ONE JSON object, no code block, no explanation:
-
-{{{{\"memories\":[{{{{\"body\":\"...\",\"categories\":[\"经历\"],\"cites\":[0,2]}}}}]}}}}
-
-- `memories` is an OBJECT ARRAY (not strings).
-- Each object MUST have: `body` (string, 15-60 chars), `categories` (array), `cites` (array of ints, at least one).
-- If empty: {{{{\"memories\":[]}}}}.
-",
-        vocab = vocabulary_block(),
-        cap = MAX_PROPOSALS,
+    let vocab = vocabulary_block();
+    let cap = MAX_PROPOSALS.to_string();
+    crate::template::render(
+        &MEMORY_EXTRACTION,
+        &[("vocab", vocab.as_str()), ("cap", cap.as_str())],
     )
 }
 
@@ -317,17 +383,7 @@ Output ONE JSON object, no code block, no explanation:
 /// the lorebook. This output is the character's *reading* of them — which may
 /// be wrong, may be partial, and may disagree with another character's.
 pub fn role_world_system_prompt() -> String {
-    "你是故事中的一个角色。你会读到你的角色卡、你所处的世界规则，以及你最近亲历的事。\n\
-     \n\
-     请你代入这个角色，说出【你自己】对这个世界运转方式的理解：你认为什么是可信的、\
-     什么是不可能的、什么事会这样发展、什么事绝不会发生。\n\
-     \n\
-     【要求】\n\
-     - 用第一人称「我」，因为这是这个角色本人的想法\n\
-     - 直接说结论，不要复述世界规则原文\n\
-     - 200-400字\n\
-     - 如果你确实想不出任何看法，就回复空内容，不要编造"
-        .to_owned()
+    crate::template::render(&ROLE_WORLD_READING, &[])
 }
 
 /// Compress turns that have fallen out of the sliding window.
@@ -339,22 +395,7 @@ pub fn role_world_system_prompt() -> String {
 /// regardless of position — the new function simply made the existing gap
 /// visible by shifting what the lint reported first.
 pub fn summarize_system_prompt() -> String {
-    "你是记忆总结器。你会读到一段对话（已超出滑动窗口的早期对话），
-     请用一段话（100-200字）总结这段对话的核心内容。
-     
-     【要求】
-     - 以角色的第一人称视角总结（用「我」指代当前角色）
-     - 保留关键事实：用户透露的重要信息、角色经历的重要事件
-     - 保留情感弧线：对话中的情感变化和关系发展
-     - 只陈述事实，不加评价
-     - 时间只用故事里的说法（例如「那年冬天」）
-     ⛔ 不许写现实日期
-     
-     【输出格式】
-     只输出一段纯文本，不要 JSON，不要代码块，不要解释：
-     「我见到一个行旅客，他说自己走过七个大陆...」
-     "
-    .to_string()
+    crate::template::render(&MEMORY_SUMMARY, &[])
 }
 
 /// The per-pass user message for the **extraction** call.
@@ -394,7 +435,7 @@ pub fn extraction_user_prompt(
     }
 
     out.push_str("\n⛔ 在输出前，将每条候选事实逐条与上方【已记录记忆】对比：\n");
-    out.push_str("  - 如果是同一事件/人物的新发展 → 合并进同一条，不要另开新条\n");
+    out.push_str("  - 如果是同一事件/人物的新发展 → 合并进同一条，并写上 \"replaces\": 那条的编号，不要另开新条\n");
     out.push_str("  - 如果完全是新的事实 → 单独成条\n");
     out.push_str("  - 不要重复记录已有记忆，也不要把同一事件拆成多条\n");
     out.push_str("\n【可用占位符】\n");

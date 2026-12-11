@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Plus, Search, Trash2 } from "lucide-react";
+import { BookOpen, Loader2, Plus, Search, Trash2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -69,6 +69,8 @@ export interface SessionPickerProps {
    * 不写死路径文字。设置页那一节改名时，按钮和跳转都不受影响。
    */
   onOpenMemorySetting?: () => void;
+  /** 打开那个世界的世界管理页（故事书、角色记忆、背景、设定集、场景）。 */
+  onManage?: (session: SessionSummaryDto) => void;
 }
 
 export function SessionPicker({
@@ -77,6 +79,7 @@ export function SessionPicker({
   currentSessionId,
   onDeleted,
   onOpenMemorySetting,
+  onManage,
 }: SessionPickerProps) {
   const [sessions, setSessions] = useState<SessionSummaryDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -304,6 +307,21 @@ export function SessionPicker({
                 它和「进世界」是同一个网格里的两个按钮，不是嵌套的
                 —— `button` 套 `button` 不合法，删起来会点到外层。
               */}
+              {onManage ? (
+                <button
+                  type="button"
+                  data-slot="session-manage"
+                  aria-label={`管理世界 ${session.title}`}
+                  title={`管理世界 ${session.title}`}
+                  className="shrink-0 rounded-sm p-1 text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onManage(session);
+                  }}
+                >
+                  <BookOpen className="size-3.5" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 data-slot="session-delete"

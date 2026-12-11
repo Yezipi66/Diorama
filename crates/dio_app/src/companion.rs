@@ -151,6 +151,13 @@ pub fn apply_command(
                     require(t)?;
                     vec![t.clone()]
                 }
+                //  一屋（地图完全为空，见 `dio_core::session::scene_map`）：
+                //  名册上的人都和玩家在一起 —— 站位列不算数。
+                None if repo.scene_map_is_empty(session.as_str()).unwrap_or(false) => roster
+                    .iter()
+                    .filter(|(id, ..)| !is_player(id))
+                    .map(|(id, ..)| id.clone())
+                    .collect(),
                 None => {
                     let here = roster
                         .iter()
@@ -563,7 +570,48 @@ mod tests {
             repo.save_character_state(&session, &c(id), Some(pos), Some(HealthStatus::Normal))
                 .unwrap();
         }
+        //  地图上有这两个地方；地图完全为空是一屋，另有测试。
+        {
+            use dio_store::map_path::{LAYER_REALM, LAYER_SCENE, LAYER_ZONE};
+            let mut store = repo.clone();
+            dio_core::transcript::TranscriptStore::ensure_session(&mut store, &session, "世界1")
+                .unwrap();
+            let s = session.as_str();
+            repo.insert_map_state(s, LAYER_REALM, "r", None, "长安", None, "test").unwrap();
+            repo.insert_map_state(s, LAYER_ZONE, "z", Some("r"), "酒馆", None, "test").unwrap();
+            repo.insert_map_state(s, LAYER_SCENE, "h", Some("z"), "大厅", None, "test").unwrap();
+            repo.insert_map_state(s, LAYER_SCENE, "y", Some("z"), "后院", None, "test").unwrap();
+        }
         (dir, repo, session)
+    }
+
+    /// 地图完全为空 = 一屋：「全场追随」带上名册上的每个角色，站位列不算数
+    /// （后院不在地图上，就不是「别处」）。
+    #[test]
+    fn follow_without_a_target_takes_everyone_when_the_map_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("m.db")).unwrap();
+        let session = SessionId::new("story_00000001");
+        let yard = CharacterPosition::new("长安", "酒馆", "后院");
+        let nowhere = CharacterPosition::new("", "", "");
+        for (id, pos) in [(USER, &nowhere), (A, &nowhere), (C, &yard)] {
+            repo.save_character_state(&session, &c(id), Some(pos), Some(HealthStatus::Normal))
+                .unwrap();
+        }
+        let r = roster(&repo, &session);
+        let out = apply_command(
+            &repo,
+            &session,
+            &CompanionCommand::Follow {
+                user: c(USER),
+                target: None,
+            },
+            &r,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2, "{out:?}");
+        let book = repo.all_companion_states(&session).unwrap();
+        assert_eq!(book.anchored_to(&c(USER)), vec![c(A), c(C)]);
     }
 
     fn roster(

@@ -34,6 +34,15 @@ vi.mock("./api", () => ({
         api_key: "••••••••",
         models: ["gpt-4.1", "gpt-4.1-mini"],
       },
+      // 立绘一路绑着它，「角色与立绘」页的工作流说明也进文案自检。
+      {
+        id: "ep2",
+        name: "本地 ComfyUI",
+        base_url: "http://127.0.0.1:8188",
+        api_key: "",
+        models: [],
+        kind: "comfyui",
+      },
     ]),
   saveLlmRouting: () => Promise.resolve(),
   probeEndpointModels: () => Promise.resolve([]),
@@ -61,8 +70,11 @@ beforeEach(() => {
     self_write_rounds: 50,
     no_reply_notice: "此刻没有可回应的角色。",
 card_tool_enabled: true,
-portrait_endpoint: "",
+portrait_endpoint: "http://127.0.0.1:8188",
 portrait_workflow: "",
+    portrait_model: "",
+    portrait_timeout_secs: null,
+    portrait_kind: "comfyui",
   });
   listPromptTemplates.mockReset();
   listPromptTemplates.mockResolvedValue([]);
@@ -116,7 +128,7 @@ describe("渲染后可见文案", () => {
 
     // 默认页 + 每个导航页都要扫：控件文案分布在各页，只扫默认页会漏掉
     // 导演重试、状态重试、工具预算这些新接线的旋钮。
-    const pages = ["连接与模型", "对话", "导演", "状态", "写入", "角色卡", "世界与数据"];
+    const pages = ["连接与模型", "对话", "导演", "状态", "写入", "角色与立绘", "世界与数据"];
     const all: string[] = [];
     for (const page of pages) {
       fireEvent.click(screen.getByRole("button", { name: page }));

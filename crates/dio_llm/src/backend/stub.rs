@@ -226,6 +226,7 @@ impl WriteModel for StubWriteModel {
                 cites: vec![i],
                 action: ProposalAction::Create,
                 target: None,
+                replaces: None,
                 reason: None,
             });
         }

@@ -44,7 +44,9 @@ use dio_retrieval::{
     RetrievalQuery,
 };
 
-use crate::prompt_templates::{template, CHAT_ROLE_CONTRACT};
+use crate::prompt_templates::{
+    template, CHAT_HANDSHAKE, CHAT_OUTPUT_FORMAT, CHAT_RESPONSE_POLICY, CHAT_ROLE_CONTRACT,
+};
 use crate::{cards, store, AppError, DEFAULT_SESSION};
 use dio_store::SqliteCharacterMemoryRepository;
 
@@ -616,8 +618,11 @@ pub(crate) fn scaffold_inputs(
         ))
     })?;
     if for_chat {
-        // 只换角色约束这一段；另外三段在脚手架里各有自己的优先级与压缩语义。
+        // 四段的文字都来自可改写的模板；优先级与压缩语义仍由脚手架定。
+        ri.system.handshake_protocol.node = template::render(&CHAT_HANDSHAKE, &[]);
         ri.system.rp_system_contract.node = template::render(&CHAT_ROLE_CONTRACT, &[]);
+        ri.system.response_policy.node = template::render(&CHAT_RESPONSE_POLICY, &[]);
+        ri.system.output_format_contract.node = template::render(&CHAT_OUTPUT_FORMAT, &[]);
     }
     ri.character.character_id = card.character_id.clone();
     ri.character.name = card.core.name.clone();

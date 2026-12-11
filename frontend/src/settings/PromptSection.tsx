@@ -20,8 +20,8 @@ import { toast } from "sonner";
 /**
  * 模型设置页里的 Prompt 模板可编辑。
  *
- * 模板由后端带 `lane` 分组，`LanePrompts` 只把当前模型通道的那一份交给这里；
- * 同一个组件在对话、导演、状态、写入、角色卡页各出现一次。
+ * 全部提示词收在设置页「高级」一页（2026-12-11 作者要求），按后端带的 `lane`
+ * 分组折叠，组的顺序与导航里的模型通道一致。
  *
  * # 三个动作，一个都不能少
  *
@@ -66,6 +66,15 @@ export interface PromptSectionProps {
   onReload: () => Promise<void> | void;
 }
 
+/** 「高级」页按模型通道分组，顺序与设置页导航一致。 */
+export const PROMPT_LANE_GROUPS: ReadonlyArray<{ lane: PromptTemplate["lane"]; label: string }> = [
+  { lane: "chat", label: "对话" },
+  { lane: "director", label: "导演" },
+  { lane: "state", label: "状态" },
+  { lane: "write", label: "写入" },
+  { lane: "card", label: "角色与立绘" },
+];
+
 export function PromptSection({ configDir, templates, loading, onReload }: PromptSectionProps) {
   return (
     <section aria-labelledby="prompts-heading" className="grid gap-3">
@@ -78,7 +87,7 @@ export function PromptSection({ configDir, templates, loading, onReload }: Promp
         <strong className="text-foreground">提示词直接决定模型如何判断、如何说话。</strong>改错了<strong className="text-foreground">不会报错</strong>，
         只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}，下方会立即提示。保存后
         <strong className="text-foreground">{APPLIES_NEXT_HINT}</strong>
-        ，当前对话仍使用开始对话时的版本。
+        ，当前对话仍使用开始对话时的版本；AI 建世界、代写玩家回复与台词改写下一次使用时就换成新版本。
       </p>
 
       {templates.length === 0 ? (
@@ -86,15 +95,33 @@ export function PromptSection({ configDir, templates, loading, onReload }: Promp
           {loading ? "正在读取模板…" : "没有可编辑的提示词。"}
         </p>
       ) : (
-        <ul className="grid gap-4">
-          {templates.map((template) => (
-            // key 带上 source：保存 / 恢复之后 source 会变，条目重新挂载，
-            // 编辑框回到「盘上现在这一版」—— 不会把上一次的草稿留在界面上。
-            <li key={`${template.id}:${template.source}`}>
-              <PromptEditor template={template} configDir={configDir} onReload={onReload} />
-            </li>
-          ))}
-        </ul>
+        <div className="grid gap-2">
+          {PROMPT_LANE_GROUPS.map(({ lane, label }) => {
+            const group = templates.filter((template) => template.lane === lane);
+            if (group.length === 0) return null;
+            const changed = group.filter((template) => template.source !== "builtin").length;
+            return (
+              // 按通道折叠：二十多个编辑框摊在一页上，手机上翻不到底。
+              <details key={lane} data-testid={`prompt-group-${lane}`} className="rounded-md border border-border/60">
+                <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
+                  {label}
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                    {group.length} 条{changed > 0 ? `，已改写 ${changed} 条` : ""}
+                  </span>
+                </summary>
+                <ul className="grid gap-4 border-t border-border/60 px-3 py-3">
+                  {group.map((template) => (
+                    // key 带上 source：保存 / 恢复之后 source 会变，条目重新挂载，
+                    // 编辑框回到「盘上现在这一版」—— 不会把上一次的草稿留在界面上。
+                    <li key={`${template.id}:${template.source}`}>
+                      <PromptEditor template={template} configDir={configDir} onReload={onReload} />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            );
+          })}
+        </div>
       )}
     </section>
   );

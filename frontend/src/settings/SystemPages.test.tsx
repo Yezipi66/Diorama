@@ -17,6 +17,9 @@ const getSettings = vi.fn();
 const saveSettings = vi.fn();
 const listPromptTemplates = vi.fn();
 const getSemanticModelStatus = vi.fn();
+const listEndpoints = vi.fn();
+const saveLlmRouting = vi.fn();
+const probeEndpointModels = vi.fn();
 
 vi.mock("../api", () => ({
   getSettings: () => getSettings(),
@@ -24,18 +27,9 @@ vi.mock("../api", () => ({
   saveSettings: (value: unknown) => saveSettings(value),
   clearApiKey: () => Promise.resolve(),
   // 「连接与模型」页：一条端点，供草稿存活用例在它上面敲字。
-  listEndpoints: () =>
-    Promise.resolve([
-      {
-        id: "ep1",
-        name: "A 网关",
-        base_url: "https://a.example/v1",
-        api_key: "",
-        models: ["gpt-4.1"],
-      },
-    ]),
-  saveLlmRouting: () => Promise.resolve(),
-  probeEndpointModels: () => Promise.resolve([]),
+  listEndpoints: () => listEndpoints(),
+  saveLlmRouting: (payload: unknown) => saveLlmRouting(payload),
+  probeEndpointModels: (...args: unknown[]) => probeEndpointModels(...args),
   // 设置页用它的 config_dir 显示「设置保存在哪」。
   getStartupInfo: () =>
     Promise.resolve({
@@ -75,10 +69,37 @@ const BASE = {
 card_tool_enabled: true,
 portrait_endpoint: "",
 portrait_workflow: "",
+  portrait_model: "",
+  portrait_timeout_secs: null,
+  portrait_kind: "",
   role_anchor_unlock_turn: 50,
 };
 
+const ENDPOINTS = [
+  {
+    id: "ep1",
+    name: "A 网关",
+    base_url: "https://a.example/v1",
+    api_key: "",
+    models: ["gpt-4.1"],
+  },
+  {
+    id: "ep2",
+    name: "本地 ComfyUI",
+    base_url: "http://127.0.0.1:8188",
+    api_key: "",
+    models: ["sdxl.safetensors"],
+    kind: "comfyui",
+  },
+];
+
 beforeEach(() => {
+  listEndpoints.mockReset();
+  listEndpoints.mockResolvedValue(ENDPOINTS);
+  saveLlmRouting.mockReset();
+  saveLlmRouting.mockResolvedValue(undefined);
+  probeEndpointModels.mockReset();
+  probeEndpointModels.mockResolvedValue([]);
   getSettings.mockReset();
   getSettings.mockResolvedValue({ ...BASE });
   saveSettings.mockReset();
@@ -119,7 +140,7 @@ describe("系统页数值控件接线", () => {
     expect(description).toContain("从下一次新建世界或切换世界起生效");
   });
 
-  it("提示词模板只出现在所属模型的设置页", async () => {
+  it("全部提示词收在「高级」页，按通道分组", async () => {
     listPromptTemplates.mockResolvedValue([
       {
         id: "chat_role_contract",
@@ -142,14 +163,21 @@ describe("系统页数值控件接线", () => {
     ]);
 
     await openPage("对话");
-    const chatPage = screen.getByTestId("settings-page-chat");
-    expect(within(chatPage).getByLabelText("编辑「对话角色约束」的提示词")).toBeTruthy();
-    expect(within(chatPage).queryByLabelText("编辑「导演选角」的提示词")).toBeNull();
+    // 通道页只放日常参数，不再有提示词编辑框。
+    for (const page of ["chat", "director", "state", "write", "card"]) {
+      expect(within(screen.getByTestId(`settings-page-${page}`)).queryByLabelText(/的提示词$/)).toBeNull();
+    }
 
-    fireEvent.click(screen.getByRole("button", { name: "导演" }));
-    const directorPage = screen.getByTestId("settings-page-director");
-    expect(within(directorPage).getByLabelText("编辑「导演选角」的提示词")).toBeTruthy();
-    expect(within(directorPage).queryByLabelText("编辑「对话角色约束」的提示词")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    const advanced = screen.getByTestId("settings-page-advanced");
+    // 按通道分组折叠，组里只有本通道的模板。
+    const chatGroup = within(advanced).getByTestId("prompt-group-chat");
+    expect(within(chatGroup).getByLabelText("编辑「对话角色约束」的提示词")).toBeTruthy();
+    expect(within(chatGroup).queryByLabelText("编辑「导演选角」的提示词")).toBeNull();
+    const directorGroup = within(advanced).getByTestId("prompt-group-director");
+    expect(within(directorGroup).getByLabelText("编辑「导演选角」的提示词")).toBeTruthy();
+    // 没有模板的通道不出组。
+    expect(within(advanced).queryByTestId("prompt-group-state")).toBeNull();
   });
 
   it("导演页展示已生效的重试与调度旋钮", async () => {
@@ -218,24 +246,84 @@ describe("系统页数值控件接线", () => {
     expect(saveSettings.mock.calls[0][0].history_window).toBe(20);
   });
 
-  it("角色卡页展示生成开关与立绘配置，关时整包回传 false", async () => {
-    await openPage("角色卡");
-    const toggle = screen.getByTestId("field-card-tool-enabled");
+  it("角色与立绘页：生成开关、立绘一路与工作流一起保存", async () => {
+    await openPage("角色与立绘");
+    const page = within(screen.getByTestId("settings-page-card"));
+    const toggle = page.getByTestId("field-card-tool-enabled");
     expect((toggle as HTMLInputElement).checked).toBe(true);
     fireEvent.click(toggle);
-    fireEvent.change(screen.getByTestId("field-portrait-endpoint"), {
-      target: { value: "http://127.0.0.1:8188" },
+
+    // 立绘端点只列图像可用的端点（三种类型都算），未绑定时没有工作流框。
+    const select = (await waitFor(() => {
+      const el = page.getByTestId("field-portrait-endpoint") as HTMLSelectElement;
+      expect(el.options.length).toBe(3);
+      return el;
+    })) as HTMLSelectElement;
+    expect(page.queryByTestId("field-portrait-workflow")).toBeNull();
+
+    fireEvent.change(select, { target: { value: "ep2" } });
+    // ComfyUI 端点：模型可留空，出现工作流文件框。
+    fireEvent.change(page.getByTestId("field-portrait-model"), {
+      target: { value: "sdxl.safetensors" },
     });
-    fireEvent.change(screen.getByTestId("field-portrait-workflow"), {
+    fireEvent.change(page.getByTestId("field-portrait-timeout"), { target: { value: "300" } });
+    fireEvent.change(page.getByTestId("field-portrait-workflow"), {
       target: { value: "/workflows/portrait.json" },
     });
-    fireEvent.click(screen.getByTestId("card-settings-save"));
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    fireEvent.click(page.getByTestId("card-settings-save"));
+
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    expect(saveSettings).toHaveBeenCalledTimes(1);
     const payload = saveSettings.mock.calls[0][0];
     expect(payload.card_tool_enabled).toBe(false);
-    expect(payload.portrait_endpoint).toBe("http://127.0.0.1:8188");
     expect(payload.portrait_workflow).toBe("/workflows/portrait.json");
     expect(payload.no_reply_notice).toBe("此刻没有可回应的角色。");
+
+    const routing = saveLlmRouting.mock.calls[0][0];
+    // 只交立绘一路，不交对话思考：别的路与开关保持原样。
+    expect(routing.lanes).toEqual([
+      { lane: "portrait", endpoint_id: "ep2", model: "sdxl.safetensors", timeout_secs: 300 },
+    ]);
+    expect(routing.chat_thinking).toBeUndefined();
+    expect(routing.endpoints.map((e: { id: string; kind: string; api_key: string }) => [e.id, e.kind, e.api_key])).toEqual([
+      ["ep1", "openai", ""],
+      ["ep2", "comfyui", ""],
+    ]);
+  });
+
+  it("角色与立绘页：已保存的立绘地址对回端点，只改开关时不碰立绘一路", async () => {
+    getSettings.mockResolvedValue({
+      ...BASE,
+      portrait_endpoint: "http://127.0.0.1:8188",
+      portrait_kind: "comfyui",
+      portrait_workflow: "/w.json",
+    });
+    await openPage("角色与立绘");
+    const page = within(screen.getByTestId("settings-page-card"));
+    await waitFor(() =>
+      expect((page.getByTestId("field-portrait-endpoint") as HTMLSelectElement).value).toBe("ep2"),
+    );
+    expect((page.getByTestId("field-portrait-workflow") as HTMLInputElement).value).toBe("/w.json");
+    expect((page.getByTestId("field-portrait-model") as HTMLInputElement).placeholder).toBe(
+      "checkpoint 文件名，可留空",
+    );
+    fireEvent.click(page.getByTestId("field-card-tool-enabled"));
+    fireEvent.click(page.getByTestId("card-settings-save"));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect(saveLlmRouting).not.toHaveBeenCalled();
+  });
+
+  it("角色与立绘页：OpenAI 兼容端点未填模型时不能保存", async () => {
+    await openPage("角色与立绘");
+    const page = within(screen.getByTestId("settings-page-card"));
+    const select = await waitFor(() => {
+      const el = page.getByTestId("field-portrait-endpoint") as HTMLSelectElement;
+      expect(el.options.length).toBe(3);
+      return el;
+    });
+    fireEvent.change(select, { target: { value: "ep1" } });
+    await waitFor(() => expect(page.getByText("OpenAI 兼容图像接口需填写模型名。")).toBeTruthy());
+    expect(page.getByTestId("card-settings-save").hasAttribute("disabled")).toBe(true);
   });
 
   it("连接引用按钮定位到连接配置锚点", async () => {
@@ -243,7 +331,7 @@ describe("系统页数值控件接线", () => {
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
-      await openPage("角色卡");
+      await openPage("角色与立绘");
       fireEvent.click(screen.getByRole("button", { name: "查看连接与模型" }));
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
       expect(document.querySelector('[data-slot="settings-connections"]')).not.toBeNull();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { EndpointsSection } from "./EndpointsSection";
 
 const listEndpoints = vi.fn();
@@ -13,8 +13,12 @@ vi.mock("sonner", () => ({
 
 vi.mock("../api", () => ({
   listEndpoints: () => listEndpoints(),
-  probeEndpointModels: (baseUrl: string, endpointId: string | null, apiKey: string) =>
-    probeEndpointModels(baseUrl, endpointId, apiKey),
+  probeEndpointModels: (
+    baseUrl: string,
+    endpointId: string | null,
+    apiKey: string,
+    kind: string,
+  ) => probeEndpointModels(baseUrl, endpointId, apiKey, kind),
   saveLlmRouting: (payload: unknown) => saveLlmRouting(payload),
 }));
 
@@ -38,6 +42,9 @@ const BASE = {
   card_endpoint: "",
   card_model: "",
   card_timeout_secs: null,
+  portrait_endpoint: "",
+  portrait_model: "",
+  portrait_timeout_secs: null,
   // 没展示的字段：保存时不该被这个区块碰。
   history_window: 20,
 };
@@ -134,7 +141,7 @@ describe("连接与模型：端点清单", () => {
     mount({ ...BASE, chat_endpoint: "", chat_model: "" });
     await waitFor(() => expect(screen.queryByTestId("endpoints-empty")).not.toBeNull());
     expect(
-      screen.getByText("还没有端点。新建端点并填入接口地址后，五路模型分配出现可选项。"),
+      screen.getByText("还没有端点。新建端点并填入接口地址后，模型分配出现可选项。"),
     ).toBeTruthy();
   });
 
@@ -147,7 +154,7 @@ describe("连接与模型：端点清单", () => {
     await waitFor(() => expect(screen.getByText("3 个模型。")).toBeTruthy());
 
     // 密钥留空，后端按 id 取盘上的真值。
-    expect(probeEndpointModels).toHaveBeenCalledWith("https://a.example/v1", "ep1", "");
+    expect(probeEndpointModels).toHaveBeenCalledWith("https://a.example/v1", "ep1", "", "openai");
     expect(screen.getByText("gpt-4.1、gpt-4.1-mini、o4-mini")).toBeTruthy();
   });
 
@@ -191,9 +198,16 @@ describe("连接与模型：保存", () => {
         // 留空表示不改，后端保留盘上密钥。
         api_key: "",
         models: ["gpt-4.1", "gpt-4.1-mini"],
+        kind: "openai",
       },
     ]);
-    expect(payload.lanes).toHaveLength(5);
+    expect(payload.lanes).toHaveLength(6);
+    expect(payload.lanes[5]).toEqual({
+      lane: "portrait",
+      endpoint_id: "",
+      model: "",
+      timeout_secs: null,
+    });
     expect(payload.lanes[0]).toEqual({
       lane: "chat",
       endpoint_id: "ep1",
@@ -431,5 +445,125 @@ describe("连接与模型：点开列表选已存模型", () => {
         screen.getByRole("button", { name: "对话选择模型" }).hasAttribute("disabled"),
       ).toBe(true),
     );
+  });
+});
+
+describe("连接与模型：端点类型与立绘一路", () => {
+  const MIXED = [
+    ...CARDS,
+    {
+      id: "ep2",
+      name: "本地 ComfyUI",
+      base_url: "http://127.0.0.1:8188",
+      api_key: "",
+      models: ["sdxl.safetensors"],
+      kind: "comfyui",
+    },
+    {
+      id: "ep3",
+      name: "Forge",
+      base_url: "http://127.0.0.1:7860",
+      api_key: "",
+      models: [],
+      kind: "sdwebui",
+    },
+  ];
+
+  const optionValues = (select: HTMLSelectElement) =>
+    Array.from(select.options).map((option) => option.value);
+
+  it("文字各路只列 OpenAI 兼容端点，立绘一路三种都列", async () => {
+    listEndpoints.mockResolvedValue(MIXED);
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    expect(optionValues(laneSelect("对话"))).toEqual(["", "ep1"]);
+    expect(optionValues(laneSelect("角色卡"))).toEqual(["", "ep1"]);
+    expect(optionValues(laneSelect("立绘"))).toEqual(["", "ep1", "ep2", "ep3"]);
+    // 收起的卡片也写明类型。
+    expect((screen.getByLabelText("端点 2 类型") as HTMLSelectElement).value).toBe("comfyui");
+  });
+
+  it("端点卡片窄屏名称与类型一行、地址独占一行，lg 起三项一行", async () => {
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    const row = screen.getByLabelText("端点 1 类型").closest(".grid") as HTMLElement;
+    const classes = row.className.split(/\s+/);
+    expect(classes).toContain("grid-cols-2");
+    expect(classes).toContain("lg:grid-cols-[10rem_8.5rem_minmax(0,1fr)]");
+    const url = screen.getByLabelText("端点 1 接口地址").parentElement as HTMLElement;
+    expect(url.className).toContain("col-span-2");
+    expect(url.className).toContain("lg:col-span-1");
+  });
+
+  it("盘上的立绘地址对回 ComfyUI 端点，模型名可留空也能保存", async () => {
+    listEndpoints.mockResolvedValue(MIXED);
+    mount({ ...BASE, portrait_endpoint: "http://127.0.0.1:8188/", portrait_model: "" });
+    await waitFor(() => expect(laneSelect("立绘").value).toBe("ep2"));
+    expect(laneModel("立绘").placeholder).toBe("可留空");
+
+    fireEvent.change(screen.getByLabelText("立绘超时"), { target: { value: "300" } });
+    await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByText("有一路已绑定端点但未填模型名。")).toBeNull();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveLlmRouting).toHaveBeenCalledTimes(1));
+    const payload = saveLlmRouting.mock.calls[0][0];
+    expect(payload.lanes[5]).toEqual({
+      lane: "portrait",
+      endpoint_id: "ep2",
+      model: "",
+      timeout_secs: 300,
+    });
+    expect(payload.endpoints.map((e: { kind: string }) => e.kind)).toEqual([
+      "openai",
+      "comfyui",
+      "sdwebui",
+    ]);
+  });
+
+  it("立绘绑到 OpenAI 兼容端点时模型名必填", async () => {
+    listEndpoints.mockResolvedValue(MIXED);
+    mount();
+    await waitFor(() => expect(laneSelect("立绘").value).toBe(""));
+    fireEvent.change(laneSelect("立绘"), { target: { value: "ep1" } });
+    await waitFor(() => expect(screen.getByText("有一路已绑定端点但未填模型名。")).toBeTruthy());
+    expect(saveButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("把端点改成 ComfyUI：绑着它的文字各路回到「不使用」，模型清单清空", async () => {
+    mount();
+    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    fireEvent.change(screen.getByLabelText("端点 1 类型"), { target: { value: "comfyui" } });
+    await waitFor(() => expect(laneSelect("对话").value).toBe(""));
+    expect(screen.queryByText("gpt-4.1、gpt-4.1-mini")).toBeNull();
+    expect((screen.getByLabelText("端点 1 接口地址") as HTMLInputElement).placeholder).toBe(
+      "http://127.0.0.1:8188",
+    );
+    // 立绘一路仍可选它。
+    expect(optionValues(laneSelect("立绘"))).toEqual(["", "ep1"]);
+  });
+
+  it("获取模型列表按端点类型探测", async () => {
+    listEndpoints.mockResolvedValue(MIXED);
+    probeEndpointModels.mockResolvedValue(["anything-v5.safetensors [7f96a1a9ca]"]);
+    mount();
+    await waitFor(() => expect(screen.queryByTestId("endpoint-card-2")).not.toBeNull());
+    fireEvent.click(within(screen.getByTestId("endpoint-card-2")).getByRole("button", { name: "获取模型列表" }));
+    await waitFor(() =>
+      expect(probeEndpointModels).toHaveBeenCalledWith("http://127.0.0.1:7860", "ep3", "", "sdwebui"),
+    );
+  });
+
+  it("设置重读且没有未保存的编辑时，各路按新设置重新对端点", async () => {
+    listEndpoints.mockResolvedValue(MIXED);
+    const view = mount();
+    await waitFor(() => expect(laneSelect("立绘").value).toBe(""));
+    // 「角色与立绘」页单独存了立绘一路，设置随之重读。
+    view.rerender(
+      <EndpointsSection
+        settings={{ ...BASE, portrait_endpoint: "http://127.0.0.1:7860" } as never}
+        onSaved={() => {}}
+      />,
+    );
+    await waitFor(() => expect(laneSelect("立绘").value).toBe("ep3"));
   });
 });

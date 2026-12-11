@@ -11,12 +11,20 @@ import {
   saveLlmRouting,
   type AppSettingsDto,
   type EndpointCardDto,
+  type EndpointKind,
   type LaneId,
 } from "../api";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 
 /**
- * 「连接与模型」的编辑区：上面是端点清单，下面是五路各自的端点与模型。
+ * 「连接与模型」的编辑区：上面是端点清单，下面是各路（五路文字 + 立绘）各自的
+ * 端点与模型。
+ *
+ * # 端点类型
+ *
+ * 文字五路只认 OpenAI 兼容接口；立绘一路（图像生成）还能接 ComfyUI 与
+ * SD WebUI。类型是服务的属性，不是某一路的属性，所以记在端点上：同一台
+ * ComfyUI 不管哪一路指向它都是 ComfyUI。每一路的下拉框只列它能用的类型。
  *
  * # 为什么端点是一个列表
  *
@@ -64,9 +72,40 @@ interface EndpointDraft {
   probe: ProbeState;
   /** 保存时清掉这条端点的密钥。空输入框已经被「不改」占用了。 */
   clearKey: boolean;
+  kind: EndpointKind;
 }
 
-interface LaneMeta {
+/** 端点类型的选项。占位地址跟着类型走：三种服务的默认端口各不相同。 */
+export const KIND_OPTIONS: ReadonlyArray<{
+  value: EndpointKind;
+  label: string;
+  placeholder: string;
+}> = [
+  { value: "openai", label: "OpenAI 兼容", placeholder: "https://…/v1" },
+  { value: "comfyui", label: "ComfyUI", placeholder: "http://127.0.0.1:8188" },
+  { value: "sdwebui", label: "SD WebUI", placeholder: "http://127.0.0.1:7860" },
+];
+
+export function kindLabel(kind: EndpointKind | undefined): string {
+  return KIND_OPTIONS.find((option) => option.value === (kind ?? "openai"))?.label ?? "OpenAI 兼容";
+}
+
+/** 这一路能不能用这种端点：文字五路只认 OpenAI 兼容，立绘一路三种都行。 */
+export function laneAccepts(lane: LaneId, kind: EndpointKind | undefined): boolean {
+  return lane === "portrait" || (kind ?? "openai") === "openai";
+}
+
+/**
+ * 绑了端点之后要不要模型名。
+ *
+ * 文字五路都要。立绘一路只有 OpenAI 兼容接口要：ComfyUI 的工作流可以自带
+ * checkpoint，SD WebUI 不指定时用已加载的那个。
+ */
+export function laneNeedsModel(lane: LaneId, kind: EndpointKind | undefined): boolean {
+  return lane === "portrait" ? (kind ?? "openai") === "openai" : true;
+}
+
+export interface LaneMeta {
   id: LaneId;
   label: string;
   endpoint: keyof AppSettingsDto;
@@ -75,8 +114,8 @@ interface LaneMeta {
   thinking?: boolean;
 }
 
-/** 五路的名字与它们各自的设置项。顺序就是这一页的行序。 */
-const LANES: ReadonlyArray<LaneMeta> = [
+/** 各路的名字与它们各自的设置项。顺序就是这一页的行序。 */
+export const LANES: ReadonlyArray<LaneMeta> = [
   {
     id: "chat",
     label: "对话",
@@ -113,15 +152,22 @@ const LANES: ReadonlyArray<LaneMeta> = [
     model: "card_model",
     timeout: "card_timeout_secs",
   },
+  {
+    id: "portrait",
+    label: "立绘",
+    endpoint: "portrait_endpoint",
+    model: "portrait_model",
+    timeout: "portrait_timeout_secs",
+  },
 ];
 
-interface LaneDraft {
+export interface LaneDraft {
   endpointId: string;
   model: string;
   timeout: string;
 }
 
-const trimUrl = (url: string): string => url.trim().replace(/\/+$/, "");
+export const trimUrl = (url: string): string => url.trim().replace(/\/+$/, "");
 
 /**
  * 刚新建、还没保存的端点的本地 id。
@@ -145,41 +191,53 @@ function toDraft(card: EndpointCardDto, expanded = true): EndpointDraft {
     models: card.models,
     probe: { kind: "idle" },
     clearKey: false,
+    kind: card.kind ?? "openai",
   };
 }
 
 /**
- * 把盘上的五路地址对回端点。
+ * 把已保存的各路地址对回端点。
  *
  * 按地址对而不是按名字：地址是运行时真正读的东西，名字是给人看的标签。对不上
  * （端点被删掉、地址改了）就是这一路没有绑定 —— 界面显示「不使用」，与实际一致。
  */
+export function laneFrom(
+  lane: LaneMeta,
+  settings: AppSettingsDto,
+  cards: ReadonlyArray<{ id: string; base_url: string; kind?: EndpointKind }>,
+): LaneDraft {
+  const url = trimUrl(String(settings[lane.endpoint] ?? ""));
+  const match =
+    url === ""
+      ? undefined
+      : cards.find((c) => trimUrl(c.base_url) === url && laneAccepts(lane.id, c.kind));
+  const timeout = settings[lane.timeout] as number | null | undefined;
+  return {
+    endpointId: match?.id ?? "",
+    model: String(settings[lane.model] ?? ""),
+    timeout: timeout === null || timeout === undefined ? "" : String(timeout),
+  };
+}
+
 function lanesFrom(
   settings: AppSettingsDto,
   cards: EndpointDraft[],
 ): Record<LaneId, LaneDraft> {
   const out = {} as Record<LaneId, LaneDraft>;
   for (const lane of LANES) {
-    const url = trimUrl(String(settings[lane.endpoint] ?? ""));
-    const match = url === "" ? undefined : cards.find((c) => trimUrl(c.base_url) === url);
-    const timeout = settings[lane.timeout] as number | null | undefined;
-    out[lane.id] = {
-      endpointId: match?.id ?? "",
-      model: String(settings[lane.model] ?? ""),
-      timeout: timeout === null || timeout === undefined ? "" : String(timeout),
-    };
+    out[lane.id] = laneFrom(lane, settings, cards);
   }
   return out;
 }
 
-function parseTimeout(raw: string): number | null {
+export function parseTimeout(raw: string): number | null {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
   const value = Number.parseInt(trimmed, 10);
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
-const timeoutInvalid = (raw: string): boolean => {
+export const timeoutInvalid = (raw: string): boolean => {
   const trimmed = raw.trim();
   if (trimmed === "") return false;
   const value = Number.parseInt(trimmed, 10);
@@ -203,9 +261,21 @@ function probeSummary(draft: EndpointDraft): string {
   }
 }
 
+/** 选模型弹层只要端点的这几项。 */
+export interface PickerCard {
+  id: string;
+  name: string;
+  base_url: string;
+  models: string[];
+}
+
 interface LaneModelPickerProps {
-  lane: LaneMeta;
-  cards: EndpointDraft[];
+  /** 只用它的名字拼无障碍标签。 */
+  label: string;
+  /** 关掉列表后把光标交给的模型名框。 */
+  inputId: string;
+  /** 调用方已按这一路能用的类型筛过。 */
+  cards: ReadonlyArray<PickerCard>;
   endpointId: string;
   model: string;
   onPick: (endpointId: string, model: string) => void;
@@ -228,12 +298,19 @@ interface LaneModelPickerProps {
  * `modal`：设置对话框本身锁了滚动，非模态的弹层挂在对话框外，手指在列表里滑不动；
  * 模态弹层自带一层滚动锁，长列表才能在手机上滚。
  */
-function LaneModelPicker({ lane, cards, endpointId, model, onPick }: LaneModelPickerProps) {
+export function LaneModelPicker({
+  label,
+  inputId,
+  cards,
+  endpointId,
+  model,
+  onPick,
+}: LaneModelPickerProps) {
   const [open, setOpen] = useState(false);
   /** 选了一条没有模型清单的端点：关掉列表后把光标交给模型名框，接着手填。 */
   const focusModel = useRef(false);
 
-  const pick = (card: EndpointDraft, picked: string) => {
+  const pick = (card: PickerCard, picked: string) => {
     focusModel.current = picked === "";
     onPick(card.id, picked);
     setOpen(false);
@@ -247,7 +324,7 @@ function LaneModelPicker({ lane, cards, endpointId, model, onPick }: LaneModelPi
           size="sm"
           variant="outline"
           className="size-8 shrink-0 p-0"
-          aria-label={`${lane.label}选择模型`}
+          aria-label={`${label}选择模型`}
           title="从已存端点的模型中选"
           disabled={cards.length === 0}
         >
@@ -261,11 +338,11 @@ function LaneModelPicker({ lane, cards, endpointId, model, onPick }: LaneModelPi
           if (!focusModel.current) return;
           focusModel.current = false;
           e.preventDefault();
-          document.getElementById(`lane-model-${lane.id}`)?.focus();
+          document.getElementById(inputId)?.focus();
         }}
         className="max-h-[min(60dvh,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain p-1"
       >
-        <div role="listbox" aria-label={`${lane.label}可选模型`}>
+        <div role="listbox" aria-label={`${label}可选模型`}>
           {cards.map((card) => {
             const name = card.name || card.base_url || "未命名端点";
             return (
@@ -323,6 +400,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
   const [dirty, setDirty] = useState(false);
   /** 本地临时 id 的序号，只在这张表单里有意义。 */
   const newSeq = useRef(0);
+  /** 上一次按哪份设置对过各路绑定；只有设置换了一份（重读）才重新对。 */
+  const syncedSettings = useRef<AppSettingsDto | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -348,8 +427,12 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
   useEffect(() => {
     if (!settings || cards === null) return;
-    // 保存后的重读只刷新盘上值；未提交的编辑不跟着重置（与连接配置同一规则）。
-    setLanes((prev) => prev ?? lanesFrom(settings, cards));
+    // 保存后的重读只刷新已保存的值；未提交的编辑不跟着重置。没有未提交的编辑时
+    // 按最新设置重新对一遍：「角色与立绘」页可以单独改立绘一路，不重对的话这里
+    // 留着旧绑定，下一次保存会把那边的改动改回去。
+    const fresh = syncedSettings.current !== settings;
+    syncedSettings.current = settings;
+    setLanes((prev) => (prev && (dirty || !fresh) ? prev : lanesFrom(settings, cards)));
     setThinking((prev) => (dirty ? prev : settings.chat_thinking));
   }, [settings, cards, dirty]);
 
@@ -390,6 +473,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         models: [],
         probe: { kind: "idle" },
         clearKey: false,
+        kind: "openai",
       },
     ]);
     setDirty(true);
@@ -415,6 +499,27 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     setDirty(true);
   };
 
+  /**
+   * 换端点类型。旧类型探测到的模型清单在新协议下没有意义，一并清空；不再能用
+   * 这条端点的路回到「不使用」，立绘一路换了协议则清空模型名。
+   */
+  const changeKind = (index: number, kind: EndpointKind) => {
+    const card = (cards ?? [])[index];
+    if (!card || card.kind === kind) return;
+    change(index, { kind, models: [], probe: { kind: "idle" } });
+    setLanes((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev };
+      for (const lane of LANES) {
+        if (next[lane.id].endpointId !== card.id) continue;
+        next[lane.id] = laneAccepts(lane.id, kind)
+          ? { ...next[lane.id], model: "" }
+          : { ...next[lane.id], endpointId: "", model: "" };
+      }
+      return next;
+    });
+  };
+
   const probe = async (index: number) => {
     const card = (cards ?? [])[index];
     if (!card) return;
@@ -428,6 +533,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         card.base_url,
         isNewId(card.id) ? null : card.id,
         card.api_key,
+        card.kind,
       );
       change(index, {
         models,
@@ -450,6 +556,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           base_url: card.base_url,
           api_key: card.clearKey ? "" : card.api_key,
           models: card.models,
+          kind: card.kind,
         })),
         lanes: LANES.map((lane) => ({
           lane: lane.id,
@@ -493,9 +600,12 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
   const addressMissing = (cards ?? []).some((card) => trimUrl(card.base_url) === "");
   const modelMissing = (cards ?? []).length > 0 && !!lanes &&
-    LANES.some(
-      (lane) => lanes[lane.id].endpointId !== "" && lanes[lane.id].model.trim() === "",
-    );
+    LANES.some((lane) => {
+      const draft = lanes[lane.id];
+      if (draft.endpointId === "" || draft.model.trim() !== "") return false;
+      const bound = (cards ?? []).find((card) => card.id === draft.endpointId);
+      return laneNeedsModel(lane.id, bound?.kind);
+    });
   const timeoutBad = !!lanes && LANES.some((lane) => timeoutInvalid(lanes[lane.id].timeout));
   const invalid = addressMissing || modelMissing || timeoutBad;
 
@@ -505,7 +615,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         <div>
           <h3 className="text-sm font-medium">端点</h3>
           <p className="mt-1 text-xs text-muted-foreground">
-            每条端点保存一台网关的接口地址与密钥。模型清单由端点提供；未提供清单时，模型名可直接填写。
+            每条端点保存一台服务的类型、接口地址与密钥。模型清单由端点提供；未提供清单时，模型名可直接填写。
           </p>
         </div>
         <Button type="button" size="sm" variant="outline" onClick={addCard}>
@@ -517,7 +627,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         <p className="text-xs text-muted-foreground">正在读取端点清单。</p>
       ) : cards.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="endpoints-empty">
-          还没有端点。新建端点并填入接口地址后，五路模型分配出现可选项。
+          还没有端点。新建端点并填入接口地址后，模型分配出现可选项。
         </p>
       ) : (
         <div className="space-y-3">
@@ -564,7 +674,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         </span>
                       </p>
                       <p className="mt-0.5 text-[10px] text-muted-foreground">
-                        {keyText}
+                        {kindLabel(card.kind)} · {keyText}
                         {bound.length > 0 ? ` · 已绑定：${bound.join("、")}` : " · 未绑定通道"}
                       </p>
                     </div>
@@ -582,8 +692,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
                 {card.expanded ? (
                   <>
-                    <div className="flex items-end gap-2">
-                      <div className="w-40 space-y-1">
+                    {/* 手机与平板竖屏：名称与类型一行，接口地址独占一行。设置正文在 `sm`
+                        时只有三百多像素宽，三项挤一行会把地址框压成一小截，所以到
+                        `lg:` 才合成一行。 */}
+                    <div className="grid grid-cols-2 items-end gap-2 lg:grid-cols-[10rem_8.5rem_minmax(0,1fr)]">
+                      <div className="min-w-0 space-y-1">
                         <Label className="text-[10px] text-muted-foreground">名称</Label>
                         <Input
                           aria-label={`端点 ${index + 1} 名称`}
@@ -593,13 +706,31 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                           className="h-8 text-xs"
                         />
                       </div>
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 space-y-1">
+                        <Label className="text-[10px] text-muted-foreground">类型</Label>
+                        <select
+                          aria-label={`端点 ${index + 1} 类型`}
+                          value={card.kind}
+                          onChange={(e) => changeKind(index, e.target.value as EndpointKind)}
+                          className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                        >
+                          {KIND_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="col-span-2 min-w-0 space-y-1 lg:col-span-1">
                         <Label className="text-[10px] text-muted-foreground">接口地址</Label>
                         <Input
                           aria-label={`端点 ${index + 1} 接口地址`}
                           value={card.base_url}
                           onChange={(e) => change(index, { base_url: e.target.value })}
-                          placeholder="https://…/v1"
+                          placeholder={
+                            KIND_OPTIONS.find((option) => option.value === card.kind)?.placeholder ??
+                            "https://…/v1"
+                          }
                           className="h-8 text-xs"
                         />
                       </div>
@@ -696,9 +827,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
       <div className="space-y-3 border-t border-border/60 pt-4">
         <div>
-          <h3 className="text-sm font-medium">五路模型分配</h3>
+          <h3 className="text-sm font-medium">模型分配</h3>
           <p className="mt-1 text-xs text-muted-foreground">
-            每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。
+            每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。立绘一路另可使用 ComfyUI 与 SD WebUI 端点，未绑定时不生成立绘，角色卡文字照常生成。
           </p>
         </div>
 
@@ -706,8 +837,10 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           <div className="space-y-2">
             {LANES.map((lane) => {
               const draft = lanes[lane.id];
-              const bound = (cards ?? []).find((card) => card.id === draft.endpointId);
+              const usable = (cards ?? []).filter((card) => laneAccepts(lane.id, card.kind));
+              const bound = usable.find((card) => card.id === draft.endpointId);
               const options = bound?.models ?? [];
+              const modelOptional = !!bound && !laneNeedsModel(lane.id, bound.kind);
               // 手机竖屏放不下一行五格：端点被截成半个字、模型名缩成小方块。
               // 窄屏改成「路名独占一行做标题，字段两两一行」；`sm:` 起恢复单行网格。
               const rowClass = lane.thinking
@@ -729,7 +862,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
                     >
                       <option value="">不使用</option>
-                      {(cards ?? []).map((card) => (
+                      {usable.map((card) => (
                         <option key={card.id || card.base_url} value={card.id}>
                           {card.name || card.base_url || "未命名端点"}
                         </option>
@@ -748,9 +881,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         placeholder={
                           draft.endpointId === ""
                             ? "未绑定端点"
-                            : options.length > 0
-                              ? "从列表选或手填"
-                              : "手填模型名"
+                            : modelOptional
+                              ? "可留空"
+                              : options.length > 0
+                                ? "从列表选或手填"
+                                : "手填模型名"
                         }
                         autoCapitalize="none"
                         autoCorrect="off"
@@ -758,8 +893,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         className="h-8 min-w-0 text-xs"
                       />
                       <LaneModelPicker
-                        lane={lane}
-                        cards={cards ?? []}
+                        label={lane.label}
+                        inputId={`lane-model-${lane.id}`}
+                        cards={usable}
                         endpointId={draft.endpointId}
                         model={draft.model}
                         onPick={(endpointId, model) => changeLane(lane.id, { endpointId, model })}

@@ -322,6 +322,17 @@ impl SqliteCharacterMemoryRepository {
                 "turn_privacy",
                 "DELETE FROM turn_privacy WHERE session = ?1",
             ),
+            //  v44：章节、章节记忆来源、世界背景。
+            (
+                "chapter_turns",
+                "DELETE FROM chapter_turns WHERE chapter IN (SELECT id FROM chapters WHERE session = ?1)",
+            ),
+            ("chapters", "DELETE FROM chapters WHERE session = ?1"),
+            (
+                "chapter_memories",
+                "DELETE FROM chapter_memories WHERE session = ?1",
+            ),
+            ("world_settings", "DELETE FROM world_settings WHERE session = ?1"),
         ] {
             out.other_rows += run(&tx, label, sql)?;
         }

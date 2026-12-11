@@ -129,6 +129,26 @@ impl SecretKey {
     pub(crate) fn expose(&self) -> &str {
         &self.inner
     }
+
+    /// `Bearer <key>` as an `Authorization` header value, marked sensitive.
+    ///
+    /// The one door through which a caller outside `dio_llm` can put this key
+    /// on a request (the portrait providers in `dio_app` talk to image services
+    /// with their own blocking client). It hands out a header, not a `&str`:
+    /// `HeaderValue::set_sensitive` keeps it out of `Debug` renders and HTTP/2
+    /// header compression tables, and there is still no `pub` way to print the
+    /// plaintext. `None` for an empty key — absent, the same rule as
+    /// [`Self::is_empty`] — or for a key with bytes no header can carry.
+    #[cfg(feature = "llm-http")]
+    pub fn bearer_header(&self) -> Option<reqwest::header::HeaderValue> {
+        if self.inner.is_empty() {
+            return None;
+        }
+        let mut value =
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {}", self.inner)).ok()?;
+        value.set_sensitive(true);
+        Some(value)
+    }
 }
 
 impl fmt::Debug for SecretKey {
@@ -567,6 +587,16 @@ mod tests {
     #[test]
     fn a_blank_credential_is_absent_rather_than_empty() {
         assert!(SecretKey::new("   ").is_empty());
+    }
+
+    #[cfg(feature = "llm-http")]
+    #[test]
+    fn the_bearer_header_is_sensitive_and_absent_for_a_blank_key() {
+        let header = SecretKey::new("sk-img").bearer_header().expect("header");
+        assert!(header.is_sensitive());
+        assert_eq!(header.to_str().expect("ascii"), "Bearer sk-img");
+        assert!(!format!("{header:?}").contains("sk-img"));
+        assert!(SecretKey::new("  ").bearer_header().is_none());
     }
 
     #[test]

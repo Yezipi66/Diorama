@@ -63,6 +63,9 @@ struct RawMemory {
     action: Option<String>,
     #[serde(default)]
     target: Option<String>,
+    /// 这条替换【已记录记忆】里的第几条（可选）。
+    #[serde(default)]
+    replaces: Option<usize>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -206,6 +209,7 @@ pub fn extraction(
             cites,
             action,
             target: memory.target,
+            replaces: memory.replaces,
             reason: memory.reason,
         });
     }
