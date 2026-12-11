@@ -1110,7 +1110,7 @@ impl SqliteCharacterMemoryRepository {
                 rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn { turn: turn.clone() },
                 other => bk(other),
             })?;
-        let rows = session_version_rows(&conn, &session)?;
+        let rows = session_version_rows(&conn, &session, true)?;
         let groups = version_groups(&rows);
         let Some(group) = groups.into_iter().find(|g| g.iter().any(|r| r.id == turn.as_str())) else {
             return Ok(Vec::new());
@@ -1131,7 +1131,7 @@ impl SqliteCharacterMemoryRepository {
     /// 按写入先后。
     pub fn version_positions(&self, session: &SessionId) -> TranscriptResult<HashMap<String, (usize, usize)>> {
         let conn = self.conn().map_err(bk)?;
-        let rows = session_version_rows(&conn, session.as_str())?;
+        let rows = session_version_rows(&conn, session.as_str(), true)?;
         let mut out = HashMap::new();
         for group in version_groups(&rows) {
             if group.len() < 2 {
@@ -1178,7 +1178,7 @@ impl SqliteCharacterMemoryRepository {
                 rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn { turn: target.clone() },
                 other => bk(other),
             })?;
-        let rows = session_version_rows(&tx, &session)?;
+        let rows = session_version_rows(&tx, &session, true)?;
         let group = version_groups(&rows)
             .into_iter()
             .find(|g| g.iter().any(|r| r.id == target.as_str()))
@@ -1253,7 +1253,31 @@ pub(super) struct VersionRow {
 }
 
 /// 一个故事的全部行（含旧版本），按写入先后。
-pub(super) fn session_version_rows(conn: &rusqlite::Connection, session: &str) -> TranscriptResult<Vec<VersionRow>> {
+/// `edits_only`：读「版本」（‹ n/m ›）时只连手改那几环；读「这一句现在是哪一行」
+/// （章节引用跟着走）时整条顶替链都要连。
+pub(super) fn session_version_rows(
+    conn: &rusqlite::Connection,
+    session: &str,
+    edits_only: bool,
+) -> TranscriptResult<Vec<VersionRow>> {
+    if !edits_only {
+        let mut stmt = conn
+            .prepare("SELECT id, body, seq, superseded_by FROM turns WHERE session = ?1 ORDER BY rowid")
+            .map_err(bk)?;
+        let rows = stmt
+            .query_map(params![session], |row| {
+                Ok(VersionRow {
+                    id: row.get(0)?,
+                    body: row.get(1)?,
+                    seq: row.get(2)?,
+                    superseded_by: row.get(3)?,
+                })
+            })
+            .map_err(bk)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(bk)?;
+        return Ok(rows);
+    }
     //  只把记过的那一环当成版本链：没记的 `superseded_by` 读成空串（不连）。
     //  `current` 照旧按原列判断，下面用 `superseded_by` 的地方只是连边。
     let mut stmt = conn

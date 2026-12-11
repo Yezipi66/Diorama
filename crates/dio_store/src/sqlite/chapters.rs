@@ -153,7 +153,7 @@ struct Resolver {
 
 impl Resolver {
     fn load(conn: &rusqlite::Connection, session: &str) -> Result<Self, StoreError> {
-        let rows = session_version_rows(conn, session).map_err(se)?;
+        let rows = session_version_rows(conn, session, false).map_err(se)?;
         let mut current_of = HashMap::new();
         for group in version_groups(&rows) {
             let current = group
