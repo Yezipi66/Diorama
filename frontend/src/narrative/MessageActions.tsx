@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ListChecks, Pencil, RotateCcw } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, ListChecks, Pencil } from "lucide-react";
 
 /**
  * 长按一条消息之后的东西：菜单、版本切换、多选勾。
@@ -84,11 +84,10 @@ export function useLongPress(onOpen: (point: MenuPoint) => void, enabled = true)
 
 export interface MessageMenuProps {
   point: MenuPoint;
-  canRegenerate: boolean;
   canEdit: boolean;
   onCopy: () => void;
+  /** 编辑：手改文字，角色的话还能让模型重写（同一个面板，作者 2026-12-12）。 */
   onEdit: () => void;
-  onRegenerate: () => void;
   onSelect: () => void;
   onClose: () => void;
 }
@@ -96,11 +95,9 @@ export interface MessageMenuProps {
 /** 菜单本体：贴着按下的位置，靠屏幕边时往里收。 */
 export function MessageMenu({
   point,
-  canRegenerate,
   canEdit,
   onCopy,
   onEdit,
-  onRegenerate,
   onSelect,
   onClose,
 }: MessageMenuProps) {
@@ -116,7 +113,7 @@ export function MessageMenu({
   }, [onClose]);
 
   const width = 168;
-  const height = (canRegenerate ? 4 : 3) * 44 + 8;
+  const height = 3 * 44 + 8;
   const left = Math.max(8, Math.min(point.x, window.innerWidth - width - 8));
   const top = Math.max(8, Math.min(point.y, window.innerHeight - height - 8));
 
@@ -156,7 +153,6 @@ export function MessageMenu({
       >
         {item("复制", <Copy className="h-4 w-4" />, onCopy)}
         {item("编辑", <Pencil className="h-4 w-4" />, onEdit, !canEdit)}
-        {canRegenerate ? item("重新生成", <RotateCcw className="h-4 w-4" />, onRegenerate) : null}
         {item("多选", <ListChecks className="h-4 w-4" />, onSelect)}
       </div>
     </>

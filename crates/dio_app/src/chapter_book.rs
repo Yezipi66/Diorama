@@ -201,7 +201,15 @@ pub fn save_unified(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            let key = format!("chapter_unified/1:{}:{chapter}:{}:{nanos}", session.as_str(), character.as_str());
+            //  时钟在有的机器上是粗粒度的：同一刻连写两次（删了马上重写）会撞同一个
+            //  键，存储层按「同键不同内容」拒掉。进程内再加一个序号。
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let key = format!(
+                "chapter_unified/1:{}:{chapter}:{}:{nanos}:{seq}",
+                session.as_str(),
+                character.as_str()
+            );
             let source = SourceRef::new(session.clone(), OutputAttemptId::new(key.clone()), character.clone());
             let write = ForceWrite::new(scope, content, WriteAuthority::SlashCommand, vec![source]);
             let result = repo

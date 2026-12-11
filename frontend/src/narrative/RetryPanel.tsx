@@ -12,6 +12,7 @@ import {
 } from "../components/ui/dialog";
 import { Textarea } from "../components/ui/textarea";
 import {
+  editLineText,
   getSettings,
   replaceReplyText,
   replyCandidates,
@@ -47,6 +48,10 @@ export interface RetryTarget {
   speaker: string;
   /** 现在这一句。 */
   text: string;
+  /**
+   * 谁说的。玩家的话只能手改（模型候选是替角色写的）；缺省按角色算。
+   */
+  role?: "user" | "character";
 }
 
 export interface RetryPanelProps {
@@ -60,7 +65,9 @@ export interface RetryPanelProps {
 export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPanelProps) {
   const [candidates, setCandidates] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [custom, setCustom] = useState("");
+  //  手改的文字，打开时就是现在这一句 —— 改两个字不用从头打。
+  const [custom, setCustom] = useState(target.text);
+  const isCharacter = target.role !== "user";
   const [busy, setBusy] = useState<"idle" | "loading" | "replacing">("idle");
   const [refreshing, setRefreshing] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +79,8 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
       try {
         const next = await replyCandidates(sessionId, target.turnId, count);
         setCandidates(next);
-        setSelected(next.length > 0 ? 0 : null);
+        //  不预选：打开时「保存」对应的是手改，挑候选要玩家自己点。
+        setSelected(null);
       } catch (e) {
         setError(`生成失败：${String(e)}`);
         setCandidates([]);
@@ -91,7 +99,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
       try {
         const settings = await getSettings();
         if (cancelled) return;
-        if (settings.reply_autogen && settings.reply_candidates > 0) {
+        if (isCharacter && settings.reply_autogen && settings.reply_candidates > 0) {
           await generate();
         } else {
           setCandidates([]);
@@ -103,7 +111,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
     return () => {
       cancelled = true;
     };
-  }, [generate]);
+  }, [generate, isCharacter]);
 
   const refresh = async (index: number) => {
     setRefreshing(index);
@@ -128,50 +136,68 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
     }
   };
 
+  const edited = custom.trim() !== "" && custom.trim() !== target.text.trim();
+  const picked = selected !== null ? candidates?.[selected] : undefined;
+
+  /**
+   * 两条路，落库不同（作者 2026-12-12）：
+   * - 挑一句模型候选 = 重新生成：直接顶替，不留版本；
+   * - 手改文字 = 编辑：原文字留作上一版，‹ n/m › 能切回去。
+   */
   const apply = async () => {
-    const text = custom.trim() !== "" ? custom.trim() : (selected !== null ? candidates?.[selected] : undefined);
-    if (!text) {
-      setError("尚未选择候选，也没有填写自定义台词。");
+    if (!picked && !edited) {
+      setError("没有改动：挑一句候选，或者改一改文字。");
       return;
     }
     setBusy("replacing");
     setError(null);
     try {
-      const report = await replaceReplyText(sessionId, target.turnId, text);
+      const report = picked
+        ? await replaceReplyText(sessionId, target.turnId, picked)
+        : await editLineText(sessionId, target.turnId, custom.trim());
       onReplaced(report);
-      toast.success(describeReport(report));
+      toast.success(picked ? describeReport(report) : `${describeReport(report).replace("已替换台词。", "已修改，原文字留作上一版。")}`);
       onClose();
     } catch (e) {
-      setError(`替换失败：${String(e)}`);
+      setError(`保存失败：${String(e)}`);
     } finally {
       setBusy("idle");
     }
   };
 
-  const canApply =
-    busy === "idle" && (custom.trim() !== "" || (selected !== null && Boolean(candidates?.[selected])));
+  const canApply = busy === "idle" && (Boolean(picked) || edited);
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogContent className="grid max-h-[calc(85dvh-var(--ime-bottom))] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-h-[calc(85dvh-var(--ime-bottom))] sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle>修改这句台词</DialogTitle>
+          <DialogTitle>编辑「{target.speaker}」的发言</DialogTitle>
           <DialogDescription>
-            替换「{target.speaker}」的一句台词。发言位置与所属用户回合都不变；依赖该台词、尚未开始的后台任务取消。
+            {isCharacter
+              ? "手改文字会把原文字留作上一版；挑模型候选是重新生成，直接顶替。位置与回合都不变，之后的发言不重新生成。"
+              : "手改文字，原文字留作上一版。位置与回合都不变，之后的发言不重新生成。"}
           </DialogDescription>
         </DialogHeader>
 
         <div data-slot="rewrite-body" className="min-h-0 space-y-3 overflow-y-auto pr-1">
           <div>
-            <p className="text-[11px] text-muted-foreground">当前台词</p>
-            <p className="mt-1 rounded-md border border-border/60 bg-muted/30 px-3 py-2 font-serif text-sm text-muted-foreground">
-              {target.text}
-            </p>
+            <p className="text-[11px] text-muted-foreground">文字</p>
+            <Textarea
+              aria-label="发言内容"
+              value={custom}
+              onChange={(e) => {
+                setCustom(e.target.value);
+                setSelected(null);
+              }}
+              rows={4}
+              className="mt-1 max-h-[40dvh] font-serif text-sm"
+            />
           </div>
 
+          {isCharacter ? (
           <div>
             <div className="flex items-center justify-between">
-              <p className="text-[11px] text-muted-foreground">候选</p>
+              <p className="text-[11px] text-muted-foreground">让模型重写（挑一句即重新生成）</p>
               <Button
                 type="button"
                 size="sm"
@@ -200,10 +226,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
                   <li key={`${index}-${text}`} className="flex items-start gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelected(index);
-                        setCustom("");
-                      }}
+                      onClick={() => setSelected(selected === index ? null : index)}
                       aria-pressed={selected === index}
                       className={`min-w-0 flex-1 rounded-md border px-3 py-2 text-left font-serif text-sm transition-colors ${
                         selected === index
@@ -234,19 +257,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
             )}
           </div>
 
-          <div>
-            <p className="text-[11px] text-muted-foreground">自定义台词</p>
-            <Textarea
-              value={custom}
-              onChange={(e) => {
-                setCustom(e.target.value);
-                if (e.target.value.trim() !== "") setSelected(null);
-              }}
-              rows={2}
-              placeholder="填写替换后的台词"
-              className="mt-1 font-serif text-sm"
-            />
-          </div>
+          ) : null}
 
           {error ? (
             <p role="alert" className="text-xs text-destructive">
@@ -260,7 +271,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
             关闭
           </Button>
           <Button type="button" onClick={() => void apply()} disabled={!canApply}>
-            {busy === "replacing" ? "替换中…" : "替换"}
+            {busy === "replacing" ? "保存中…" : picked ? "用这句" : "保存"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -5,6 +5,7 @@ import { RetryPanel } from "./RetryPanel";
 const getSettings = vi.fn();
 const replyCandidates = vi.fn();
 const replaceReplyText = vi.fn();
+const editLineText = vi.fn();
 
 vi.mock("../api", () => ({
   getSettings: () => getSettings(),
@@ -12,6 +13,7 @@ vi.mock("../api", () => ({
     replyCandidates(sessionId, turnId, count),
   replaceReplyText: (sessionId: string, turnId: string, text: string) =>
     replaceReplyText(sessionId, turnId, text),
+  editLineText: (sessionId: string, turnId: string, text: string) => editLineText(sessionId, turnId, text),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
@@ -35,6 +37,8 @@ beforeEach(() => {
   replyCandidates.mockResolvedValue(["我没事，真的。", "只是有点累。", "先走吧。"]);
   replaceReplyText.mockReset();
   replaceReplyText.mockResolvedValue({ cancelled: 1, kept: 1 });
+  editLineText.mockReset();
+  editLineText.mockResolvedValue({ cancelled: 0, kept: 0 });
 });
 
 describe("修改这句台词的面板", () => {
@@ -67,30 +71,45 @@ describe("修改这句台词的面板", () => {
     expect(replyCandidates).not.toHaveBeenCalled();
   });
 
-  it("选一条再点替换：交出去的是那一句", async () => {
+  it("挑一条候选 = 重新生成：走顶替那条路", async () => {
     const { onReplaced, onClose } = mount();
     await waitFor(() => expect(screen.getByText("只是有点累。")).toBeTruthy());
 
     fireEvent.click(screen.getByText("只是有点累。"));
-    fireEvent.click(screen.getByRole("button", { name: "替换" }));
+    fireEvent.click(screen.getByRole("button", { name: "用这句" }));
 
     await waitFor(() => expect(replaceReplyText).toHaveBeenCalledWith("s1", "t7", "只是有点累。"));
     await waitFor(() => expect(onReplaced).toHaveBeenCalledWith({ cancelled: 1, kept: 1 }));
+    expect(editLineText).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("自己写的那句优先于选中的候选", async () => {
+  it("手改文字 = 编辑：走留版本那条路，改字会清掉选中的候选", async () => {
     mount();
     await waitFor(() => expect(screen.getByText("只是有点累。")).toBeTruthy());
+    const box = screen.getByLabelText("发言内容") as HTMLTextAreaElement;
+    expect(box.value).toBe("我没事。");
 
-    // 先选中一条，再写字 —— 写字应当把选中清掉，交出去的是手写的那句。
     fireEvent.click(screen.getByText("只是有点累。"));
-    fireEvent.change(screen.getByPlaceholderText("填写替换后的台词"), {
-      target: { value: "别担心。" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "替换" }));
+    fireEvent.change(box, { target: { value: "别担心。" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
-    await waitFor(() => expect(replaceReplyText).toHaveBeenCalledWith("s1", "t7", "别担心。"));
+    await waitFor(() => expect(editLineText).toHaveBeenCalledWith("s1", "t7", "别担心。"));
+    expect(replaceReplyText).not.toHaveBeenCalled();
+  });
+
+  it("玩家的话只有手改，不要候选", async () => {
+    render(
+      <RetryPanel
+        sessionId="s1"
+        target={{ ...TARGET, speaker: "我", role: "user" }}
+        onClose={vi.fn()}
+        onReplaced={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(getSettings).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: /生成候选/ })).toBeNull();
+    expect(replyCandidates).not.toHaveBeenCalled();
   });
 
   it("刷新只换那一条，别的不动", async () => {
@@ -108,12 +127,13 @@ describe("修改这句台词的面板", () => {
     expect(screen.queryByText("只是有点累。")).toBeNull();
   });
 
-  it("替换失败时留在面板上并说明原因", async () => {
+  it("保存失败时留在面板上并说明原因", async () => {
     replaceReplyText.mockRejectedValue("这句话已经被替换过一次");
     const { onClose } = mount();
     await waitFor(() => expect(screen.getByText("我没事，真的。")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: "替换" }));
+    fireEvent.click(screen.getByText("我没事，真的。"));
+    fireEvent.click(screen.getByRole("button", { name: "用这句" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("这句话已经被替换过一次"),
     );
@@ -135,13 +155,14 @@ describe("修改这句台词的面板", () => {
     expect(body.className).toContain("overflow-y-auto");
   });
 
-  it("没有候选也没有手写时不发替换请求", async () => {
+  it("没挑候选、文字也没改时不发请求", async () => {
     getSettings.mockResolvedValue(baseSettings({ reply_autogen: false }));
     mount();
     await waitFor(() => expect(screen.getByText(/暂无候选/)).toBeTruthy());
-    const button = screen.getByRole("button", { name: "替换" }) as HTMLButtonElement;
+    const button = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     expect(replaceReplyText).not.toHaveBeenCalled();
+    expect(editLineText).not.toHaveBeenCalled();
   });
 });

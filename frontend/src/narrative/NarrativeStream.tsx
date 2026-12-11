@@ -16,10 +16,7 @@ import { copyText, MessageMenu, type MenuPoint } from "./MessageActions";
 import type { MessageActionHooks } from "./TurnGroup";
 import type { Message } from "../types/Message";
 import {
-  editLineText,
   getWorldBackground,
-  replaceReplyText,
-  replyCandidates,
   switchTurnVersion,
   turnVersions,
   WORLD_BACKGROUND_CHANGED,
@@ -29,15 +26,6 @@ import type { ChapterDto } from "../api";
 import { rosterName } from "../utils/roster";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
-import { Textarea } from "../components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../components/ui/dialog";
 import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
@@ -188,22 +176,12 @@ export function NarrativeStream({
 
   // ── 长按菜单、多选、版本 ──
   const [menu, setMenu] = useState<{ message: Message; point: MenuPoint } | null>(null);
-  const [editing, setEditing] = useState<Message | null>(null);
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
   // 「选择到这里」：锚点 = 最近一次点选的那条。
   const [anchor, setAnchor] = useState<string | null>(null);
   const [hint, setHint] = useState<RangeHint | null>(null);
   const scrollBoxRef = useRef<HTMLDivElement>(null);
-
-  // 「重新生成」只给最近的那一句（作者 2026-12-11）。
-  const latest = useMemo(() => {
-    for (let i = stream.messages.length - 1; i >= 0; i -= 1) {
-      const message = stream.messages[i];
-      if (message.role !== "system") return message;
-    }
-    return null;
-  }, [stream.messages]);
 
   const speakerLabel = (m: Message) =>
     m.role === "user" ? (userEntry ? rosterName(userEntry[1]) : "用户") : m.characterName ? rosterName(m.characterName) : "角色";
@@ -217,28 +195,6 @@ export function NarrativeStream({
     } catch (e) {
       toast.error(`复制失败：${String(e)}`);
     }
-  };
-
-  const regenerate = async (m: Message) => {
-    if (!sessionId || !m.turn_id) return;
-    if (m.role === "user") {
-      // 最近一句是用户的话（没拿到回复）：原样重跑，用户那句话不变。
-      void stream.runCommand("/retry");
-      return;
-    }
-    // 只重新生成这一句：前面的话一句不动，旧文字留作一个版本。
-    const turnId = m.turn_id;
-    const work = (async () => {
-      const [line] = await replyCandidates(sessionId, turnId, 1);
-      if (!line) throw new Error("模型没有给出新的台词");
-      await replaceReplyText(sessionId, turnId, line);
-      await stream.reload();
-    })();
-    toast.promise(work, {
-      loading: "正在重新生成…",
-      success: "已重新生成，旧文字留作上一版",
-      error: (e) => `重新生成失败：${String(e)}`,
-    });
   };
 
   const switchVersion = async (m: Message, step: -1 | 1) => {
@@ -491,10 +447,13 @@ export function NarrativeStream({
         <MessageMenu
           point={menu.point}
           canEdit={!stream.generating && (menu.message.role === "user" || menu.message.role === "character")}
-          canRegenerate={canReplay && latest?.id === menu.message.id}
           onCopy={() => void copyMessages([menu.message])}
-          onEdit={() => setEditing(menu.message)}
-          onRegenerate={() => void regenerate(menu.message)}
+          onEdit={() => {
+            const m = menu.message;
+            if (!m.turn_id) return;
+            //  编辑与重新生成合成一个入口，复用「重写最后一句」那个面板。
+            setRetryTarget({ turnId: m.turn_id, speaker: speakerLabel(m), text: m.text, role: m.role === "user" ? "user" : "character" });
+          }}
           onSelect={() => {
             setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []));
             setAnchor(menu.message.turn_id ?? null);
@@ -503,19 +462,6 @@ export function NarrativeStream({
         />
       ) : null}
 
-      {editing && sessionId && editing.turn_id ? (
-        <EditLineDialog
-          speaker={speakerLabel(editing)}
-          text={editing.text}
-          onClose={() => setEditing(null)}
-          onSave={async (text) => {
-            await editLineText(sessionId, editing.turn_id as string, text);
-            setEditing(null);
-            await stream.reload();
-            toast.success("已修改，原文字留作上一版");
-          }}
-        />
-      ) : null}
 
       {selected ? (
         <div
@@ -647,7 +593,7 @@ export function ReplayActions({
         title={
           unanswered
             ? "重新生成回复：最近一次没有拿到回复，用同一句话再要一次"
-            : "修改这句台词：生成几句候选，选一句替换（用户回合不变）"
+            : "修改这句台词：手改文字，或挑一句模型候选重新生成（用户回合不变）"
         }
         onClick={onRewrite}
         disabled={!rewriteEnabled}
@@ -656,61 +602,5 @@ export function ReplayActions({
         <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
       </button>
     </div>
-  );
-}
-
-/** 长按菜单「编辑」：只改文字，之后的发言不重新生成。 */
-function EditLineDialog({
-  speaker,
-  text,
-  onClose,
-  onSave,
-}: {
-  speaker: string;
-  text: string;
-  onClose: () => void;
-  onSave: (text: string) => Promise<void>;
-}) {
-  const [value, setValue] = useState(text);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const unchanged = value.trim() === text.trim() || value.trim() === "";
-  return (
-    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>编辑{speaker}的发言</DialogTitle>
-          <DialogDescription>只改文字，之后的发言不会重新生成。原文字留作上一版，随时可以切回。</DialogDescription>
-        </DialogHeader>
-        <Textarea
-          aria-label="发言内容"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          rows={6}
-          className="max-h-[50dvh]"
-        />
-        {error ? <p className="text-xs text-destructive">{error}</p> : null}
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose} disabled={saving}>
-            取消
-          </Button>
-          <Button
-            disabled={unchanged || saving}
-            onClick={async () => {
-              setSaving(true);
-              setError(null);
-              try {
-                await onSave(value.trim());
-              } catch (e) {
-                setError(`保存失败：${String(e)}`);
-                setSaving(false);
-              }
-            }}
-          >
-            保存
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

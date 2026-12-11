@@ -544,10 +544,36 @@ impl SqliteCharacterMemoryRepository {
     /// 这里让新行**沿用被替换那一行的全部坐标**：换的是「他当时说了什么」，
     /// 不是「这件事发生在第几轮、哪一场、哪一段」。版本链照旧保留
     /// （旧行 `superseded_by` 指向新行），`seq` 从旧行手里接过同一个位置。
+    ///
+    /// # 版本
+    ///
+    /// 这条路**不留版本**（重新生成、挑一句模型候选）：新行顶替旧行在版本串里的
+    /// 位置，旧行退出版本串。手改文字要留版本，走 [`Self::edit_turn_text_in_place`]。
     pub fn replace_turn_text_in_place(
         &mut self,
         new_text: &str,
         replaces: &TurnId,
+    ) -> TranscriptResult<TurnId> {
+        self.replace_turn_text_inner(new_text, replaces, false)
+    }
+
+    /// 手改一句话的文字：同 [`Self::replace_turn_text_in_place`]，但旧文字留作
+    /// 一个版本（`turn_version_links` 记下这一环），界面上能「‹ n/m ›」切回去。
+    ///
+    /// 只有手改留版本 —— 作者 2026-12-12：重发、重新生成不该出现翻页。
+    pub fn edit_turn_text_in_place(
+        &mut self,
+        new_text: &str,
+        replaces: &TurnId,
+    ) -> TranscriptResult<TurnId> {
+        self.replace_turn_text_inner(new_text, replaces, true)
+    }
+
+    fn replace_turn_text_inner(
+        &mut self,
+        new_text: &str,
+        replaces: &TurnId,
+        keep_version: bool,
     ) -> TranscriptResult<TurnId> {
         let mut conn = self.conn().map_err(bk)?;
         let tx = conn
@@ -630,12 +656,35 @@ impl SqliteCharacterMemoryRepository {
         // 3. 换的是文案，不是那句话：图跟着走到新行上。
         super::attachments::copy_rows(&tx, replaces, &id).map_err(bk)?;
 
-        // 4. 旧行指向新行 —— 版本链在，位置也在。
+        // 4. 旧行指向新行 —— 位置交接在这一步。
         tx.execute(
             "UPDATE turns SET superseded_by = ?2 WHERE id = ?1",
             params![replaces.as_str(), id.as_str()],
         )
         .map_err(bk)?;
+
+        // 5. 版本串。
+        if keep_version {
+            // 手改：旧行成为一个版本。
+            tx.execute(
+                "INSERT OR REPLACE INTO turn_version_links (old, new) VALUES (?1, ?2)",
+                params![replaces.as_str(), id.as_str()],
+            )
+            .map_err(bk)?;
+        } else {
+            // 顶替：原来指向旧行的版本改指新行，旧行本身不进版本串。
+            tx.execute(
+                "UPDATE turns SET superseded_by = ?2 WHERE superseded_by = ?1 \
+                 AND id IN (SELECT old FROM turn_version_links WHERE new = ?1)",
+                params![replaces.as_str(), id.as_str()],
+            )
+            .map_err(bk)?;
+            tx.execute(
+                "UPDATE turn_version_links SET new = ?2 WHERE new = ?1",
+                params![replaces.as_str(), id.as_str()],
+            )
+            .map_err(bk)?;
+        }
 
         tx.commit().map_err(bk)?;
         Ok(id)
@@ -1037,9 +1086,11 @@ impl SqliteCharacterMemoryRepository {
     ///
     /// # 版本怎么认
     ///
-    /// 改一句台词（[`Self::replace_turn_text_in_place`]）、`/retry`、`/edit`
-    /// 都不删旧行：旧行 `superseded_by` 指向新行。所以「同一句话的版本」就是
-    /// 沿 `superseded_by` 连起来的那一串行 —— 顺着指过去、反着指回来都算。
+    /// 只有**手改**（[`Self::edit_turn_text_in_place`]）留版本：它在
+    /// `turn_version_links` 里记下「旧行 → 新行」。`/retry`、重新生成、挑候选
+    /// 也让旧行 `superseded_by` 指向新行，但那是顶替，不是版本（作者 2026-12-12：
+    /// 重发两遍不该出现 3/3）。所以「同一句话的版本」是沿**记过的**
+    /// `superseded_by` 连起来的那一串行。
     ///
     /// `superseded_by` 里写的不是行 id 而是标记（`deleted`、`regenerated`、
     /// `/retry` 撤回整轮时的标记）的，那是**撤回**不是**换版**：没有一个新版本
@@ -1163,6 +1214,11 @@ impl SqliteCharacterMemoryRepository {
             params![current.id, chosen.id],
         )
         .map_err(bk)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO turn_version_links (old, new) VALUES (?1, ?2)",
+            params![current.id, chosen.id],
+        )
+        .map_err(bk)?;
         //  4. 「没人回答」的标记跟着走。
         tx.execute(
             "UPDATE unanswered_user_turns SET turn_id = ?2 WHERE turn_id = ?1",
@@ -1198,8 +1254,17 @@ pub(super) struct VersionRow {
 
 /// 一个故事的全部行（含旧版本），按写入先后。
 pub(super) fn session_version_rows(conn: &rusqlite::Connection, session: &str) -> TranscriptResult<Vec<VersionRow>> {
+    //  只把记过的那一环当成版本链：没记的 `superseded_by` 读成空串（不连）。
+    //  `current` 照旧按原列判断，下面用 `superseded_by` 的地方只是连边。
     let mut stmt = conn
-        .prepare("SELECT id, body, seq, superseded_by FROM turns WHERE session = ?1 ORDER BY rowid")
+        .prepare(
+            "SELECT t.id, t.body, t.seq, \
+                    CASE WHEN t.superseded_by = '' THEN '' \
+                         WHEN EXISTS (SELECT 1 FROM turn_version_links l \
+                                      WHERE l.old = t.id AND l.new = t.superseded_by) \
+                         THEN t.superseded_by ELSE '-' END \
+             FROM turns t WHERE t.session = ?1 ORDER BY t.rowid",
+        )
         .map_err(bk)?;
     let rows = stmt
         .query_map(params![session], |row| {
