@@ -105,7 +105,7 @@ fn an_edited_line_stays_in_its_chapter_and_marks_it_changed() {
     let before = r.list_chapters(&session()).expect("list");
     assert!(!before[0].summary_stale && !before[0].memory_stale);
 
-    let v2 = r.replace_turn_text_in_place("二（改）", &t[1]).expect("edit");
+    let v2 = r.edit_turn_text_in_place("二（改）", &t[1]).expect("edit");
     let after = r.list_chapters(&session()).expect("list");
     assert_eq!(after[0].turns, vec![t[0].clone(), v2.clone()], "引用跟着新版本走");
     assert!(after[0].summary_stale && after[0].memory_stale);
