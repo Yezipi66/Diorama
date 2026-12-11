@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ElapsedText } from "../components/wait/ElapsedText";
 import { Loader2, Sparkles } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Label } from "../components/ui/label";
@@ -265,7 +266,7 @@ export function WorldPlanForm({
         {busy ? (
           <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
             <Loader2 className="size-3 animate-spin" />
-            正在生成世界方案，可能需要几十秒
+            正在生成世界方案，可能需要几十秒 · <ElapsedText />
           </span>
         ) : null}
         <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={busy}>

@@ -170,6 +170,20 @@ describe("Composer 的「帮我回复」", () => {
     ).toBeTruthy();
   });
 
+  it("等待时先摆三张转圈的占位，句子到了原位替换", async () => {
+    let resolve: (lines: string[]) => void = () => {};
+    const onDraft = vi.fn(() => new Promise<string[]>((r) => (resolve = r)));
+    render(<Composer onSend={async () => {}} onDraft={onDraft} />);
+    await act(async () => {
+      fireEvent.click(bulb()!);
+    });
+    expect(screen.getAllByTestId("idea-pending")).toHaveLength(3);
+    expect(screen.queryByTestId("idea-card")).toBeNull();
+    await act(async () => resolve(["一", "二", "三"]));
+    expect(screen.queryByTestId("idea-pending")).toBeNull();
+    expect(screen.getAllByTestId("idea-card")).toHaveLength(3);
+  });
+
   it("点了摆出灵感卡片，点一张填进输入框", async () => {
     const onDraft = vi.fn(async () => ["我跟你一起走。", "你先说清楚。", "转身离开"]);
     render(<Composer onSend={async () => {}} onDraft={onDraft} />);

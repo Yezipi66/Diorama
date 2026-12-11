@@ -27,6 +27,18 @@ import { phaseView, type PhaseView } from "./phase";
 export const WORLD_CHANGING_DONE_SUFFIX = "（已结算）";
 
 /**
+ * 与后端 `dio_app::chat::WORLD_CHANGED_PREFIX` 同一字面值：结算落地且世界确实
+ * 变了时的那一行（「⟡ 世界变化：林夏 受伤」）。
+ */
+export const WORLD_CHANGED_PREFIX = "⟡ 世界变化：";
+
+/** 世界变化回执停留多久（毫秒）。 */
+export const WORLD_CHANGED_LINGER_MS = 8000;
+
+/** 与后端 `WORLD_CHANGING_NOTE` 同一字面值：结算进行中的那一行。 */
+export const WORLD_CHANGING_NOTE = "…世界正在变化...";
+
+/**
  * 「对话历史变了」的标记 —— 撤回 / 重发 / 改写之后后端发的那条 note。
  *
  * 与后端 `dio_app::chat::HISTORY_CHANGED_NOTE` **同一字面值**（两边各自
@@ -243,6 +255,17 @@ export function useNarrativeStream(
         next.set(text, text);
         return next;
       });
+      //  「世界变化：林夏 受伤」是一次落地的回执，不是持续状态：停留几秒后自己淡出。
+      if (text.startsWith(WORLD_CHANGED_PREFIX)) {
+        setTimeout(() => {
+          setRuntimeNoteMap((prev) => {
+            if (!prev.has(text)) return prev;
+            const next = new Map(prev);
+            next.delete(text);
+            return next;
+          });
+        }, WORLD_CHANGED_LINGER_MS);
+      }
     },
     [reload],
   );

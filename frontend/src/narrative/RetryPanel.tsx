@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
@@ -11,12 +11,16 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { Textarea } from "../components/ui/textarea";
+import { PendingLines } from "../components/wait/PendingLines";
 import {
   editLineText,
   getSettings,
   replaceReplyText,
   replyCandidates,
   type ReplaceReplyReportDto,
+  cancelLlmCall,
+  isCancelled,
+  newCallId,
 } from "../api";
 
 /**
@@ -72,19 +76,34 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
   const [refreshing, setRefreshing] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  //  将要拿到几句：占位卡按它摆。设置读到之前先按 3。
+  const [expected, setExpected] = useState(3);
+  //  进行中的那次调用。面板关掉时作废它：结果回来也没人看了。
+  const liveCall = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      if (liveCall.current) void cancelLlmCall(liveCall.current).catch(() => {});
+    },
+    [],
+  );
+
   const generate = useCallback(
     async (count?: number) => {
       setBusy("loading");
       setError(null);
+      const callId = newCallId();
+      liveCall.current = callId;
       try {
-        const next = await replyCandidates(sessionId, target.turnId, count);
+        const next = await replyCandidates(sessionId, target.turnId, count, callId);
         setCandidates(next);
         //  不预选：打开时「保存」对应的是手改，挑候选要玩家自己点。
         setSelected(null);
       } catch (e) {
+        if (isCancelled(e)) return;
         setError(`生成失败：${String(e)}`);
         setCandidates([]);
       } finally {
+        if (liveCall.current === callId) liveCall.current = null;
         setBusy("idle");
       }
     },
@@ -99,6 +118,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
       try {
         const settings = await getSettings();
         if (cancelled) return;
+        if (settings.reply_candidates > 0) setExpected(settings.reply_candidates);
         if (isCharacter && settings.reply_autogen && settings.reply_candidates > 0) {
           await generate();
         } else {
@@ -118,7 +138,9 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
     setError(null);
     try {
       // 一次只要一条：刷新是「这一条不满意，换一条」，不是「整组重来」。
-      const [one] = await replyCandidates(sessionId, target.turnId, 1);
+      const callId = newCallId();
+      liveCall.current = callId;
+      const [one] = await replyCandidates(sessionId, target.turnId, 1, callId);
       if (!one) {
         setError("未取得新的候选。");
         return;
@@ -130,8 +152,10 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
       });
       setSelected(index);
     } catch (e) {
+      if (isCancelled(e)) return;
       setError(`重新生成失败：${String(e)}`);
     } finally {
+      liveCall.current = null;
       setRefreshing(null);
     }
   };
@@ -215,7 +239,9 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
             </div>
 
             {busy === "loading" ? (
-              <p className="mt-2 text-xs text-muted-foreground">正在生成。</p>
+              <div className="mt-2">
+                <PendingLines count={expected} testId="candidate-pending" />
+              </div>
             ) : (candidates ?? []).length === 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">
                 暂无候选。点「生成候选」发起一次模型调用。
@@ -234,7 +260,15 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
                           : "border-border/60 text-muted-foreground hover:bg-accent"
                       }`}
                     >
-                      {text}
+                      {refreshing === index ? (
+                        <span
+                          data-testid="candidate-refreshing"
+                          className="dio-shimmer my-1 block h-3 w-4/5 rounded"
+                          aria-label="正在重新生成"
+                        />
+                      ) : (
+                        text
+                      )}
                     </button>
                     <Button
                       type="button"

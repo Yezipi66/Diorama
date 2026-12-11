@@ -95,7 +95,7 @@ describe("从向导进来的初始动作", () => {
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
     await waitFor(() =>
-      expect(requestCardGeneration).toHaveBeenCalledWith("/cards", "沉默的老人", "major", "灯塔看守", undefined),
+      expect(requestCardGeneration).toHaveBeenCalledWith("/cards", "沉默的老人", "major", "灯塔看守", undefined, expect.any(String)),
     );
   });
 

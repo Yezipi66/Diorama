@@ -140,6 +140,8 @@ export function TurnGroup({
                   <MessageShell message={m} actions={actions}>
                   <NarrativeMessage
                     text={m.text}
+                    messageId={m.id}
+                    typewriter={m.id.startsWith("live_")}
                     characterName={m.characterName ?? null}
                     speakerId={speakerId}
                     position={speakerId ? positions?.[speakerId] ?? null : null}

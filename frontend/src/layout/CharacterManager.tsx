@@ -36,12 +36,16 @@ import {
   getRoleWorld,
   type CardProposalDto,
   type RuntimeStateDto,
+  cancelLlmCall,
+  isCancelled,
+  newCallId,
 } from "../api";
 import type { CharacterCardData } from "../character/types";
 import type { CharacterSummaryDto, SessionRosterEntryDto } from "../api";
 import { CARD_FIELDS, DASH } from "../character/types";
 import { AutoTextarea, CardFieldRow } from "../character/CardFieldRow";
-import { explainGenerationError, GeneratingProgress } from "../character/generationFeedback";
+import { explainGenerationError } from "../character/generationFeedback";
+import { WaitDialog } from "../components/wait/WaitDialog";
 import {
   bakePortraitCrop,
   DEFAULT_AVATAR_CROP,
@@ -315,6 +319,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     proposalId?: string;
   }>({ intent: "", importance: "minor", nameHint: "", speciesHint: "", kind: "character" });
   const [genBusy, setGenBusy] = useState(false);
+  /** 进行中的生成调用；取消时清空，迟到的结果据此丢弃。 */
+  const genCallRef = useRef<string | null>(null);
   /** 生成失败的原因贴在对话框里；写进全局 `error` 会被模态挡在背后。 */
   const [genError, setGenError] = useState<string | null>(null);
   const [proposalPanelOpen, setProposalPanelOpen] = useState(initialProposalsOpen);
@@ -428,6 +434,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     setGenBusy(true);
     setGenError(null);
     setError(null);
+    const callId = newCallId();
+    genCallRef.current = callId;
+    //  按过「取消」之后，迟到的结果一律不处理：弹窗已经关了，用户已经走开。
+    const live = () => genCallRef.current === callId;
     try {
       if (genForm.proposalId) {
         // 审阅草稿的出口：批准 = 生成 = 花钱。改过的四行随 `fill_draft` 存回草稿再生成。
@@ -436,7 +446,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           importance: genForm.importance,
           nameHint: genForm.nameHint.trim() || undefined,
           speciesHint: genForm.speciesHint.trim() || undefined,
-        });
+        }, callId);
+        if (!live()) return;
         setNotice("角色卡已生成，可以在「角色卡提案」里查看后保存");
         toast.success("角色卡已生成，可在「角色卡提案」里查看后保存。");
         setGenFormOpen(false);
@@ -453,11 +464,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           genForm.importance,
           genForm.nameHint.trim() || undefined,
           genForm.speciesHint.trim() || undefined,
+          callId,
         );
+        if (!live()) return;
         setNotice(`已创建用户卡：${id}`);
         toast.success(`已创建用户卡：${id}`);
         setGenFormOpen(false);
         refreshCast();
+        // 生成完直接打开新卡：用户卡不经审批，它的完成页就是卡本身。
+        onSelect(id);
       } else {
         const proposal = await requestCardGeneration(
           cardsDir,
@@ -465,7 +480,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           genForm.importance,
           genForm.nameHint.trim() || undefined,
           genForm.speciesHint.trim() || undefined,
+          callId,
         );
+        if (!live()) return;
         const name = proposal.card?.core?.name;
         setNotice(
           name
@@ -478,16 +495,32 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             : "已提交生成请求，在「角色卡提案」里点「生成」后开始。",
         );
         setGenFormOpen(false);
+        // 面板挂载时读一次清单；用 key 重挂让它看到新生成的那一条。
+        setProposalKey((k) => k + 1);
         setProposalPanelOpen(true);
       }
     } catch (e) {
+      if (!live() || isCancelled(e)) return;
       // 错误贴在当前对话框里。以前写进管理器顶部的 `error`，模态盖在上面，
       // 用户只看到按钮停住、然后什么都没有。
       setGenError(explainGenerationError(String(e)));
     } finally {
-      setGenBusy(false);
+      if (live()) {
+        genCallRef.current = null;
+        setGenBusy(false);
+      }
     }
-  }, [cardsDir, genForm]);
+  }, [cardsDir, genForm, onSelect, refreshCast]);
+
+  /** 等待弹窗的「取消」：作废这次调用，回到表单，输入原样保留。 */
+  const cancelCardGeneration = useCallback(() => {
+    const callId = genCallRef.current;
+    genCallRef.current = null;
+    setGenBusy(false);
+    if (callId) void cancelLlmCall(callId).catch(() => {});
+    // 草稿补全不撤回（草稿已交给模型），结果照常进提案列表；直接生成的会被撤回。
+    toast(genForm.proposalId ? "已停止等待，生成结果仍会进入角色卡提案。" : "已取消生成。");
+  }, [genForm.proposalId]);
 
   /**
    * 审阅一张草稿：把四行输入预填进「生成角色」对话框。
@@ -1645,11 +1678,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               </div>
             </div>
             {/* 生成可能等几十秒到几分钟：进度与失败原因都留在这张对话框里。 */}
-            {genBusy ? (
-              <GeneratingProgress
-                label={genForm.proposalId ? "正在生成角色卡" : "正在提交"}
-              />
-            ) : null}
+            {/* 生成可能等几十秒到几分钟：整屏等待弹窗盖住表单，计时 + 取消。 */}
+            <WaitDialog
+              open={genBusy}
+              label={genForm.kind === "user" && !genForm.proposalId ? "正在生成用户卡" : "正在生成角色卡"}
+              onCancel={cancelCardGeneration}
+            />
             {genError ? (
               <p role="alert" style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.5 }}>
                 {genError}

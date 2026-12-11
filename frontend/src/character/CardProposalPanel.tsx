@@ -19,7 +19,8 @@
  * 为什么不在这里再画一遍草稿的四行输入：同一个请求字段有两份实现，就一定会分叉
  * （占位文案、等级选项、必填校验）。草稿归对话框，成品归字段行，各一份。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   approveAndJoin,
   approveCardProposal,
@@ -30,6 +31,9 @@ import {
   rejectCardProposal,
   restoreCardDraft,
   type CardProposalDto,
+  cancelLlmCall,
+  isCancelled,
+  newCallId,
 } from "../api";
 import { CARD_FIELDS, type CharacterCardData } from "../character/types";
 import { CardFieldRow } from "../character/CardFieldRow";
@@ -41,7 +45,8 @@ import {
   type RectCrop,
 } from "./portrait";
 import { CropEditor } from "../layout/CropEditor";
-import { explainGenerationError, GeneratingProgress } from "./generationFeedback";
+import { explainGenerationError } from "./generationFeedback";
+import { WaitDialog } from "../components/wait/WaitDialog";
 
 /** 整帧：用户没裁过立绘时的初始框（和 CropEditor 内部的全帧一致）。 */
 const FULL_RECT: RectCrop = { x: 0, y: 0, w: 1, h: 1 };
@@ -96,6 +101,8 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const [notice, setNotice] = useState<string | null>(null);
   // 任一请求在途时锁住全部动作按钮，避免同一条提案被连点两次。
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** 进行中的「生成」调用；取消时清空，迟到的结果据此丢弃。 */
+  const fillCallRef = useRef<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
   // 原图按提案暂存：展开时才去读（`""` = 这条提案没有原图）。
   const [rawById, setRawById] = useState<Record<string, string>>({});
@@ -187,20 +194,37 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       setBusyId(proposalId);
       resetError();
       setNotice(null);
+      const callId = newCallId();
+      fillCallRef.current = callId;
+      const live = () => fillCallRef.current === callId;
       try {
         // 不带改动：手上的输入就是提案里那一份。要改先「审阅」——改在对话框里做，
         // 那里才有唯一的四行输入实现，改完 `fill_draft` 会把改动存回草稿再生成。
-        await fillCardDraft(cardsDir, proposalId);
+        await fillCardDraft(cardsDir, proposalId, undefined, callId);
+        if (!live()) return;
         setNotice("角色卡已生成");
         await refresh();
       } catch (e) {
+        if (!live() || isCancelled(e)) return;
         fail(e, proposalId);
       } finally {
-        setBusyId(null);
+        if (live()) {
+          fillCallRef.current = null;
+          setBusyId(null);
+        }
       }
     },
     [cardsDir, fail, refresh, resetError],
   );
+
+  /** 等待弹窗的「取消」：停止等待；草稿已交给模型，补好的卡之后照常出现在列表里。 */
+  const cancelFill = useCallback(() => {
+    const callId = fillCallRef.current;
+    fillCallRef.current = null;
+    setBusyId(null);
+    if (callId) void cancelLlmCall(callId).catch(() => {});
+    toast("已停止等待，生成结果仍会进入角色卡提案。");
+  }, []);
 
   const toggleView = useCallback(
     async (p: CardProposalDto) => {
@@ -481,11 +505,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
               </div>
               {/* 生成可能等几十秒到几分钟：进度条与已用时间贴在**这一张**下面，
                   失败原因也贴在这里，不让人去面板顶上找。 */}
-              {busyId === p.proposal_id ? (
-                <div style={{ padding: "4px 14px 8px" }}>
-                  <GeneratingProgress />
-                </div>
-              ) : null}
+              <WaitDialog open={busyId === p.proposal_id} label="正在生成角色卡" onCancel={cancelFill} />
               {errorFor === p.proposal_id && error ? (
                 <div role="alert" style={{ padding: "0 14px 8px", fontSize: 11, color: "var(--destructive)" }}>
                   {explainGenerationError(error)}

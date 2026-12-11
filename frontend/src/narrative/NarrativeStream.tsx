@@ -7,7 +7,8 @@ import { useTauriEvent } from "../hooks/useTauriEvent";
 import { TurnGroup } from "./TurnGroup";
 import { Composer } from "./Composer";
 import { TypingIndicator } from "./TypingIndicator";
-import { useNarrativeStream } from "./useNarrativeStream";
+import { useNarrativeStream, WORLD_CHANGED_PREFIX, WORLD_CHANGING_NOTE } from "./useNarrativeStream";
+import { formatElapsed, useElapsedSeconds } from "../components/wait/useElapsed";
 import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
 import { useVisibilityMap } from "./useVisibilityMap";
@@ -355,14 +356,21 @@ export function NarrativeStream({
 
           {/* 运行时状态行：进程自己打印的，不是任何角色说的话。
               独立成行、居中、小字 —— 混进角色正文里会被读成台词。 */}
-          {stream.runtimeNotes.map((note) => (
-            <div
-              key={note.id}
-              className="w-full max-w-[680px] text-center font-serif text-[11px] italic text-muted-foreground py-1 select-none"
-            >
-              {note.text}
-            </div>
-          ))}
+          {stream.runtimeNotes.map((note) =>
+            note.text === WORLD_CHANGING_NOTE ? (
+              //  结算进行中：一行带微光的字加计时，说明世界在动、没卡住。
+              <SettlingNote key={note.id} text={note.text} />
+            ) : (
+              <div
+                key={note.id}
+                className={`w-full max-w-[680px] text-center font-serif text-[11px] italic text-muted-foreground py-1 select-none ${
+                  note.text.startsWith(WORLD_CHANGED_PREFIX) ? "dio-enter text-primary/80" : ""
+                }`}
+              >
+                {note.text}
+              </div>
+            ),
+          )}
 
           {worldNotes.notes.map((note) => (
             <div
@@ -601,6 +609,21 @@ export function ReplayActions({
       >
         <RotateCcw className="h-4 w-4" data-testid="retry-icon" />
       </button>
+    </div>
+  );
+}
+
+/** 「世界正在变化」：文字上扫过一道光，后面跟已用秒数。 */
+function SettlingNote({ text }: { text: string }) {
+  const seconds = useElapsedSeconds(true);
+  return (
+    <div
+      role="status"
+      data-testid="settling-note"
+      className="w-full max-w-[680px] flex items-center justify-center gap-2 py-1 font-serif text-[11px] italic text-muted-foreground select-none"
+    >
+      <span className="dio-shimmer-text">{text}</span>
+      <span className="not-italic tabular-nums text-[10px] opacity-70">{formatElapsed(seconds)}</span>
     </div>
   );
 }

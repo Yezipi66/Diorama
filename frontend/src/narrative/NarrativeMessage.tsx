@@ -1,4 +1,5 @@
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
+import { useTypewriter } from "./useTypewriter";
 import { parseNarrative } from "../narrative/parseNarrative";
 import { rosterName } from "../utils/roster";
 import { AttachmentStrip } from "./AttachmentStrip";
@@ -29,6 +30,12 @@ import type { MessageAttachment } from "../types/Message";
 
 export interface NarrativeMessageProps {
   text: string;
+  /**
+   * 打字机：刚到的角色台词按字吐出。只给本次运行中新到的消息开（历史重读不重播）；
+   * `messageId` 是「打过没有」的记号。
+   */
+  typewriter?: boolean;
+  messageId?: string;
   /** 角色名，形如「云锦 (char_001)」；用户消息为 null。 */
   characterName: string | null;
   /** 角色位置，形如「酒馆 · 大厅 · 角落」；没有就不显示。 */
@@ -84,15 +91,19 @@ export function NarrativeMessage({
   userName = null,
   userAvatarUrl = null,
   onAvatarClick,
+  typewriter = false,
+  messageId,
 }: NarrativeMessageProps) {
   // 用户发言的判据是「没有 speaker id」，不是「没有名字」。
   // 角色卡查不到时 characterName 为 null 但 speakerId 有值 —— 那条仍是
   // 角色台词。用名字判定会把它画成用户输入，正是这一轮要修的 bug。
   const isUser = speakerId == null && characterName === null;
+  //  用户自己打的字不需要再打一遍。
+  const tw = useTypewriter(text, messageId, typewriter && !isUser);
 
   // 两条路径共用同一套解析 —— 用户输入不留特殊分支（owner 裁决）。
   //  心声只在玩家发言里解析（见文件头）。
-  const segments = parseNarrative(text, { innerVoice: isUser });
+  const segments = parseNarrative(tw.shown, { innerVoice: isUser });
 
   if (isUser) {
     return (
@@ -141,11 +152,18 @@ export function NarrativeMessage({
   const showParen = isOmniscient || isSelf;
 
   const visible = segments.filter((s) => s.kind !== "paren" || showParen);
+  //  光标跟在最后一段的末尾，不单独占一行。
+  const caretAt = (i: number) =>
+    tw.typing && i === visible.length - 1 ? <span className="dio-caret" aria-hidden="true" /> : null;
 
   return (
     //  间距同样由容器给（见上面用户消息那条的说明）。`showHeader` 只管
     //  名牌画不画，不该顺带管间距 —— 那是两件事。
-    <div className={`${dimmed ? "opacity-30" : ""}`}>
+    <div
+      className={`${dimmed ? "opacity-30" : ""}`}
+      data-typing={tw.typing ? "true" : undefined}
+      onClick={tw.typing ? tw.skip : undefined}
+    >
       {showHeader ? (
         <div className="flex items-baseline gap-2 mb-1">
           <AvatarButton url={avatarUrl ?? null} name={displayName} onClick={onAvatarClick} />
@@ -171,15 +189,18 @@ export function NarrativeMessage({
             className="font-serif text-[15.5px] leading-[1.85] whitespace-pre-wrap break-words"
           >
             {segment.text}
+            {caretAt(i)}
           </p>
         ) : segment.kind === "inner" ? (
           //  角色台词不解析心声，这一支只为类型完整。
           <p key={i} data-segment="inner" className={INNER_CLASS}>
             {segment.text}
+            {caretAt(i)}
           </p>
         ) : (
           <p key={i} className={`${UNHEARD_CLASS} ${UNHEARD_COLOR[segment.kind]}`}>
             {segment.text}
+            {caretAt(i)}
           </p>
         ),
       )}

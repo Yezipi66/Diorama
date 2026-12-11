@@ -351,6 +351,43 @@ pub fn apply_own_health_change(
     Ok(true)
 }
 
+/// 一次结算落地后给玩家看的一行：「林夏 受伤；林夏 来到 教室」。
+///
+/// 只描述会写库的两类（健康、位置），与 [`apply_state_changes`] 实际落地的范围
+/// 一致：改卡还没实现，场景事件不入库，写出来就是假话。同一角色同一类只取第一条，
+/// 与落地时的去重规则相同。空 = 没有可说的变化。
+pub fn describe_changes(
+    changes: &[StateChange],
+    name_of: &dyn Fn(&CharacterId) -> String,
+) -> String {
+    let mut seen = std::collections::HashSet::<(String, &'static str)>::new();
+    let mut parts = Vec::new();
+    for change in changes {
+        match change {
+            StateChange::SetHealth { character, health } => {
+                if seen.insert((character.as_str().to_string(), "health")) {
+                    parts.push(format!("{} {}", name_of(character), health));
+                }
+            }
+            StateChange::SetPosition {
+                character,
+                zone,
+                scene,
+                ..
+            } => {
+                if seen.insert((character.as_str().to_string(), "position")) {
+                    let place = if !scene.trim().is_empty() { scene } else { zone };
+                    if !place.trim().is_empty() {
+                        parts.push(format!("{} 来到 {}", name_of(character), place.trim()));
+                    }
+                }
+            }
+            StateChange::MutateCard { .. } | StateChange::SceneEvent { .. } => {}
+        }
+    }
+    parts.join("；")
+}
+
 /// Apply a batch of state changes to the kernel.
 /// Deduplicates: same character + same change type → later ignored.
 pub fn apply_state_changes(
@@ -811,6 +848,27 @@ pub fn format_state_position(position: &dio_core::session::position::CharacterPo
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn describe_changes_names_who_and_what_once_per_kind() {
+        use dio_core::session::position::HealthStatus;
+        let a = CharacterId::new("char_00000101");
+        let changes = vec![
+            StateChange::SetHealth { character: a.clone(), health: HealthStatus::Injured },
+            StateChange::SetHealth { character: a.clone(), health: HealthStatus::Dead },
+            StateChange::SetPosition {
+                character: a.clone(),
+                realm: "人间".into(),
+                zone: "学校".into(),
+                scene: "教室".into(),
+                detail: None,
+            },
+            StateChange::SceneEvent { description: "停电".into(), affected: vec![a.clone()] },
+        ];
+        let line = describe_changes(&changes, &|_| "林夏".to_string());
+        assert_eq!(line, "林夏 受伤；林夏 来到 教室");
+        assert_eq!(describe_changes(&[], &|_| String::new()), "");
+    }
     use super::*;
     use dio_core::session::position::CharacterPosition;
     use dio_core::session::LifecycleMode;
