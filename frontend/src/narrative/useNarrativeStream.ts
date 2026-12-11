@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   attachmentLine,
-  draftUserReply,
+  draftUserReplies,
   getSessionHistory,
   groupTurns,
   sendMessage,
@@ -321,13 +321,13 @@ export function useNarrativeStream(
    * 失败在这里变成 `error` 横幅，并返回空串 —— 输入框不该被塞进一句错误信息，
    * 也不该被清空。
    */
-  const requestDraft = useCallback(async (): Promise<string> => {
-    if (!sessionId) return "";
+  const requestDraft = useCallback(async (): Promise<string[]> => {
+    if (!sessionId) return [];
     try {
-      return await draftUserReply(sessionId);
+      return await draftUserReplies(sessionId);
     } catch (e) {
       setError(`帮我回复失败：${String(e)}`);
-      return "";
+      return [];
     }
   }, [sessionId]);
 

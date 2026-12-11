@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronsRight, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw } from "lucide-react";
+import { idsBetween, rangeHint, type RangeHint } from "./selectRange";
 import { RetryPanel, type RetryTarget } from "./RetryPanel";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
@@ -190,6 +191,10 @@ export function NarrativeStream({
   const [editing, setEditing] = useState<Message | null>(null);
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
+  // 「选择到这里」：锚点 = 最近一次点选的那条。
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [hint, setHint] = useState<RangeHint | null>(null);
+  const scrollBoxRef = useRef<HTMLDivElement>(null);
 
   // 「重新生成」只给最近的那一句（作者 2026-12-11）。
   const latest = useMemo(() => {
@@ -265,6 +270,7 @@ export function NarrativeStream({
         onToggleSelect: (m) => {
           if (!m.turn_id) return;
           const id = m.turn_id;
+          setAnchor(id);
           setSelected((prev) => {
             const next = new Set(prev ?? []);
             if (next.has(id)) next.delete(id);
@@ -277,6 +283,34 @@ export function NarrativeStream({
         switching,
       }
     : undefined;
+
+  useEffect(() => {
+    if (!selected) {
+      setHint(null);
+      return;
+    }
+    const viewport = scrollBoxRef.current?.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]");
+    if (!viewport) return;
+    const update = () => {
+      const view = viewport.getBoundingClientRect();
+      const boxes = Array.from(viewport.querySelectorAll<HTMLElement>("[data-turn-id]")).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.dataset.turnId as string, top: r.top, bottom: r.bottom };
+      });
+      setHint(rangeHint(boxes, anchor, view.top, view.bottom));
+    };
+    update();
+    viewport.addEventListener("scroll", update, { passive: true });
+    return () => viewport.removeEventListener("scroll", update);
+  }, [selected, anchor, stream.messages]);
+
+  const selectToHere = () => {
+    if (!hint || !anchor) return;
+    const order = stream.messages.map((m) => m.turn_id).filter((id): id is string => Boolean(id));
+    const range = idsBetween(order, anchor, hint.targetId);
+    setSelected((prev) => new Set([...(prev ?? []), ...range]));
+    setAnchor(hint.targetId);
+  };
 
   const disabled = stream.noSession || heldProposal !== null;
   const disabledReason = stream.noSession
@@ -333,6 +367,7 @@ export function NarrativeStream({
       {/* min-h-0：flex 子项默认 min-height: auto，滚动区不肯收缩 ——
           内容一高就把中栏撑开，Composer 被顶出屏幕（真机验收 2026-10-21
           查出的「中栏不能滚、输入框消失」是同一个根因）。 */}
+      <div ref={scrollBoxRef} className="relative flex min-h-0 flex-1 flex-col">
       <ScrollArea className="flex-1 min-h-0">
         <div className="flex flex-col items-center gap-6 px-6 py-4">
           {stream.loading ? (
@@ -426,6 +461,18 @@ export function NarrativeStream({
           <div ref={bottomRef} />
         </div>
       </ScrollArea>
+      {hint ? (
+        <button
+          type="button"
+          data-slot="select-to-here"
+          onClick={selectToHere}
+          className="dio-enter absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3.5 py-2 text-sm text-primary shadow-md"
+        >
+          {hint.direction === "up" ? <ArrowUp className="size-4" /> : <ArrowDown className="size-4" />}
+          选择到这里
+        </button>
+      ) : null}
+      </div>
 
       {retryTarget && sessionId ? (
         <RetryPanel
@@ -448,7 +495,10 @@ export function NarrativeStream({
           onCopy={() => void copyMessages([menu.message])}
           onEdit={() => setEditing(menu.message)}
           onRegenerate={() => void regenerate(menu.message)}
-          onSelect={() => setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []))}
+          onSelect={() => {
+            setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []));
+            setAnchor(menu.message.turn_id ?? null);
+          }}
           onClose={() => setMenu(null)}
         />
       ) : null}
@@ -545,6 +595,7 @@ export function NarrativeStream({
         disabledReason={disabledReason}
         generating={stream.generating}
         onDraft={disabled ? undefined : stream.requestDraft}
+        draftKey={stream.messages[stream.messages.length - 1]?.id ?? null}
         onStageImage={disabled ? undefined : stream.stagePicture}
       />
     </div>

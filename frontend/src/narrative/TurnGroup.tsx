@@ -203,6 +203,7 @@ function MessageShell({
         aria-checked={isSelected}
         tabIndex={0}
         data-slot="message-shell"
+        data-turn-id={turnId}
         onClick={() => actions.onToggleSelect(message)}
         onKeyDown={(e) => {
           if (e.key === " " || e.key === "Enter") {
