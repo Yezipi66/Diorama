@@ -339,7 +339,11 @@ pub const DRAFT_REPLY: TemplateSpec = TemplateSpec {
 - 不要替角色说话，不要加动作描写之外的说明。
 
 只输出 {%want%} 行，每行一句：不加序号，不加引号，不加「你：」或「玩家：」这类前缀，不解释。"#,
-    slots: &["want"],
+    slots: &[Slot {
+        name: "want",
+        carries: "要几句备选",
+        if_missing: "模型不知道要写几句，灵感卡片按实际行数收，可能只有一张。",
+    }],
 };
 
 /// 台词改写的任务说明。
