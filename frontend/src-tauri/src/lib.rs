@@ -2740,6 +2740,14 @@ impl ChatProtocol {
     ) -> Vec<ChatLineEffect> {
         let mut effects = Vec::new();
 
+        // 输入提示符 `> ` 不带换行，紧跟其后的第一行会粘在它后面（斜杠命令的
+        // 回执、开局的后台状态行都会这样）。`> @…` 不可能是台词续行，
+        // 剥掉提示符再当协议行认；别的以 `> ` 开头的行原样留着。
+        let line = match line.strip_prefix("> ") {
+            Some(rest) if rest.starts_with('@') => rest,
+            _ => line,
+        };
+
         // 协议行一到，上一条回复就结束了 —— 先把它冲出去，再处理这一行。
         //
         // 必须在**所有分支之前**：@turn / @speaker / @tools / @bg-job 每个都
@@ -7975,6 +7983,41 @@ fn draft_user_reply(
     dio_app::draft_reply::draft_with_settings(&settings, &history)
 }
 
+/// 「帮我回复」的灵感卡片：一次几句备选，玩家挑一句填进输入框。
+///
+/// 与 [`draft_user_reply`] 同一份上下文、同一路模型；只是要几句、不止一句。
+#[tauri::command]
+fn draft_user_replies(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    count: Option<usize>,
+) -> Result<Vec<String>, String> {
+    use dio_core::transcript::TranscriptStore;
+
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    let turns = repo
+        .recent_turns(&session, dio_app::draft_reply::CONTEXT_TURNS)
+        .map_err(|e| format!("无法读取最近的对话：{e}"))?;
+    let history: Vec<dio_app::draft_reply::DraftTurn> = turns
+        .into_iter()
+        .map(|turn| {
+            let is_user = turn.speaker.is_user();
+            dio_app::draft_reply::DraftTurn {
+                speaker: if is_user {
+                    None
+                } else {
+                    character_name(&cards_dir, turn.speaker.as_str())
+                },
+                text: turn.body,
+            }
+        })
+        .collect();
+    let settings = dio_app::Settings::from_files();
+    let want = count.unwrap_or(dio_app::draft_reply::SUGGESTIONS_PER_PAGE);
+    dio_app::draft_reply::draft_many_with_settings(&settings, &history, want)
+}
+
 /// 「重写这条回复」：生成几句候选。
 ///
 /// 只读：不写库、不动轮次。`count` 为空时用设置里那个数（`DIORAMA_REPLY_CANDIDATES`，
@@ -10807,6 +10850,7 @@ pub fn run() {
             save_llm_routing,
             probe_endpoint_models,
             draft_user_reply,
+            draft_user_replies,
             reply_candidates,
             replace_reply_text,
             stage_image,
@@ -11389,6 +11433,20 @@ mod chat_protocol_tests {
             matches!(&effects[1], ChatLineEffect::RuntimeNote(text) if text == "…世界正在变化..."),
             "第二条必须是那条运行时行本身，实际是 {:?}",
             effects[1]
+        );
+    }
+
+    #[test]
+    fn a_note_after_the_prompt_is_still_a_note() {
+        let mut protocol = ChatProtocol::new();
+        feed(&mut protocol, &["@speaker char_001", "[苏晚] 能起来吗？"]);
+        let effects = feed(&mut protocol, &["@note …苏晚 记住了 1 条"]);
+        assert_eq!(replies(&effects)[0].text, "能起来吗？");
+        //  斜杠命令的回执紧跟在不带换行的提示符后面。
+        let effects = feed(&mut protocol, &["> @note ⚠ 角色 char_9 不在当前会话中"]);
+        assert!(
+            matches!(effects.as_slice(), [ChatLineEffect::RuntimeNote(t)] if t.starts_with('⚠')),
+            "{effects:?}"
         );
     }
 

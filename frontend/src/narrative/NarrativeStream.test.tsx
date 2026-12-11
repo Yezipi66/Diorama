@@ -124,7 +124,7 @@ describe("整轮说完后的两个图标", () => {
 
     // 「修改」不发命令：它打开面板（面板自己发候选请求）。
     fireEvent.click(again);
-    expect(await findByText("修改这句台词")).toBeTruthy();
+    expect(await findByText("编辑「苏晚」的发言")).toBeTruthy();
     expect(vi.mocked(sendMessage).mock.calls.map((c) => c[0])).toEqual(["/continue"]);
   });
 
@@ -250,21 +250,14 @@ describe("长按菜单（作者 2026-12-11）", () => {
     },
   ];
 
-  it("右键最近一句：复制、编辑、重新生成、多选四项", async () => {
+  it("右键：复制、编辑、多选 —— 重新生成并进编辑面板（作者 2026-12-12）", async () => {
     vi.mocked(getSessionHistory).mockResolvedValueOnce(history);
-    const { findByText, getByRole } = render(<NarrativeStream sessionId="s1" running={true} />);
+    const { findByText, getByRole, getByText } = render(<NarrativeStream sessionId="s1" running={true} />);
     fireEvent.contextMenu(await findByText("你终于来了。"));
-    const menu = getByRole("menu");
-    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent);
-    expect(labels).toEqual(["复制", "编辑", "重新生成", "多选"]);
-  });
-
-  it("更早的那一句没有「重新生成」", async () => {
-    vi.mocked(getSessionHistory).mockResolvedValueOnce(history);
-    const { findByText, getByRole } = render(<NarrativeStream sessionId="s1" running={true} />);
-    fireEvent.contextMenu(await findByText("在吗"));
     const labels = Array.from(getByRole("menu").querySelectorAll('[role="menuitem"]')).map((b) => b.textContent);
     expect(labels).toEqual(["复制", "编辑", "多选"]);
+    fireEvent.click(getByText("编辑"));
+    await waitFor(() => getByText("编辑「苏晚」的发言"));
   });
 
   it("多选：勾上之后出现选择条，退出后消失", async () => {

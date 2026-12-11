@@ -264,6 +264,12 @@ impl SqliteCharacterMemoryRepository {
             params![session],
         )
         .map_err(|e| StoreError::Sqlite(format!("delete turn_attachments: {e}")))?;
+        //  v45：手改版本链。挂在行上，必须赶在行删掉之前按行找。
+        tx.execute(
+            "DELETE FROM turn_version_links WHERE old IN (SELECT id FROM turns WHERE session = ?1)",
+            params![session],
+        )
+        .map_err(|e| StoreError::Sqlite(format!("delete turn_version_links: {e}")))?;
         out.turns = run(&tx, "turns", "DELETE FROM turns WHERE session = ?1")?;
 
         // 其余按 session 列记的表。清单来自 `tmp/task54_tables.md`，逐张核对过

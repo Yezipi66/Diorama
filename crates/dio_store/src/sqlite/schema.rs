@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 44;
+pub const SCHEMA_VERSION: i64 = 45;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1774,6 +1774,22 @@ fn v42_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> 
 /// 名单（可以为空：整句心声又没有寄宿者时，谁都听不见）。
 ///
 /// 按列与按表各自守卫，理由同 v28/v30：`user_version` 可以被倒回去而表不跟着回去。
+/// v45 — 版本链只认手改：`turn_version_links` 记下「旧行 → 新行」这一环是
+/// 一次手改（留版本）。`/retry`、重新生成也让旧行 `superseded_by` 指向新行，
+/// 但不记在这里，读版本时不连。旧库里已有的链一律不记 —— 宁可少一页，
+/// 不把重发当成版本。
+fn apply_v45(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS turn_version_links (
+             old TEXT NOT NULL PRIMARY KEY,
+             new TEXT NOT NULL
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_turn_version_links_new ON turn_version_links(new);",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
 /// v44 — 章节（章 / 节 / 小节）、章节记忆来源、世界背景。见 `chapters.rs`。
 fn apply_v44(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(
@@ -2824,6 +2840,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v42(&tx)?;
                     apply_v43(&tx)?;
                     apply_v44(&tx)?;
+                    apply_v45(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

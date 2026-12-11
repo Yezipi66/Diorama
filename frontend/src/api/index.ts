@@ -331,6 +331,11 @@ export async function draftUserReply(sessionId: string): Promise<string> {
   return invoke<string>("draft_user_reply", { sessionId });
 }
 
+/** 「帮我回复」的灵感卡片：一次几句备选（默认三句）。 */
+export async function draftUserReplies(sessionId: string, count?: number): Promise<string[]> {
+  return invoke<string[]>("draft_user_replies", { sessionId, count: count ?? null });
+}
+
 // ─── 图片 ───
 
 /** 落盘之后的一张图。 */

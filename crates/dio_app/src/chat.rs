@@ -1401,7 +1401,7 @@ where
                         Err(_) => {
                             writeln!(
                                 out,
-                                "⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
+                                "@note ⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
                             )
                             .map_err(io_failed)?;
                             None
@@ -1657,7 +1657,7 @@ where
                     Err(_) => {
                         writeln!(
                             out,
-                            "⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
+                            "@note ⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
                         )
                         .map_err(io_failed)?;
                         None
@@ -3089,7 +3089,7 @@ where
                             }
                         }
                         Err(why) => {
-                            writeln!(out, "⚠ {why}").map_err(io_failed)?;
+                            writeln!(out, "@note ⚠ {why}").map_err(io_failed)?;
                         }
                     }
                 }
@@ -3112,7 +3112,7 @@ where
             //  kernel（绑定会牵动轮转/结算的候选面），下面的落库对
             //  它走纯仓库路径。
             if !kernel.is_bound(target) && *target != args.user {
-                writeln!(out, "⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
+                writeln!(out, "@note ⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
                 continue;
             }
             //  user 没绑进 kernel（绑定会牵动轮转/结算的候选面），
@@ -3175,7 +3175,7 @@ where
             let target = &heal_args.target;
             let health = heal_args.health;
             if !kernel.is_bound(target) {
-                writeln!(out, "⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
+                writeln!(out, "@note ⚠ 角色 {target} 不在当前会话中").map_err(io_failed)?;
                 continue;
             }
             kernel
@@ -3276,10 +3276,10 @@ where
                         writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
                     }
                 } else {
-                    writeln!(out, "⚠ 角色 {} 不在当前会话中", target_id_str).map_err(io_failed)?;
+                    writeln!(out, "@note ⚠ 角色 {} 不在当前会话中", target_id_str).map_err(io_failed)?;
                 }
             } else {
-                writeln!(out, "⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
+                writeln!(out, "@note ⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
             }
             continue;
         }
@@ -3398,7 +3398,7 @@ where
                 .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             let Some(target) = pending.iter().find(|p| p.id == id).cloned() else {
-                writeln!(out, "⚠ 没有待审批项 #{id}").map_err(io_failed)?;
+                writeln!(out, "@note ⚠ 没有待审批项 #{id}").map_err(io_failed)?;
                 continue;
             };
             //  The edit is written as a **new** proposal for the same layer:
@@ -3544,7 +3544,7 @@ where
                 .list_pending_map_changes(resolved.session.as_str())
                 .map_err(|e| AppError::Turn(format!("无法读取待审批列表: {e}")))?;
             let Some(target) = pending.iter().find(|p| p.id == id).cloned() else {
-                writeln!(out, "⚠ 没有待审批项 #{id}").map_err(io_failed)?;
+                writeln!(out, "@note ⚠ 没有待审批项 #{id}").map_err(io_failed)?;
                 continue;
             };
             if target.kind == "move" {
@@ -4423,22 +4423,22 @@ where
                         character, result, ..
                     } => match result {
                         Extracted::Committed { promoted, .. } => {
-                            writeln!(out, "…{character} 记住了 {promoted} 条")
+                            writeln!(out, "@note …{character} 记住了 {promoted} 条")
                                 .map_err(io_failed)?;
                         }
                         Extracted::Declined(why) => {
-                            writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）")
+                            writeln!(out, "@note …{character} 回想过了，这一段没有值得记的（{why}）")
                                 .map_err(io_failed)?;
                         }
                         Extracted::NotDue | Extracted::Stale => {}
                         other => {
-                            writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
+                            writeln!(out, "@note …{character} 回想: {other:?}").map_err(io_failed)?;
                         }
                     },
                     crate::bg_jobs::BgJobOutcome::WriteTrouble {
                         character, error, ..
                     } => {
-                        writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                        writeln!(out, "@note …{character} 记忆提取失败（将重试）: {error}")
                             .map_err(io_failed)?;
                     }
                     crate::bg_jobs::BgJobOutcome::StateEvaluated { job_id, changes } => {
@@ -4458,7 +4458,7 @@ where
                             if fate == crate::state_llm::SettlementFate::Discarded {
                                 writeln!(
                                     out,
-                                    "…本次结算结果已丢弃（对话已被修改，将按新版本重算）"
+                                    "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）"
                                 )
                                 .map_err(io_failed)?;
                             }
@@ -4487,7 +4487,7 @@ where
                         }
                     }
                     crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
-                        writeln!(out, "…世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
+                        writeln!(out, "@note …世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
                     }
                     // The settlement's result was discarded: the conversation it
                     // read was replaced while it was running, so the state
@@ -4495,7 +4495,7 @@ where
                     // exists. Nothing is applied, and the queue has already
                     // queued a replacement against the new text.
                     crate::bg_jobs::BgJobOutcome::Superseded { .. } => {
-                        writeln!(out, "…本次结算结果已丢弃（对话已被修改，将按新版本重算）")
+                        writeln!(out, "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）")
                             .map_err(io_failed)?;
                     }
                     //  debt-2 phases 7 and 8: a long-term evaluation finished
@@ -4510,11 +4510,11 @@ where
                     } => {
                         match applied {
                             Some(applied) => {
-                                writeln!(out, "…{}", applied.summary()).map_err(io_failed)?;
+                                writeln!(out, "@note …{}", applied.summary()).map_err(io_failed)?;
                                 for refused in &applied.refused {
                                     writeln!(
                                         out,
-                                        "…一项已通过校验的长期变更未被应用（{}）：{}",
+                                        "@note …一项已通过校验的长期变更未被应用（{}）：{}",
                                         refused.field, refused.reason
                                     )
                                     .map_err(io_failed)?;
@@ -4523,7 +4523,7 @@ where
                             None if evaluation.proposed_change() => {
                                 writeln!(
                                     out,
-                                    "…{} 的长期变更候选均未生效（{} 项）",
+                                    "@note …{} 的长期变更候选均未生效（{} 项）",
                                     character,
                                     evaluation.accepted.len()
                                 )
@@ -4534,14 +4534,14 @@ where
                         for rejected in &evaluation.rejected {
                             writeln!(
                                 out,
-                                "…已拒绝一项长期变更候选（{} {}）：{}",
+                                "@note …已拒绝一项长期变更候选（{} {}）：{}",
                                 rejected.candidate.field, rejected.candidate.after, rejected.reason
                             )
                             .map_err(io_failed)?;
                         }
                     }
                     crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
-                        writeln!(out, "…长期评估失败（将重试）: {error}").map_err(io_failed)?;
+                        writeln!(out, "@note …长期评估失败（将重试）: {error}").map_err(io_failed)?;
                     }
                     //  A role-world settled. Reported rather than silent
                     // because it changes what every later turn is rendered with:
@@ -4554,7 +4554,7 @@ where
                         crate::role_world_prompt::RoleWorldOutcome::Stored { version } => {
                             writeln!(
                                 out,
-                                "…{character} 重新理解了这个世界的运转方式（第 {version} 版）"
+                                "@note …{character} 重新理解了这个世界的运转方式（第 {version} 版）"
                             )
                             .map_err(io_failed)?;
                         }
@@ -4566,7 +4566,7 @@ where
                     crate::bg_jobs::BgJobOutcome::RoleWorldTrouble {
                         character, error, ..
                     } => {
-                        writeln!(out, "…{character} 的世界理解生成失败（将重试）: {error}")
+                        writeln!(out, "@note …{character} 的世界理解生成失败（将重试）: {error}")
                             .map_err(io_failed)?;
                     }
                     //  Stage 1d: a card proposal was staged. Reported because
@@ -4574,11 +4574,11 @@ where
                     // waiting to approve them; the proposal itself is read from
                     // the pending store by the approval surface.
                     crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
-                        writeln!(out, "…一张新的角色卡已生成，等待你在「车卡提案」里审批")
+                        writeln!(out, "@note …一张新的角色卡已生成，等待你在「车卡提案」里审批")
                             .map_err(io_failed)?;
                     }
                     crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
-                        writeln!(out, "…车卡生成失败（将重试）: {error}").map_err(io_failed)?;
+                        writeln!(out, "@note …车卡生成失败（将重试）: {error}").map_err(io_failed)?;
                     }
                 }
             }
@@ -7253,10 +7253,10 @@ where
                                     // The same file's role_world explicitly does not clear
                                     // the count on submit failure ("a position erased and unrecoverable is worse"), same rule here.
                                     self_write_counter.record_write(character);
-                                    writeln!(out, "…回想中").map_err(io_failed)?;
+                                    writeln!(out, "@note …回想中").map_err(io_failed)?;
                                 }
                                 Err(e) => {
-                                    writeln!(out, "…回想失败（任务未入队：{e}）")
+                                    writeln!(out, "@note …回想失败（任务未入队：{e}）")
                                         .map_err(io_failed)?;
                                 }
                             }
@@ -7280,20 +7280,20 @@ where
                                                 match outcome {
                                                     crate::bg_jobs::BgJobOutcome::WriteDone { character, result, .. } => match result {
                                                         Extracted::Committed { promoted, .. } => {
-                                                            writeln!(out, "…{character} 记住了 {promoted} 条")
+                                                            writeln!(out, "@note …{character} 记住了 {promoted} 条")
                                                                 .map_err(io_failed)?;
                                                         }
                                                         Extracted::Declined(why) => {
-                                                            writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）")
+                                                            writeln!(out, "@note …{character} 回想过了，这一段没有值得记的（{why}）")
                                                                 .map_err(io_failed)?;
                                                         }
                                                         Extracted::NotDue | Extracted::Stale => {}
                                                         other => {
-                                                            writeln!(out, "…{character} 回想: {other:?}").map_err(io_failed)?;
+                                                            writeln!(out, "@note …{character} 回想: {other:?}").map_err(io_failed)?;
                                                         }
                                                     },
                                                     crate::bg_jobs::BgJobOutcome::WriteTrouble { character, error, .. } => {
-                                                        writeln!(out, "…{character} 记忆提取失败（将重试）: {error}")
+                                                        writeln!(out, "@note …{character} 记忆提取失败（将重试）: {error}")
                                                             .map_err(io_failed)?;
                                                     }
                                                     // Single-char mode only ever waits on its own
@@ -7588,7 +7588,7 @@ where
                             format!("StateEvaluated: applied {applied} changes")
                         };
                         if fate == crate::state_llm::SettlementFate::Discarded {
-                            writeln!(out, "…本次结算结果已丢弃（对话已被修改，将按新版本重算）")
+                            writeln!(out, "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）")
                                 .map_err(io_failed)?;
                         }
                         if applied > 0 {
@@ -7629,7 +7629,7 @@ where
                     Some(Ok(crate::bg_jobs::BgJobOutcome::StateTrouble { job_id, error })) => {
                         writeln!(
                             out,
-                            "…本轮世界状态结算失败（任务 {job_id} 已保留，将自动重试）：{error}"
+                            "@note …本轮世界状态结算失败（任务 {job_id} 已保留，将自动重试）：{error}"
                         )
                         .map_err(io_failed)?;
                         state_dump_outcome = format!("StateTrouble: {error}");
@@ -7645,7 +7645,7 @@ where
                     Some(Err(e)) => {
                         writeln!(
                             out,
-                            "…本轮世界状态结算尚未完成（任务 {settlement_job} 仍在队列，将自动重试）：{e}"
+                            "@note …本轮世界状态结算尚未完成（任务 {settlement_job} 仍在队列，将自动重试）：{e}"
                         )
                         .map_err(io_failed)?;
                         state_dump_outcome = format!("wait ended without a verdict: {e}");
@@ -7658,7 +7658,7 @@ where
                         debug_assert!(deferred, "no outcome without a reason to skip the wait");
                         writeln!(
                             out,
-                            "…本轮世界状态结算已排队（任务 {settlement_job} 等待前序任务重试）"
+                            "@note …本轮世界状态结算已排队（任务 {settlement_job} 等待前序任务重试）"
                         )
                         .map_err(io_failed)?;
                         state_dump_outcome =
@@ -7748,14 +7748,14 @@ where
                             for request in submitted {
                                 writeln!(
                                     out,
-                                    "…{} 的 {} 已持续偏离 {} 次，已安排一次长期评估",
+                                    "@note …{} 的 {} 已持续偏离 {} 次，已安排一次长期评估",
                                     request.character, request.field, request.observations
                                 )
                                 .map_err(io_failed)?;
                             }
                         }
                         Err(why) => {
-                            writeln!(out, "⚠ 偏离计数未能保存（本轮跳过）: {why}")
+                            writeln!(out, "@note ⚠ 偏离计数未能保存（本轮跳过）: {why}")
                                 .map_err(io_failed)?;
                         }
                     }
@@ -7833,8 +7833,9 @@ where
                 let Some(prompt) =
                     crate::role_world_tool::assemble_prompt(&repo, &resolved.session, &id, card)
                 else {
-                    writeln!(out, "…{id} 还没有可依据的世界规则，跳过这次理解更新")
-                        .map_err(io_failed)?;
+                    //  没有设定可依据是常态（新世界、空设定集），不是玩家要处理的事：
+                    //  只进日志。写进 `out` 时它曾被前端当成上一句台词的续行。
+                    eprintln!("…{id} 还没有可依据的世界规则，跳过这次理解更新");
                     continue;
                 };
 
@@ -7873,7 +7874,7 @@ where
                             role_world_counter.count(&id),
                         ) {
                             role_world_counter.restore(&id, interval.rounds());
-                            writeln!(out, "⚠ {id} 的世界理解计数未能保存（下一轮重试）: {e}")
+                            writeln!(out, "@note ⚠ {id} 的世界理解计数未能保存（下一轮重试）: {e}")
                                 .map_err(io_failed)?;
                         }
                     }
@@ -7883,7 +7884,7 @@ where
                     // which is stale, but the alternative is a position erased
                     // with nothing to restore it.
                     Err(why) => {
-                        writeln!(out, "⚠ {id} 的世界理解未能提交（下一轮重试）: {why}")
+                        writeln!(out, "@note ⚠ {id} 的世界理解未能提交（下一轮重试）: {why}")
                             .map_err(io_failed)?;
                     }
                 }
@@ -7906,7 +7907,7 @@ where
         // would be a worse failure than the one it prevents.
         for id in std::mem::take(&mut round_speakers) {
             if let Err(e) = kernel.record_cold_start_round(&id) {
-                writeln!(out, "⚠ {id} 的冷启动计数未能推进: {e}").map_err(io_failed)?;
+                writeln!(out, "@note ⚠ {id} 的冷启动计数未能推进: {e}").map_err(io_failed)?;
                 continue;
             }
             // OnFirstRelationshipMemory: check if the character has any memories
@@ -7916,7 +7917,7 @@ where
             if let Ok(true) = kernel.cold_start_is_active(&id) {
                 if let Ok(true) = repo.has_memories(&resolved.session, &id) {
                     if let Err(e) = kernel.notify_relationship_memory(&id) {
-                        writeln!(out, "⚠ {id} 的关系记忆通知失败: {e}").map_err(io_failed)?;
+                        writeln!(out, "@note ⚠ {id} 的关系记忆通知失败: {e}").map_err(io_failed)?;
                     }
                 }
             }
@@ -7925,12 +7926,12 @@ where
                     if let Err(e) =
                         repo.save_cold_start_runtime(&resolved.session, &id, turns, active)
                     {
-                        writeln!(out, "⚠ {id} 的冷启动状态未能保存（本轮跳过）: {e}")
+                        writeln!(out, "@note ⚠ {id} 的冷启动状态未能保存（本轮跳过）: {e}")
                             .map_err(io_failed)?;
                     }
                 }
                 Err(e) => {
-                    writeln!(out, "⚠ {id} 的冷启动状态读取失败（本轮跳过）: {e}")
+                    writeln!(out, "@note ⚠ {id} 的冷启动状态读取失败（本轮跳过）: {e}")
                         .map_err(io_failed)?;
                 }
             }
@@ -7951,16 +7952,16 @@ where
                         } => {
                             match result {
                                 Extracted::Committed { promoted, .. } => {
-                                    writeln!(out, "…{character} 记住了 {promoted} 条（尾扫）")
+                                    writeln!(out, "@note …{character} 记住了 {promoted} 条（尾扫）")
                                         .map_err(io_failed)?;
                                 }
                                 Extracted::Declined(why) => {
-                                    writeln!(out, "…{character} 回想过了，这一段没有值得记的（{why}）（尾扫）")
+                                    writeln!(out, "@note …{character} 回想过了，这一段没有值得记的（{why}）（尾扫）")
                                             .map_err(io_failed)?;
                                 }
                                 Extracted::NotDue | Extracted::Stale => {}
                                 other => {
-                                    writeln!(out, "…{character} 回想: {other:?}（尾扫）")
+                                    writeln!(out, "@note …{character} 回想: {other:?}（尾扫）")
                                         .map_err(io_failed)?;
                                 }
                             }
@@ -7968,7 +7969,7 @@ where
                         crate::bg_jobs::BgJobOutcome::WriteTrouble {
                             character, error, ..
                         } => {
-                            writeln!(out, "…{character} 记忆提取失败（尾扫）: {error}")
+                            writeln!(out, "@note …{character} 记忆提取失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
                         crate::bg_jobs::BgJobOutcome::StateEvaluated { job_id, changes } => {
@@ -7988,7 +7989,7 @@ where
                                 if fate == crate::state_llm::SettlementFate::Discarded {
                                     writeln!(
                                         out,
-                                        "…本次结算结果已丢弃（对话已被修改，将按新版本重算）（尾扫）"
+                                        "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）（尾扫）"
                                     )
                                     .map_err(io_failed)?;
                                 }
@@ -8004,7 +8005,7 @@ where
                             }
                         }
                         crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
-                            writeln!(out, "…世界变化检测失败（尾扫）: {error}")
+                            writeln!(out, "@note …世界变化检测失败（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
                         // Discarded because the conversation was replaced while
@@ -8014,7 +8015,7 @@ where
                         crate::bg_jobs::BgJobOutcome::Superseded { .. } => {
                             writeln!(
                                 out,
-                                "…本次结算结果已丢弃（对话已被修改，将按新版本重算）（尾扫）"
+                                "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）（尾扫）"
                             )
                             .map_err(io_failed)?;
                         }
@@ -8030,13 +8031,13 @@ where
                             ..
                         } => match applied {
                             Some(applied) => {
-                                writeln!(out, "…{}（尾扫）", applied.summary())
+                                writeln!(out, "@note …{}（尾扫）", applied.summary())
                                     .map_err(io_failed)?;
                             }
                             None if evaluation.proposed_change() => {
                                 writeln!(
                                     out,
-                                    "…{} 的长期变更候选均未生效（{} 项）（尾扫）",
+                                    "@note …{} 的长期变更候选均未生效（{} 项）（尾扫）",
                                     character,
                                     evaluation.accepted.len()
                                 )
@@ -8045,7 +8046,7 @@ where
                             None => {}
                         },
                         crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
-                            writeln!(out, "…长期评估失败（将重试）（尾扫）: {error}")
+                            writeln!(out, "@note …长期评估失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
                         //  Same wording as the mid-conversation arm, with the
@@ -8059,7 +8060,7 @@ where
                             ..
                         } => match **outcome {
                             crate::role_world_prompt::RoleWorldOutcome::Stored { version } => {
-                                writeln!(out, "…{character} 重新理解了这个世界的运转方式（第 {version} 版）（尾扫）")
+                                writeln!(out, "@note …{character} 重新理解了这个世界的运转方式（第 {version} 版）（尾扫）")
                                     .map_err(io_failed)?;
                             }
                             crate::role_world_prompt::RoleWorldOutcome::Declined => {}
@@ -8069,19 +8070,19 @@ where
                         } => {
                             writeln!(
                                 out,
-                                "…{character} 的世界理解生成失败（将重试）（尾扫）: {error}"
+                                "@note …{character} 的世界理解生成失败（将重试）（尾扫）: {error}"
                             )
                             .map_err(io_failed)?;
                         }
                         crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
                             writeln!(
                                 out,
-                                "…一张新的角色卡已生成，等待你在「车卡提案」里审批（尾扫）"
+                                "@note …一张新的角色卡已生成，等待你在「车卡提案」里审批（尾扫）"
                             )
                             .map_err(io_failed)?;
                         }
                         crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
-                            writeln!(out, "…车卡生成失败（将重试）（尾扫）: {error}")
+                            writeln!(out, "@note …车卡生成失败（将重试）（尾扫）: {error}")
                                 .map_err(io_failed)?;
                         }
                     },
@@ -8731,7 +8732,7 @@ fn report_invalidation<W: Write>(
     }
     writeln!(
         out,
-        "…队列里依赖这一轮的 {} 个任务已作废，按新版本重排。",
+        "@note …队列里依赖这一轮的 {} 个任务已作废，按新版本重排。",
         outcome.superseded.len()
     )
     .map_err(io_failed)?;
@@ -8760,13 +8761,13 @@ fn report_stranded<W: Write>(out: &mut W, stranded: &Option<QueueFailure>) -> Re
         QueueFailure::NotInvalidated {
             count: StrandedJobs::Count(n),
             ..
-        } => writeln!(out, "⚠ 对话已改写，但有 {n} 个后台任务没能作废。").map_err(io_failed)?,
+        } => writeln!(out, "@note ⚠ 对话已改写，但有 {n} 个后台任务没能作废。").map_err(io_failed)?,
         QueueFailure::NotInvalidated {
             count: StrandedJobs::Unknown,
             ..
         } => writeln!(
             out,
-            "⚠ 对话已改写，但有若干后台任务没能作废（队列读不到，不知道具体几个）。",
+            "@note ⚠ 对话已改写，但有若干后台任务没能作废（队列读不到，不知道具体几个）。",
         )
         .map_err(io_failed)?,
         //  These were invalidated — so they will not run. What is missing is
@@ -8780,12 +8781,12 @@ fn report_stranded<W: Write>(out: &mut W, stranded: &Option<QueueFailure>) -> Re
             count, requeued, ..
         } => {
             if requeued.is_empty() {
-                writeln!(out, "⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。")
+                writeln!(out, "@note ⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。")
                     .map_err(io_failed)?
             } else {
                 writeln!(
                     out,
-                    "⚠ 对话已改写，但有 {count} 个后台任务没能重新排队（另有 {} 个已经排上）。",
+                    "@note ⚠ 对话已改写，但有 {count} 个后台任务没能重新排队（另有 {} 个已经排上）。",
                     requeued.len(),
                 )
                 .map_err(io_failed)?

@@ -104,8 +104,8 @@ pub fn replace_reply(
 
 /// 长按菜单「编辑」：手动改一句话的文案（用户的、角色的都行）。
 ///
-/// 和 [`replace_reply`] 同一条路：只换文案，坐标沿用；旧文案作为一个版本留着，
-/// 可以切回去。不重跑这一轮 —— 改一句旧话不该让后面的话跟着变。
+/// 和 [`replace_reply`] 同一条路：只换文案，坐标沿用；区别是旧文案作为一个版本
+/// 留着，可以切回去（[`replace_reply`] 是顶替，不留版本）。不重跑这一轮 —— 改一句旧话不该让后面的话跟着变。
 pub fn edit_line(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_id: &str,
@@ -129,7 +129,7 @@ pub fn edit_line(
         return Ok(ReplaceReport::default());
     }
     let session = old.session.clone();
-    repo.replace_turn_text_in_place(text, &id)
+    repo.edit_turn_text_in_place(text, &id)
         .map_err(|e| format!("cannot edit the line: {e}"))?;
     let outcome = crate::chat::cancel_unstarted_jobs(repo, &session, &[turn_id.to_string()])
         .map_err(|why| format!("已改好，但后台任务没能取消：{why}"))?;

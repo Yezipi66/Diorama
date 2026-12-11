@@ -50,6 +50,17 @@ pub struct DraftTurn {
 /// user 段，别的一律 system，相邻 system 段由 `to_messages` 合并。
 #[must_use]
 pub fn build_input(turns: &[DraftTurn]) -> RenderedInput {
+    build_input_for(turns, 1)
+}
+
+/// 「帮我回复」一次给几句（灵感卡片一页三张）。
+pub const SUGGESTIONS_PER_PAGE: usize = 3;
+
+/// 同 [`build_input`]，要 `want` 句。
+#[must_use]
+pub fn build_input_for(turns: &[DraftTurn], want: usize) -> RenderedInput {
+    let want = want.max(1);
+    let want_text = want.to_string();
     let mut transcript = String::new();
     for turn in turns {
         let who = turn.speaker.as_deref().unwrap_or("玩家");
@@ -66,7 +77,10 @@ pub fn build_input(turns: &[DraftTurn]) -> RenderedInput {
         segments: vec![
             RenderedSegment {
                 label: "draft.system".into(),
-                text: crate::prompt_templates::render_fresh(&crate::prompt_templates::DRAFT_REPLY, &[]),
+                text: crate::prompt_templates::render_fresh(
+                    &crate::prompt_templates::DRAFT_REPLY,
+                    &[("want", want_text.as_str())],
+                ),
                 speaker: None,
             },
             RenderedSegment {
@@ -76,7 +90,11 @@ pub fn build_input(turns: &[DraftTurn]) -> RenderedInput {
             },
             RenderedSegment {
                 label: dio_llm::CURRENT_USER_INPUT_LABEL.into(),
-                text: "写出玩家此刻最可能说的一句话。".to_string(),
+                text: if want == 1 {
+                    "写出玩家此刻最可能说的一句话。".to_string()
+                } else {
+                    format!("写出玩家此刻可能说的 {want} 句话，每行一句。")
+                },
                 speaker: None,
             },
         ],
@@ -143,6 +161,43 @@ pub fn draft(model: &dyn ChatModel, turns: &[DraftTurn]) -> Result<String, Strin
         return Err("模型没有给出可用的句子".to_string());
     }
     Ok(cleaned)
+}
+
+/// 起草几句备选（灵感卡片）。至少拿到一句才算成功；模型多给的截掉、重复的去掉。
+pub fn draft_many(model: &dyn ChatModel, turns: &[DraftTurn], want: usize) -> Result<Vec<String>, String> {
+    let input = build_input_for(turns, want);
+    let reply = model
+        .reply(&ChatRequest::new(&input))
+        .map_err(|e| e.to_string())?;
+    let lines = crate::reply_rewrite::parse_candidates(&reply.text, want.max(1));
+    if lines.is_empty() {
+        return Err("模型没有给出可用的句子".to_string());
+    }
+    Ok(lines)
+}
+
+/// 用盘上的对话那一路起草几句备选。
+#[cfg(feature = "llm-http")]
+pub fn draft_many_with_settings(
+    settings: &crate::config::Settings,
+    turns: &[DraftTurn],
+    want: usize,
+) -> Result<Vec<String>, String> {
+    let hub = settings.build_hub().map_err(|e| e.to_string())?;
+    let model = hub
+        .http_chat_model(&dio_llm::Role::chat(), dio_llm::ThinkingPolicy::Off)
+        .map_err(|e| e.to_string())?;
+    draft_many(&model, turns, want)
+}
+
+/// 离线构建：确定性 stub。
+#[cfg(not(feature = "llm-http"))]
+pub fn draft_many_with_settings(
+    _settings: &crate::config::Settings,
+    turns: &[DraftTurn],
+    want: usize,
+) -> Result<Vec<String>, String> {
+    draft_many(&dio_llm::StubChatModel::new(), turns, want)
 }
 
 /// 用盘上的**对话那一路**连接起草一句。

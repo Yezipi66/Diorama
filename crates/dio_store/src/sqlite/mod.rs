@@ -3576,7 +3576,10 @@ fn mint_map_node_id(layer: i64) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("node_{nanos}_{layer}")
+    //  有的机器时钟是粗粒度的，同一刻连建两个节点会撞号；进程内再加一个序号。
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("node_{nanos}_{seq}_{layer}")
 }
 
 /// One map node (v9).

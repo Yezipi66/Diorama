@@ -160,10 +160,9 @@ describe("Composer 的「帮我回复」", () => {
   });
 
   it("灯泡在发送箭头左边", () => {
-    render(<Composer onSend={async () => {}} onDraft={async () => "你的句子"} />);
+    render(<Composer onSend={async () => {}} onDraft={async () => ["你的句子"]} />);
     const icon = screen.getByTestId("draft-icon");
     const arrowNode = screen.getByTestId("send-arrow");
-    // 同一个父容器里，灯泡在箭头之前 —— 位置是这次要求的，不是巧合。
     expect(icon.closest("button")!.parentElement).toBe(arrowNode.closest("button")!.parentElement);
     expect(
       icon.closest("button")!.compareDocumentPosition(arrowNode.closest("button")!) &
@@ -171,21 +170,63 @@ describe("Composer 的「帮我回复」", () => {
     ).toBeTruthy();
   });
 
-  it("点了就把模型写的那句填进输入框", async () => {
-    const onDraft = vi.fn(async () => "我跟你一起走。");
+  it("点了摆出灵感卡片，点一张填进输入框", async () => {
+    const onDraft = vi.fn(async () => ["我跟你一起走。", "你先说清楚。", "转身离开"]);
     render(<Composer onSend={async () => {}} onDraft={onDraft} />);
     await act(async () => {
       fireEvent.click(bulb()!);
     });
     expect(onDraft).toHaveBeenCalledTimes(1);
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("我跟你一起走。");
+    const cards = screen.getAllByTestId("idea-card");
+    expect(cards).toHaveLength(3);
+    fireEvent.click(cards[1]);
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("你先说清楚。");
+    expect(screen.queryByTestId("idea-panel")).toBeNull();
+  });
+
+  it("换一批多出一页，可以翻回上一批；再点灯泡只是开合，不重新要", async () => {
+    let n = 0;
+    const onDraft = vi.fn(async () => {
+      n += 1;
+      return [`第${n}批`];
+    });
+    render(<Composer onSend={async () => {}} onDraft={onDraft} />);
+    await act(async () => {
+      fireEvent.click(bulb()!);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /换一批/ }));
+    });
+    expect(screen.getByTestId("idea-pager").textContent).toBe("2 / 2");
+    expect(screen.getByTestId("idea-card").textContent).toBe("第2批");
+    fireEvent.click(screen.getByRole("button", { name: "上一批" }));
+    expect(screen.getByTestId("idea-card").textContent).toBe("第1批");
+    fireEvent.click(bulb()!);
+    expect(screen.queryByTestId("idea-panel")).toBeNull();
+    fireEvent.click(bulb()!);
+    expect(screen.getByTestId("idea-panel")).toBeTruthy();
+    expect(onDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it("对话往前走了，攒下的灵感作废", async () => {
+    const onDraft = vi.fn(async () => ["一句"]);
+    const { rerender } = render(<Composer onSend={async () => {}} onDraft={onDraft} draftKey="m1" />);
+    await act(async () => {
+      fireEvent.click(bulb()!);
+    });
+    rerender(<Composer onSend={async () => {}} onDraft={onDraft} draftKey="m2" />);
+    expect(screen.queryByTestId("idea-panel")).toBeNull();
+    await act(async () => {
+      fireEvent.click(bulb()!);
+    });
+    expect(onDraft).toHaveBeenCalledTimes(2);
   });
 
   it("等模型时灯泡转圈且不可点，连点不会发两次", async () => {
-    let release: (value: string) => void = () => {};
+    let release: (value: string[]) => void = () => {};
     const onDraft = vi.fn(
       () =>
-        new Promise<string>((resolve) => {
+        new Promise<string[]>((resolve) => {
           release = resolve;
         }),
     );
@@ -198,29 +239,28 @@ describe("Composer 的「帮我回复」", () => {
     expect(button.disabled).toBe(true);
     await act(async () => {
       fireEvent.click(button);
-      release("一句话");
+      release(["一句话"]);
     });
     expect(onDraft).toHaveBeenCalledTimes(1);
   });
 
-  it("拿到空串时输入框保持原样（失败已经由上层显示）", async () => {
-    render(<Composer onSend={async () => {}} onDraft={async () => ""} />);
+  it("什么都没拿到时输入框保持原样、卡片不留（失败已经由上层显示）", async () => {
+    render(<Composer onSend={async () => {}} onDraft={async () => []} />);
     await act(async () => {
       fireEvent.click(bulb()!);
     });
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByTestId("idea-panel")).toBeNull();
   });
 
-  it("输入框里已经有字时不可用 —— 那是「补完」，不是这个功能", () => {
-    render(<Composer onSend={async () => {}} onDraft={async () => "一句"} />);
+  it("输入框里已经有字时灯泡让位 —— 那是「补完」，不是这个功能", () => {
+    render(<Composer onSend={async () => {}} onDraft={async () => ["一句"]} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "我已经写了半" } });
-    const button = bulb() as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(button.getAttribute("title")).toContain("输入框为空时才可用");
+    expect(bulb()).toBeNull();
   });
 
   it("未开局时也不可用", () => {
-    render(<Composer onSend={async () => {}} onDraft={async () => "一句"} disabled />);
+    render(<Composer onSend={async () => {}} onDraft={async () => ["一句"]} disabled />);
     expect((bulb() as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ImagePlus, LoaderCircle, TerminalSquare, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, PenLine, RefreshCw, TerminalSquare, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { listSlashCommands, type SlashCommandMeta, type StagedImageDto } from "../api";
@@ -52,12 +52,17 @@ export interface ComposerProps {
   /** 这一回合正在被回答（`chat-busy` 事件，#47）。 */
   generating?: boolean;
   /**
-   * 「帮我回复」：让对话模型写一句，填进输入框。
+   * 「帮我回复」：让对话模型写几句备选，摆成灵感卡片，点一张填进输入框。
    *
-   * 返回空串表示没拿到（失败已经由上层显示），这时输入框保持原样。
+   * 返回空数组表示没拿到（失败已经由上层显示）。
    * 不传这个属性就不显示那颗灯泡 —— 没有对话在跑时它没有意义。
    */
-  onDraft?: () => Promise<string>;
+  onDraft?: () => Promise<string[]>;
+  /**
+   * 对话推进的标记（最后一条消息的 id）。一变，攒下的灵感就过期了 ——
+   * 它们接的是上一段话。
+   */
+  draftKey?: string | null;
 }
 
 /**
@@ -99,6 +104,7 @@ export function Composer({
   disabledReason = null,
   generating = false,
   onDraft,
+  draftKey = null,
   onStageImage,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -236,18 +242,48 @@ export function Composer({
   // 而悄悄覆盖用户已经写下的半句话，比不给这个按钮更糟。
   const canDraft = Boolean(onDraft) && !disabled && !sending && !drafting && !hasText;
 
-  const askDraft = async () => {
-    if (!onDraft || !canDraft) return;
+  // 灵感卡片：每拿一批算一页，翻页看回之前的；对话往前走了就全部作废。
+  const [ideaPages, setIdeaPages] = useState<string[][]>([]);
+  const [ideaPage, setIdeaPage] = useState(0);
+  const [ideasOpen, setIdeasOpen] = useState(false);
+  useEffect(() => {
+    setIdeaPages([]);
+    setIdeaPage(0);
+    setIdeasOpen(false);
+  }, [draftKey]);
+
+  const fetchIdeas = async () => {
+    if (!onDraft || drafting) return;
     setDrafting(true);
+    setIdeasOpen(true);
     try {
-      const next = await onDraft();
-      if (next) {
-        setText(next);
-        textareaRef.current?.focus();
+      const next = (await onDraft()).filter((line) => line.trim().length > 0);
+      if (next.length > 0) {
+        setIdeaPages((prev) => {
+          setIdeaPage(prev.length);
+          return [...prev, next];
+        });
+      } else if (ideaPages.length === 0) {
+        setIdeasOpen(false);
       }
     } finally {
       setDrafting(false);
     }
+  };
+
+  const askDraft = async () => {
+    if (!onDraft || !canDraft) return;
+    if (ideaPages.length > 0) {
+      setIdeasOpen((open) => !open);
+      return;
+    }
+    await fetchIdeas();
+  };
+
+  const useIdea = (line: string) => {
+    setText(line);
+    setIdeasOpen(false);
+    textareaRef.current?.focus();
   };
 
   const submit = async () => {
@@ -266,9 +302,83 @@ export function Composer({
     }
   };
 
+  const ideas = ideaPages[ideaPage] ?? [];
+
   return (
-    <div className="border-t px-6 py-3.5">
+    <div className="border-t px-3 py-2.5 sm:px-6 sm:py-3.5">
       <div className="max-w-[680px] mx-auto relative">
+        {ideasOpen && onDraft ? (
+          <div data-testid="idea-panel" className="dio-enter mb-2 rounded-lg border bg-muted/30 p-2">
+            <div className="flex items-center gap-2 px-1 pb-1.5 text-xs text-muted-foreground">
+              <span className="flex-1">灵感</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                disabled={drafting || disabled}
+                onClick={() => void fetchIdeas()}
+              >
+                <RefreshCw className={`size-3.5 ${drafting ? "animate-spin" : ""}`} />
+                换一批
+              </Button>
+              <button
+                type="button"
+                aria-label="收起灵感"
+                className="rounded p-1 hover:text-foreground"
+                onClick={() => setIdeasOpen(false)}
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+            {ideas.length === 0 ? (
+              <p className="px-1 py-3 text-center text-xs text-muted-foreground">
+                {drafting ? "正在想…" : "没有拿到可用的句子"}
+              </p>
+            ) : (
+              <ul className="grid gap-1.5">
+                {ideas.map((line, i) => (
+                  <li key={`${ideaPage}-${i}`}>
+                    <button
+                      type="button"
+                      data-testid="idea-card"
+                      onClick={() => useIdea(line)}
+                      className="dio-press-surface flex w-full items-center gap-2.5 rounded-md border border-border/60 bg-background/60 px-3 py-2.5 text-left text-sm"
+                    >
+                      <PenLine className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 break-words">{line}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {ideaPages.length > 1 ? (
+              <div className="flex items-center justify-end gap-1 pt-1.5 text-xs text-muted-foreground">
+                <button
+                  type="button"
+                  aria-label="上一批"
+                  className="rounded p-1 disabled:opacity-40"
+                  disabled={ideaPage === 0}
+                  onClick={() => setIdeaPage((n) => Math.max(0, n - 1))}
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+                <span data-testid="idea-pager">
+                  {ideaPage + 1} / {ideaPages.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label="下一批"
+                  className="rounded p-1 disabled:opacity-40"
+                  disabled={ideaPage >= ideaPages.length - 1}
+                  onClick={() => setIdeaPage((n) => Math.min(ideaPages.length - 1, n + 1))}
+                >
+                  <ChevronRight className="size-4" />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {/* slash 命令菜单：absolute 浮层，盖在聊天历史上、不占文档流 —— 输入框行黑框纹丝不动 */}
         {menuOpen && slashMatches.length > 0 && (
           <div
@@ -324,7 +434,7 @@ export function Composer({
         ) : null}
 
         <div
-          className="flex items-end gap-2.5 rounded-lg border bg-muted/30 p-2 pl-3"
+          className="flex items-end gap-1 rounded-lg border bg-muted/30 p-1.5 pl-3 sm:gap-2.5 sm:p-2 sm:pl-3"
           onDragOver={(e) => {
             if (!onStageImage) return;
             e.preventDefault();
@@ -437,6 +547,7 @@ export function Composer({
               <Button
                 type="button"
                 size="icon"
+                className="size-8 shrink-0 sm:size-9"
                 variant="ghost"
                 aria-label="添加图片"
                 title="添加图片：也可以直接粘贴"
@@ -451,20 +562,19 @@ export function Composer({
               </Button>
             </>
           ) : null}
-          {onDraft ? (
+          {/* 有字时灯泡不出场（它只在输入框为空时可用），把位置让给输入框。 */}
+          {onDraft && !hasText ? (
             <Button
               type="button"
               size="icon"
+                className="size-8 shrink-0 sm:size-9"
               variant="ghost"
               onClick={() => void askDraft()}
               disabled={!canDraft}
               data-testid="draft-button"
               aria-label="帮我回复"
-              title={
-                hasText
-                  ? "输入框为空时才可用（不清空已经写下的内容）"
-                  : "帮我回复：由对话模型写一句，填进输入框"
-              }
+              aria-expanded={ideasOpen}
+              title="帮我回复：由对话模型写几句备选，点一句填进输入框"
             >
               {drafting ? (
                 <LoaderCircle
@@ -478,6 +588,7 @@ export function Composer({
           ) : null}
           <Button
             size="icon"
+                className="size-8 shrink-0 sm:size-9"
             onClick={() => void submit()}
             disabled={!canSend}
             aria-label={showSpinner ? "等待回复" : "发送"}
