@@ -12,7 +12,12 @@ import {
 } from "../components/ui/alert-dialog";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
-import { resetPromptTemplate, savePromptTemplate, type PromptIssue, type PromptTemplate } from "../api";
+import {
+  resetPromptTemplate,
+  savePromptTemplate,
+  type PromptIssue,
+  type PromptTemplate,
+} from "../api";
 import { droppedSlots, unknownSlots } from "./slotsIn";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 import { toast } from "sonner";
@@ -67,7 +72,10 @@ export interface PromptSectionProps {
 }
 
 /** 「高级」页按模型通道分组，顺序与设置页导航一致。 */
-export const PROMPT_LANE_GROUPS: ReadonlyArray<{ lane: PromptTemplate["lane"]; label: string }> = [
+export const PROMPT_LANE_GROUPS: ReadonlyArray<{
+  lane: PromptTemplate["lane"];
+  label: string;
+}> = [
   { lane: "chat", label: "对话" },
   { lane: "director", label: "导演" },
   { lane: "state", label: "状态" },
@@ -75,7 +83,12 @@ export const PROMPT_LANE_GROUPS: ReadonlyArray<{ lane: PromptTemplate["lane"]; l
   { lane: "card", label: "角色与立绘" },
 ];
 
-export function PromptSection({ configDir, templates, loading, onReload }: PromptSectionProps) {
+export function PromptSection({
+  configDir,
+  templates,
+  loading,
+  onReload,
+}: PromptSectionProps) {
   return (
     <section aria-labelledby="prompts-heading" className="grid gap-3">
       <h3 id="prompts-heading" className="font-serif text-sm font-semibold">
@@ -84,10 +97,15 @@ export function PromptSection({ configDir, templates, loading, onReload }: Promp
 
       <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-relaxed">
         <AlertTriangle className="mr-1 inline size-3.5 text-warning" />
-        <strong className="text-foreground">提示词直接决定模型如何判断、如何说话。</strong>改错了<strong className="text-foreground">不会报错</strong>，
-        只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}，下方会立即提示。保存后
+        <strong className="text-foreground">
+          提示词直接决定模型如何判断、如何说话。
+        </strong>
+        改错了<strong className="text-foreground">不会报错</strong>，
+        只会让故事逐渐偏离。保存不会被拦截；如果修改后缺少 {"{%变量%}"}
+        ，下方会立即提示。保存后
         <strong className="text-foreground">{APPLIES_NEXT_HINT}</strong>
-        ，当前对话仍使用开始对话时的版本；AI 建世界、代写玩家回复与台词改写下一次使用时就换成新版本。
+        ，当前对话仍使用开始对话时的版本；AI
+        建世界、代写玩家回复与台词改写下一次使用时就换成新版本。
       </p>
 
       {templates.length === 0 ? (
@@ -97,24 +115,37 @@ export function PromptSection({ configDir, templates, loading, onReload }: Promp
       ) : (
         <div className="grid gap-2">
           {PROMPT_LANE_GROUPS.map(({ lane, label }) => {
-            const group = templates.filter((template) => template.lane === lane);
+            const group = templates.filter(
+              (template) => template.lane === lane,
+            );
             if (group.length === 0) return null;
-            const changed = group.filter((template) => template.source !== "builtin").length;
+            const changed = group.filter(
+              (template) => template.source !== "builtin",
+            ).length;
             return (
               // 按通道折叠：二十多个编辑框摊在一页上，手机上翻不到底。
-              <details key={lane} data-testid={`prompt-group-${lane}`} className="rounded-md border border-border/60">
+              <details
+                key={lane}
+                data-testid={`prompt-group-${lane}`}
+                className="rounded-md border border-border/60"
+              >
                 <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
                   {label}
                   <span className="ml-2 text-xs font-normal text-muted-foreground">
-                    {group.length} 条{changed > 0 ? `，已改写 ${changed} 条` : ""}
+                    {group.length} 条
+                    {changed > 0 ? `，已改写 ${changed} 条` : ""}
                   </span>
                 </summary>
-                <ul className="grid gap-4 border-t border-border/60 px-3 py-3">
+                <ul className="grid gap-2 border-t border-border/60 px-3 py-3">
                   {group.map((template) => (
                     // key 带上 source：保存 / 恢复之后 source 会变，条目重新挂载，
                     // 编辑框回到「盘上现在这一版」—— 不会把上一次的草稿留在界面上。
                     <li key={`${template.id}:${template.source}`}>
-                      <PromptEditor template={template} configDir={configDir} onReload={onReload} />
+                      <PromptEditor
+                        template={template}
+                        configDir={configDir}
+                        onReload={onReload}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -143,8 +174,12 @@ function PromptEditor({
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const dropped = overridden || draft !== template.active ? droppedSlots(template.builtin, draft) : [];
-  const misspelled = draft !== template.active ? unknownSlots(template.builtin, draft) : [];
+  const dropped =
+    overridden || draft !== template.active
+      ? droppedSlots(template.builtin, draft)
+      : [];
+  const misspelled =
+    draft !== template.active ? unknownSlots(template.builtin, draft) : [];
   const blank = draft.trim().length === 0;
   const dirty = draft !== template.active;
 
@@ -175,9 +210,16 @@ function PromptEditor({
   }
 
   return (
-    <div className="grid gap-2" data-testid={`prompt-${template.id}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-serif text-xs font-semibold">{template.title}</span>
+    // 每条模板再折一层：编辑框自带滚动，手机上两三个展开的编辑框就占满一屏，
+    // 手指落在编辑框里只滚编辑框，页面翻不到后面的模板。收起时只剩标题一行。
+    <details
+      className="group rounded-md border border-border/40"
+      data-testid={`prompt-${template.id}`}
+    >
+      <summary className="flex cursor-pointer select-none flex-wrap items-center gap-2 px-2 py-2">
+        <span className="font-serif text-xs font-semibold">
+          {template.title}
+        </span>
         <span
           className={
             overridden
@@ -190,9 +232,16 @@ function PromptEditor({
         {overridden ? (
           // 指纹 = 改写文本的短 SHA-256。两段记忆是在哪一版改写下写出来的，
           // 就靠它区分 —— 所以它要显示出来，而不是只存在后端。
-          <code className="text-[10px] text-muted-foreground">{template.source.replace(/^override:/, "")}</code>
+          <code className="text-[10px] text-muted-foreground">
+            {template.source.replace(/^override:/, "")}
+          </code>
         ) : null}
-        <div className="ml-auto flex items-center gap-1.5">
+        {dirty ? (
+          <span className="text-[10px] text-muted-foreground">未保存</span>
+        ) : null}
+      </summary>
+      <div className="grid gap-2 border-t border-border/40 px-2 py-2">
+        <div className="flex items-center justify-end gap-1.5">
           <Button
             type="button"
             variant="ghost"
@@ -213,103 +262,118 @@ function PromptEditor({
             恢复默认
           </Button>
         </div>
-      </div>
 
-      {showBuiltin ? (
-        <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px] leading-relaxed whitespace-pre-wrap">
-          {template.builtin}
-        </pre>
-      ) : null}
-
-      <Textarea
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-        spellCheck={false}
-        className="max-h-72 min-h-32 font-mono text-[11px]"
-        aria-label={`编辑「${template.title}」的提示词`}
-      />
-
-      {blank && dirty ? (
-        <p
-          role="alert"
-          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
-        >
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
-          <span>
-            内容为空。保存后将使用默认提示词。
-          </span>
-        </p>
-      ) : null}
-
-      {dropped.length > 0 ? (
-        <p
-          role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px]"
-        >
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-          <span>
-            缺少 {dropped.map((name) => `{%${name}%}`).join("、")}
-            ，对应的内容将不会发送给模型。仍可保存，请先查看下方列出的影响。
-          </span>
-        </p>
-      ) : null}
-
-      {misspelled.length > 0 ? (
-        <p
-          role="alert"
-          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
-        >
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
-          <span>
-            {misspelled.map((name) => `{%${name}%}`).join("、")} 不是此提示词可用的变量，
-            可能拼写有误。它会按原文发送给模型，可能出现在输出中。
-          </span>
-        </p>
-      ) : null}
-
-      {issues.length > 0 ? (
-        <ul className="grid gap-1 rounded-md border p-2">
-          {issues.map((issue, index) => (
-            <li
-              key={`${issue.severity}-${index}`}
-              className={
-                issue.severity === "high"
-                  ? "text-[11px] text-destructive"
-                  : "text-[11px] text-warning"
-              }
-            >
-              {issue.severity === "high" ? "高风险：" : "提示："}
-              {issue.message}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      <div className="flex items-center gap-2">
-        <Button type="button" size="sm" onClick={handleSave} disabled={saving || !dirty}>
-          {saving ? "保存中…" : "保存"}
-        </Button>
-        {dirty ? (
-          <span className="text-[11px] text-muted-foreground">有未保存的修改</span>
+        {showBuiltin ? (
+          <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px] leading-relaxed whitespace-pre-wrap">
+            {template.builtin}
+          </pre>
         ) : null}
-      </div>
 
-      <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>恢复「{template.title}」的默认提示词</AlertDialogTitle>
-            <AlertDialogDescription>
-              对该提示词的修改将被删除，无法恢复（
-              配置目录下的 <code>prompts/{template.id}.txt</code>{configDir ? <>（位于 <code>{configDir}</code>）</> : null}
-              ）。其他提示词不受影响。新建世界或切换世界时使用默认版本。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleReset}>恢复默认</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+        <Textarea
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          spellCheck={false}
+          className="max-h-[40dvh] min-h-32 overscroll-auto font-mono text-[11px] sm:max-h-72"
+          aria-label={`编辑「${template.title}」的提示词`}
+        />
+
+        {blank && dirty ? (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+            <span>内容为空。保存后将使用默认提示词。</span>
+          </p>
+        ) : null}
+
+        {dropped.length > 0 ? (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px]"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+            <span>
+              缺少 {dropped.map((name) => `{%${name}%}`).join("、")}
+              ，对应的内容将不会发送给模型。仍可保存，请先查看下方列出的影响。
+            </span>
+          </p>
+        ) : null}
+
+        {misspelled.length > 0 ? (
+          <p
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+            <span>
+              {misspelled.map((name) => `{%${name}%}`).join("、")}{" "}
+              不是此提示词可用的变量，
+              可能拼写有误。它会按原文发送给模型，可能出现在输出中。
+            </span>
+          </p>
+        ) : null}
+
+        {issues.length > 0 ? (
+          <ul className="grid gap-1 rounded-md border p-2">
+            {issues.map((issue, index) => (
+              <li
+                key={`${issue.severity}-${index}`}
+                className={
+                  issue.severity === "high"
+                    ? "text-[11px] text-destructive"
+                    : "text-[11px] text-warning"
+                }
+              >
+                {issue.severity === "high" ? "高风险：" : "提示："}
+                {issue.message}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleSave}
+            disabled={saving || !dirty}
+          >
+            {saving ? "保存中…" : "保存"}
+          </Button>
+          {dirty ? (
+            <span className="text-[11px] text-muted-foreground">
+              有未保存的修改
+            </span>
+          ) : null}
+        </div>
+
+        <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                恢复「{template.title}」的默认提示词
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                对该提示词的修改将被删除，无法恢复（ 配置目录下的{" "}
+                <code>prompts/{template.id}.txt</code>
+                {configDir ? (
+                  <>
+                    （位于 <code>{configDir}</code>）
+                  </>
+                ) : null}
+                ）。其他提示词不受影响。新建世界或切换世界时使用默认版本。
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>取消</AlertDialogCancel>
+              <AlertDialogAction onClick={handleReset}>
+                恢复默认
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    </details>
   );
 }
