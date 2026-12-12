@@ -958,6 +958,21 @@ pub struct AppSettings {
     /// 「导演」一路是否启用（缺键 = 开）。关掉后按名单轮流发言，连接配置保留。
     #[serde(default = "lane_on")]
     pub director_enabled: bool,
+    /// 导演接口：`chat`（对话模型）或 `decision`（决策模型）。缺键 = `chat`。
+    #[serde(default = "director_api_kind_default")]
+    pub director_api_kind: String,
+    /// 决策模型：第一名对第二名的概率倍数门槛。
+    #[serde(default = "director_decide_ratio_default")]
+    pub director_decide_ratio: f64,
+    /// 决策模型：点名判定门槛。
+    #[serde(default = "director_named_threshold_default")]
+    pub director_named_threshold: f64,
+    /// 决策模型：新角色判定门槛。
+    #[serde(default = "director_new_char_threshold_default")]
+    pub director_new_char_threshold: f64,
+    /// 决策模型：两次新角色判定之间的冷却（用户回合）。
+    #[serde(default = "director_new_char_cooldown_default")]
+    pub director_new_char_cooldown: u32,
     /// ComfyUI 服务地址；空串 = 没有立绘步骤。
     pub portrait_endpoint: String,
     /// ComfyUI 工作流文件；空串 = 用内置最小图。只对 ComfyUI 类型的立绘端点生效。
@@ -1124,6 +1139,11 @@ impl Default for AppSettings {
             card_tool_enabled: true,
             state_enabled: true,
             director_enabled: true,
+            director_api_kind: director_api_kind_default(),
+            director_decide_ratio: director_decide_ratio_default(),
+            director_named_threshold: director_named_threshold_default(),
+            director_new_char_threshold: director_new_char_threshold_default(),
+            director_new_char_cooldown: director_new_char_cooldown_default(),
             portrait_endpoint: String::new(),
             portrait_workflow: String::new(),
             portrait_model: String::new(),
@@ -1520,6 +1540,22 @@ where
 /// 设置里各路「启用」开关缺键时的值：开。
 fn lane_on() -> bool {
     true
+}
+
+fn director_api_kind_default() -> String {
+    "chat".to_string()
+}
+fn director_decide_ratio_default() -> f64 {
+    dio_app::config::DEFAULT_DIRECTOR_DECIDE_RATIO
+}
+fn director_named_threshold_default() -> f64 {
+    dio_app::config::DEFAULT_DIRECTOR_NAMED_THRESHOLD
+}
+fn director_new_char_threshold_default() -> f64 {
+    dio_app::config::DEFAULT_DIRECTOR_NEW_CHAR_THRESHOLD
+}
+fn director_new_char_cooldown_default() -> u32 {
+    dio_app::config::DEFAULT_DIRECTOR_NEW_CHAR_COOLDOWN
 }
 
 fn chat_settings() -> dio_app::Settings {
@@ -2035,6 +2071,25 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
         director_enabled: get_env_opt("DIORAMA_DIRECTOR_ENABLED")
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+        director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env("DIORAMA_DIRECTOR_API_KIND"))
+            .as_str()
+            .to_string(),
+        director_decide_ratio: parse_f64_or(
+            &get_env("DIORAMA_DIRECTOR_DECIDE_RATIO"),
+            director_decide_ratio_default(),
+        ),
+        director_named_threshold: parse_f64_or(
+            &get_env("DIORAMA_DIRECTOR_NAMED_THRESHOLD"),
+            director_named_threshold_default(),
+        ),
+        director_new_char_threshold: parse_f64_or(
+            &get_env("DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD"),
+            director_new_char_threshold_default(),
+        ),
+        director_new_char_cooldown: parse_u32_or(
+            &get_env("DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN"),
+            director_new_char_cooldown_default(),
+        ),
         portrait_endpoint,
         portrait_workflow: get_env("DIORAMA_PORTRAIT_WORKFLOW"),
         portrait_model: get_env("DIORAMA_PORTRAIT_MODEL"),
@@ -2282,6 +2337,16 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         "DIORAMA_STATE_ENABLED", Some(if settings.state_enabled { "true" } else { "false" }));
     collect_env_update(&mut updates,
         "DIORAMA_DIRECTOR_ENABLED", Some(if settings.director_enabled { "true" } else { "false" }));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_API_KIND",
+        Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_DECIDE_RATIO",
+        Some(&settings.director_decide_ratio.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
+        Some(&settings.director_named_threshold.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
+        Some(&settings.director_new_char_threshold.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
+        Some(&settings.director_new_char_cooldown.to_string()));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
     // 立绘一路的其余三项与其他各路一样整包回传：值由「连接与模型」写入，

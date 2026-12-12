@@ -31,6 +31,8 @@ export interface NumberField {
   hint: string;
   /** 允许的最小值。 */
   min: number;
+  /** 允许的最大值；缺省不设上限。 */
+  max?: number;
   /** 字段的只读标识，供测试与定位使用。 */
   testId: string;
   /** 小数旋钮（如衰减系数）。缺省按整数校验。 */
@@ -56,13 +58,16 @@ export interface NumberFieldSectionProps {
   fields: NumberField[];
   settings: AppSettingsDto | null;
   onSaved: () => void;
+  /** 保存按钮的测试标识；一页有两节时用来区分。 */
+  saveTestId?: string;
 }
 
 /** 解析一个不小于 `min` 的数值；不合法返回 null，与 0 区分开。 */
-function validNumber(raw: string, min: number, decimal: boolean): number | null {
+function validNumber(raw: string, min: number, decimal: boolean, max?: number): number | null {
   const text = raw.trim();
   if (decimal ? !/^\d+(\.\d+)?$/.test(text) : !/^\d+$/.test(text)) return null;
   const parsed = Number(text);
+  if (max !== undefined && parsed > max) return null;
   return parsed >= min ? parsed : null;
 }
 
@@ -71,6 +76,7 @@ export function NumberFieldSection({
   fields,
   settings,
   onSaved,
+  saveTestId = "number-fields-save",
 }: NumberFieldSectionProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -100,13 +106,16 @@ export function NumberFieldSection({
   const textOf = (field: NumberField) =>
     drafts[field.key as string] ?? (settings ? String(settings[field.key]) : "");
   const parsedOf = (field: NumberField) =>
-    validNumber(textOf(field), field.min, field.decimal ?? false);
+    validNumber(textOf(field), field.min, field.decimal ?? false, field.max);
 
   const problemOf = (field: NumberField): string | null => {
     if (field.options) return null;
     const text = textOf(field);
     if (text.trim() === "") return `${field.label}须填写数值。`;
     if (parsedOf(field) === null) {
+      if (field.max !== undefined) {
+        return `${field.label}须在 ${field.min} 到 ${field.max} 之间。`;
+      }
       return field.decimal
         ? `${field.label}须为不小于 ${field.min} 的数值。`
         : `${field.label}须为不小于 ${field.min} 的整数。`;
@@ -227,7 +236,7 @@ export function NumberFieldSection({
         <Button
           type="button"
           size="sm"
-          data-testid="number-fields-save"
+          data-testid={saveTestId}
           disabled={!dirty || saving || problems.length > 0}
           onClick={() => void save()}
         >

@@ -285,6 +285,57 @@ const DIRECTOR_FIELDS: NumberField[] = [
   },
 ];
 
+const DIRECTOR_KIND_FIELDS: NumberField[] = [
+  {
+    key: "director_api_kind",
+    label: "接口类型",
+    hint: "决策模型（如 Perplexity Decider）只回答固定题目并给出概率，响应快；端点、模型与密钥沿用导演的连接配置，OpenRouter 端点自动换成决策接口地址。",
+    min: 0,
+    testId: "field-director-api-kind",
+    options: [
+      { value: "chat", label: "对话模型" },
+      { value: "decision", label: "决策模型" },
+    ],
+  },
+];
+
+/** 决策模型的四个门槛。只在接口类型为决策模型时生效。 */
+const DECIDER_FIELDS: NumberField[] = [
+  {
+    key: "director_decide_ratio",
+    label: "选人倍数门槛",
+    hint: "第一名的概率达到第二名的该倍数时直接由第一名发言；未达到时，在概率不低于第一名除以该倍数的角色里选发言最少者。最小为 1。",
+    min: 1,
+    decimal: true,
+    testId: "field-director-decide-ratio",
+  },
+  {
+    key: "director_named_threshold",
+    max: 1,
+    label: "点名判定门槛",
+    hint: "玩家这句被判定为点名某角色的最低概率（0 到 1）。被点名的角色按点名先后依次先发言。",
+    min: 0,
+    decimal: true,
+    testId: "field-director-named-threshold",
+  },
+  {
+    key: "director_new_char_threshold",
+    max: 1,
+    label: "新角色判定门槛",
+    hint: "判定需要新角色登场的最低概率（0 到 1）。门槛越高，新建越少。",
+    min: 0,
+    decimal: true,
+    testId: "field-director-new-char-threshold",
+  },
+  {
+    key: "director_new_char_cooldown",
+    label: "新角色冷却（用户回合）",
+    hint: "提出新角色或提案被拒之后，相隔该数目的用户回合才再次判定。",
+    min: 0,
+    testId: "field-director-new-char-cooldown",
+  },
+];
+
 const STATE_FIELDS: NumberField[] = [
   {
     key: "state_max_retries",
@@ -568,10 +619,21 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               ) : null}
               <NumberFieldSection
                 title="调度参数"
-                fields={DIRECTOR_FIELDS}
+                fields={[...DIRECTOR_KIND_FIELDS, ...DIRECTOR_FIELDS]}
                 settings={settings}
                 onSaved={reload}
               />
+              <details data-testid="director-advanced" className="rounded-md border p-3">
+                <summary className="cursor-pointer text-sm">高级 · 决策模型门槛</summary>
+                <div className="mt-3">
+                  <NumberFieldSection
+                    fields={DECIDER_FIELDS}
+                    settings={settings}
+                    onSaved={reload}
+                    saveTestId="decider-fields-save"
+                  />
+                </div>
+              </details>
             </div>
 
             <div data-testid={`settings-page-state`} hidden={activePage !== "state"} className="space-y-5">

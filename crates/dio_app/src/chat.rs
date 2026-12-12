@@ -1371,6 +1371,35 @@ where
                 && settings.director_endpoint.is_some()
                 && settings.director_model.is_some()
             {
+                if settings.director_api_kind == crate::config::DirectorApiKind::Decision {
+                    //  决策模型接口：与对话接口共用端点、模型与密钥。
+                    use dio_llm::hub::KeyStore;
+                    let key = dio_llm::hub::ChainKeyStore::standard()
+                        .lookup(&Role::director())
+                        .ok()
+                        .flatten();
+                    let endpoint = settings.director_endpoint.as_deref().unwrap_or_default();
+                    let model = settings.director_model.as_deref().unwrap_or_default();
+                    let timeout = settings
+                        .director_timeout
+                        .unwrap_or(std::time::Duration::from_secs(30));
+                    match crate::director_decider::HttpDecisionBackend::new(
+                        endpoint,
+                        model,
+                        key.as_ref(),
+                        timeout,
+                    ) {
+                        Ok(backend) => Some(Box::new(crate::director_decider::DeciderDirector::new(
+                            backend,
+                            crate::director_decider::DeciderTuning::from_settings(&settings),
+                        ))),
+                        Err(e) => {
+                            writeln!(out, "@note ⚠ 导演决策接口不可用：{e}，回退到 round-robin 模式")
+                                .map_err(io_failed)?;
+                            None
+                        }
+                    }
+                } else {
                 match settings.build_hub() {
                     Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
                         Ok(metered) => {
@@ -1390,6 +1419,7 @@ where
                         .map_err(io_failed)?;
                         None
                     }
+                }
                 }
             } else {
                 None
@@ -4407,6 +4437,10 @@ where
 
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
+        //  决策模型导演靠它推进「新角色」冷却；对话模型导演什么也不做。
+        if let Some(llm) = director_llm.as_ref() {
+            llm.begin_turn();
+        }
         // Round counting moved into the inner loop (after the first character's complete reply)
         // (write gate flag is born here, false for each new turn)
         #[allow(unused_assignments)]
@@ -4735,6 +4769,11 @@ where
         // unresolvable `@` cannot force a bypass that leads nowhere.
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
         let mut mentions = initial_mentions;
+        //  决策模型判出来的点名（玩家没写 `@`，但称呼了、问了某人）：本回合按
+        //  点名先后依次先开口。只在第一次选人时判一次。
+        let mut addressed_queue: std::collections::VecDeque<CharacterId> =
+            std::collections::VecDeque::new();
+        let mut addressed_checked = false;
         let mut round_counted = false;
         //  This round ended because the candidate pool ran out, not because
         //  decay/model failure stopped it. Only that case gets the no-reply
@@ -4878,6 +4917,56 @@ where
             }
             let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
 
+            if !addressed_checked {
+                addressed_checked = true;
+                if current_mentions.is_empty() && characters.len() > 1 && !said_is_only_inner_voice {
+                    if let Some(llm) = director_llm.as_ref().filter(|_| !director_degraded_this_turn) {
+                        let candidates: Vec<_> = characters
+                            .iter()
+                            .filter(|(id, _, _, _)| able_ids.contains(id))
+                            .map(|(id, card, _, _)| {
+                                let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
+                                let replies = kernel.reply_tally(id).unwrap_or(0);
+                                (id.clone(), card.clone(), health, replies)
+                            })
+                            .collect();
+                        let recent_turns: Vec<String> = repo
+                            .recent_turns(&resolved.session, 5)
+                            .map(|turns| {
+                                turn_privacy
+                                    .public_view(turns)
+                                    .iter()
+                                    .map(|t| format!("{}: {}", t.speaker, t.body))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let heard = dio_core::memory::strip_inner_voice(said);
+                        addressed_queue = llm.addressed(&candidates, &recent_turns, &heard).into();
+                        if !addressed_queue.is_empty() {
+                            let names: Vec<String> = addressed_queue
+                                .iter()
+                                .map(|id| {
+                                    characters
+                                        .iter()
+                                        .find(|(cid, ..)| cid == id)
+                                        .map(|(_, card, ..)| card.core.name.clone())
+                                        .unwrap_or_else(|| id.as_str().to_string())
+                                })
+                                .collect();
+                            eprintln!("导演判定点名：{}", names.join("、"));
+                        }
+                    }
+                }
+            }
+            //  队首若已说过或此刻接不了话，跳过它，取下一个。
+            let mut addressed_next: Option<CharacterId> = None;
+            while let Some(id) = addressed_queue.pop_front() {
+                if able_ids.contains(&id) {
+                    addressed_next = Some(id);
+                    break;
+                }
+            }
+
             // Decide who responds: @-mention → director_llm → round-robin
             //
             //  Decay is checked BEFORE the director LLM so the inner loop can
@@ -4899,6 +4988,9 @@ where
             } else if characters.len() == 1 {
                 //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
+            } else if let Some(id) = addressed_next {
+                //  被点名的人先开口：玩家的意思，不受衰减约束（与 `@` 同理）。
+                Some(id)
             } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay).
                 //

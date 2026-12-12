@@ -81,6 +81,7 @@ pub mod chat_tools;
 pub mod companion;
 pub mod config;
 pub mod director;
+pub mod director_decider;
 pub mod director_llm;
 pub mod display;
 pub mod divergence;

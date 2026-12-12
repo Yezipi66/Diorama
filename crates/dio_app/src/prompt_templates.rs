@@ -592,6 +592,53 @@ pub const CHAPTER_UNIFIED_MEMORY: TemplateSpec = TemplateSpec {
     }],
 };
 
+/// 决策模型（Decider / Jev 一类）问「下一位由谁接话」的题面。选项是在场角色，
+/// 由运行时填；这里只是题目本身。
+pub const DIRECTOR_DECIDE_NEXT: TemplateSpec = TemplateSpec {
+    id: "director_decide_next",
+    title: "决策模型 · 下一位发言者",
+    builtin: "玩家这句话之后，在场角色里最该由谁接话？只看谁被这句话直接牵动、谁在情理上最该回应；发言次数多少不代表关系亲疏。",
+    slots: &[],
+};
+
+/// 决策模型判断「玩家这句点名了某角色」的题面，每个在玩家原话里出现名字的
+/// 角色各问一次。`{%name%}` 是角色名。
+pub const DIRECTOR_DECIDE_NAMED: TemplateSpec = TemplateSpec {
+    id: "director_decide_named",
+    title: "决策模型 · 点名判定",
+    builtin: "玩家这句话是否点名{%name%}：直接称呼{%name%}、向{%name%}发问，或要{%name%}回应？只是在话里提到{%name%}不算点名。",
+    slots: &[Slot {
+        name: "name",
+        carries: "被判定的角色名",
+        if_missing: "模型不知道在判定谁，每个角色得到的都是同一道题，点名结果失真。",
+    }],
+};
+
+/// 玩家原话里没有出现任何在场角色的名字、却用「你」称呼了某人时，问「你」
+/// 指的是谁。选项是在场角色加「无」。
+pub const DIRECTOR_DECIDE_ADDRESSEE: TemplateSpec = TemplateSpec {
+    id: "director_decide_addressee",
+    title: "决策模型 · 「你」指谁",
+    builtin: "玩家这句话里的「你」指的是在场哪一位角色？泛指众人或无法确定时选「无」。",
+    slots: &[],
+};
+
+/// 决策模型判断「需要新角色登场」的题面。非必要不新建（所有者 2026-12-13）。
+pub const DIRECTOR_DECIDE_NEW_CHAR: TemplateSpec = TemplateSpec {
+    id: "director_decide_new_char",
+    title: "决策模型 · 是否需要新角色",
+    builtin: "非必要不新建角色。只有一个在场名单之外的人物此刻必须亲自登场、开口时才回答「是」：玩家把某个不在场的人叫来或带来，或玩家的叙述里有新的人物出现在眼前。玩家只是打听、谈论一个不在场的人，或在场角色就能回应时，一律回答「否」。",
+    slots: &[],
+};
+
+/// 决定新建后，问新角色的分量。选项为 one_shot / minor / major / protagonist。
+pub const DIRECTOR_DECIDE_IMPORTANCE: TemplateSpec = TemplateSpec {
+    id: "director_decide_importance",
+    title: "决策模型 · 新角色分量",
+    builtin: "眼下要登场的这位新角色，在故事里的分量更接近哪一档？",
+    slots: &[],
+};
+
 /// 车卡、导演、状态与对话四个通道的模板。写入通道仍由 `dio_llm` 提供。
 pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &CHAT_HANDSHAKE,
@@ -602,6 +649,11 @@ pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &DRAFT_REPLY,
     &REPLY_REWRITE,
     &DIRECTOR_SYSTEM,
+    &DIRECTOR_DECIDE_NEXT,
+    &DIRECTOR_DECIDE_NAMED,
+    &DIRECTOR_DECIDE_ADDRESSEE,
+    &DIRECTOR_DECIDE_NEW_CHAR,
+    &DIRECTOR_DECIDE_IMPORTANCE,
     &STATE_SYSTEM,
     &LONG_TERM_SYSTEM,
     &CARD_SYSTEM,
@@ -638,6 +690,7 @@ pub fn lane_of(id: &str) -> Option<&'static str> {
         // 三处共用，挂在对话下面：对话用得最多。
         "tool_protocol" => Some("chat"),
         "director_system" => Some("director"),
+        id if id.starts_with("director_decide_") => Some("director"),
         "state_system" | "long_term_system" => Some("state"),
         "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading"
         | "chapter_summary" | "chapter_unified_memory" => Some("write"),

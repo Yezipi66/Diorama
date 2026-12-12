@@ -80,6 +80,23 @@ pub trait DirectorLlm: Send + Sync {
     ) -> Result<CharacterId, DirectorError> {
         self.decide(candidates, recent_turns, user_input, card_gen)
     }
+
+    /// 一个用户回合开始。决策模型导演用它推进「新角色」冷却；默认什么也不做。
+    fn begin_turn(&self) {}
+
+    /// 玩家这句话点名了谁，按点名先后排列。空 = 没有点名或这个导演不判断。
+    ///
+    /// 只在回合第一次选人、玩家没有用 `@` 显式点名时调用。被点名的人在本回合
+    /// 依次先开口（仍受「一次说完」约束）。默认空：对话模型导演沿用原来的
+    /// 规则（只认 `@`），避免每回合多一次对话模型调用。
+    fn addressed(
+        &self,
+        _candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        _recent_turns: &[String],
+        _user_input: &str,
+    ) -> Vec<CharacterId> {
+        Vec::new()
+    }
 }
 
 /// Errors that can occur during the director's decision process.

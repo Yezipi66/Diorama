@@ -1126,6 +1126,16 @@ export interface AppSettingsDto {
   state_enabled?: boolean;
   /** 「导演」一路是否启用。缺省视为开；关掉后按名单顺序发言，连接配置保留。 */
   director_enabled?: boolean;
+  /** 导演接口：`chat` 对话模型 / `decision` 决策模型。 */
+  director_api_kind?: string;
+  /** 决策模型：第一名对第二名的概率倍数门槛。 */
+  director_decide_ratio?: number;
+  /** 决策模型：点名判定门槛（0 到 1）。 */
+  director_named_threshold?: number;
+  /** 决策模型：新角色判定门槛（0 到 1）。 */
+  director_new_char_threshold?: number;
+  /** 决策模型：两次新角色判定之间的冷却（用户回合）。 */
+  director_new_char_cooldown?: number;
   /**
    * 立绘这一路（图像生成）的地址与 ComfyUI 工作流文件。空串 = 没有立绘步骤 /
    * 用内置工作流。地址、模型、超时、类型、密钥由「连接与模型」的立绘一路写入，
