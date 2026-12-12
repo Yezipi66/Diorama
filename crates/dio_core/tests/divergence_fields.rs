@@ -44,6 +44,8 @@ fn card() -> CharacterCard {
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["完成那幅画".to_string()],
             gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         cold_start: Some(ColdStart {
             enabled: false,

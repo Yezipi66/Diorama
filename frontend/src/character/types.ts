@@ -48,6 +48,10 @@ export interface CharacterCardData {
      * the field existed does not read as a type error.
      */
     gender?: "female" | "male" | "neutral" | "unspecified";
+    /** 公开身份：在场众人都知道的头衔或职业。旧卡没有这一项。 */
+    public_title?: string;
+    /** 称呼：旁人对这个角色的其他叫法。旧卡没有这一项。 */
+    aliases?: string[];
   };
   cold_start?: ColdStartData | null;
   adaptive_interface: any;
@@ -150,6 +154,22 @@ export const CARD_FIELDS: CardFieldSpec[] = [
       { value: "male", label: "男（用 他）" },
       { value: "neutral", label: "中性（用 TA）" },
     ],
+  },
+  {
+    // 只放旁人都知道的事：导演按这一格认人，内里的秘密写在「核心身份」。
+    label: "公开身份",
+    path: "core.public_title",
+    counterKey: null,
+    read: (c) => c.core.public_title ?? "",
+    write: (v) => v,
+  },
+  {
+    // 后端认「、」「，」「；」与 "; " 几种分隔。
+    label: "称呼",
+    path: "core.aliases",
+    counterKey: null,
+    read: (c) => (c.core.aliases ?? []).join("、"),
+    write: (v) => v,
   },
   {
     label: "核心身份",

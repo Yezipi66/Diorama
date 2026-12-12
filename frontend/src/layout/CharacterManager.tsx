@@ -208,7 +208,7 @@ ${MANAGER_TOKENS_CSS}
 `;
 
 // ── 字段分组 ───────────────────────────────────────────────────────────
-const IDENTITY_PATHS = ["core.name", "core.species", "core.gender"];
+const IDENTITY_PATHS = ["core.name", "core.species", "core.gender", "core.public_title", "core.aliases"];
 const CORE_PATHS = [
   "core.core_identity",
   "core.core_personality",
@@ -655,6 +655,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
         role_anchors: [],
         long_term_goals: [],
         gender: "unspecified",
+        public_title: "",
+        aliases: [],
       },
       cold_start: null,
       adaptive_interface: {},
@@ -823,6 +825,16 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           gender: fieldValues["core.gender"] || "unspecified",
         });
         const newId = result.character_id;
+        // 公开身份与称呼不在建卡参数里，建好后按普通字段补写；补写失败不影响建卡。
+        for (const path of ["core.public_title", "core.aliases"]) {
+          const typed = (fieldValues[path] || "").trim();
+          if (!typed) continue;
+          try {
+            await editCardField(newId, path, typed);
+          } catch (e) {
+            setError(`公开身份或称呼没有存上：${e}`);
+          }
+        }
         // 初始化版本链（需要会话，但新建时可能没有）
         // 选中新角色
         setIsDraft(false);

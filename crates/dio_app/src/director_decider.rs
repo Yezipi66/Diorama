@@ -287,10 +287,31 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
 fn render_state(candidates: &[Candidate], recent_turns: &[String], user_input: &str) -> String {
     let mut state = String::from("## 在场角色\n");
     for (id, card, health, replies) in candidates {
+        //  公开身份与称呼是旁人都知道的事，决策模型靠它认出「测试」「方丈」
+        //  「魏卿」指的是谁。卡的其余内容仍然不进来。
+        let mut known = String::new();
+        let title = card.core.public_title.trim();
+        if !title.is_empty() {
+            known.push_str(title);
+            known.push('；');
+        }
+        let aliases: Vec<&str> = card
+            .core
+            .aliases
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .collect();
+        if !aliases.is_empty() {
+            known.push_str("称呼：");
+            known.push_str(&aliases.join("、"));
+            known.push('；');
+        }
         state.push_str(&format!(
-            "- {} {}（健康：{}，本会话已发言 {} 次）\n",
+            "- {} {}（{}健康：{}，本会话已发言 {} 次）\n",
             id.as_str(),
             card.core.name,
+            known,
             health,
             replies
         ));
@@ -384,33 +405,41 @@ pub fn pick_next(candidates: &[Candidate], probabilities: &[(String, f64)], rati
         .unwrap_or_else(|| ranked[0].0 .0.clone())
 }
 
-/// 在玩家原话里出现名字的候选，按第一次出现的位置排序。长名字先认：
-/// 「小二」与「小二哥」同在时，「小二哥」那一段不再算给「小二」。
+/// 在玩家原话里出现名字或称呼的候选，按第一次出现的位置排序。长的先认：
+/// 「小二」与「小二哥」同在时，「小二哥」那一段不再算给「小二」；
+/// 名字与称呼一视同仁，「李四」不会吃掉「李四海」的那一段。
 pub fn names_in_order(candidates: &[Candidate], user_input: &str) -> Vec<CharacterId> {
-    let mut by_length: Vec<&Candidate> = candidates
-        .iter()
-        .filter(|c| !c.1.core.name.trim().is_empty())
-        .collect();
-    by_length.sort_by_key(|c| std::cmp::Reverse(c.1.core.name.chars().count()));
-    let mut taken: Vec<(usize, usize)> = Vec::new();
-    let mut hits: Vec<(usize, CharacterId)> = Vec::new();
-    for candidate in by_length {
+    let mut terms: Vec<(&str, &CharacterId)> = Vec::new();
+    for candidate in candidates {
         let name = candidate.1.core.name.trim();
-        let mut first: Option<usize> = None;
-        for (start, _) in user_input.match_indices(name) {
-            let end = start + name.len();
+        if !name.is_empty() {
+            terms.push((name, &candidate.0));
+        }
+        for alias in &candidate.1.core.aliases {
+            let alias = alias.trim();
+            if !alias.is_empty() {
+                terms.push((alias, &candidate.0));
+            }
+        }
+    }
+    terms.sort_by_key(|(term, _)| std::cmp::Reverse(term.chars().count()));
+    let mut taken: Vec<(usize, usize)> = Vec::new();
+    let mut first: Vec<(usize, CharacterId)> = Vec::new();
+    for (term, id) in terms {
+        for (start, _) in user_input.match_indices(term) {
+            let end = start + term.len();
             if taken.iter().any(|(s, e)| start < *e && *s < end) {
                 continue;
             }
             taken.push((start, end));
-            first.get_or_insert(start);
-        }
-        if let Some(position) = first {
-            hits.push((position, candidate.0.clone()));
+            match first.iter_mut().find(|(_, seen)| seen == id) {
+                Some(slot) => slot.0 = slot.0.min(start),
+                None => first.push((start, id.clone())),
+            }
         }
     }
-    hits.sort_by_key(|(position, _)| *position);
-    hits.into_iter().map(|(_, id)| id).collect()
+    first.sort_by_key(|(position, _)| *position);
+    first.into_iter().map(|(_, id)| id).collect()
 }
 
 fn name_of(candidates: &[Candidate], id: &CharacterId) -> String {
@@ -530,6 +559,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
@@ -581,6 +612,36 @@ mod tests {
             got.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
             ["char_00000003", "char_00000002"]
         );
+    }
+
+    fn with_profile(mut c: Candidate, title: &str, aliases: &[&str]) -> Candidate {
+        c.1.core.public_title = title.into();
+        c.1.core.aliases = aliases.iter().map(|a| (*a).to_owned()).collect();
+        c
+    }
+
+    #[test]
+    fn aliases_count_as_names_and_keep_text_order() {
+        let c = vec![
+            with_profile(cand(1, "魏征", 0), "御史大夫", &["魏卿"]),
+            with_profile(cand(2, "钱多多", 0), "盐商", &["钱老板"]),
+            cand(3, "李四", 0),
+            with_profile(cand(4, "李四海", 0), "", &["李公子"]),
+        ];
+        let got = names_in_order(&c, "钱老板，魏卿刚才说的李四海你认得吗？李四也在。");
+        assert_eq!(
+            got.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+            ["char_00000002", "char_00000001", "char_00000004", "char_00000003"]
+        );
+    }
+
+    #[test]
+    fn state_carries_public_title_and_aliases_only() {
+        let mut c = with_profile(cand(1, "小周", 3), "测试工程师", &["周工"]);
+        c.1.core.core_identity = "其实是竞争对手派来的卧底".into();
+        let state = render_state(&[c], &[], "测试呢？");
+        assert!(state.contains("- char_00000001 小周（测试工程师；称呼：周工；健康："), "{state}");
+        assert!(!state.contains("卧底"), "{state}");
     }
 
     #[test]

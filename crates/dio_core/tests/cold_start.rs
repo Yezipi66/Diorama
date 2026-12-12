@@ -213,6 +213,8 @@ fn after_turns_expiry_omits_cold_start_without_diagnostic() {
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
             gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         cold_start: Some(ColdStart {
             enabled: true,

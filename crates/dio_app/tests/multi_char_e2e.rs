@@ -193,6 +193,8 @@ fn test_core() -> CharacterCore {
         ],
         long_term_goals: vec!["keep the village healthy".to_string()],
         gender: dio_core::character_card::Gender::Unspecified,
+        public_title: String::new(),
+        aliases: Vec::new(),
     }
 }
 
@@ -242,6 +244,8 @@ fn visibility_depth_empty_fields_skipped() {
         role_anchors: Vec::new(),
         long_term_goals: Vec::new(),
         gender: dio_core::character_card::Gender::Unspecified,
+        public_title: String::new(),
+        aliases: Vec::new(),
     };
     let summary = core_summary(&core, 2);
     assert!(!summary.contains("Personality:"));

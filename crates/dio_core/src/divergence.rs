@@ -897,6 +897,8 @@ mod tests {
                 role_anchors: Vec::new(),
                 long_term_goals: Vec::new(),
                 gender: crate::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),

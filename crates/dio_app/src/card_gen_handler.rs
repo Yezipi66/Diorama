@@ -338,6 +338,8 @@ fn flat_argument_name(path: &str) -> Option<&'static str> {
         "core.species" => Some("species"),
         "core.gender" => Some("gender"),
         "core.core_identity" => Some("core_identity"),
+        "core.public_title" => Some("public_title"),
+        "core.aliases" => Some("aliases"),
         "core.core_personality" => Some("core_personality"),
         "core.core_principles" => Some("core_principles"),
         "core.role_anchors" => Some("role_anchors"),
@@ -380,6 +382,18 @@ fn write_arguments_schema(m: &FieldManifest) -> serde_json::Value {
     properties.insert(
         "core_identity".to_owned(),
         serde_json::json!({"type": "string", "description": "一句话核心身份"}),
+    );
+    properties.insert(
+        "public_title".to_owned(),
+        serde_json::json!({"type": "string", "description": "公开身份：在场的人都知道的头衔或职业，如「店小二」「大理寺卿」；不写秘密"}),
+    );
+    properties.insert(
+        "aliases".to_owned(),
+        serde_json::json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "称呼：旁人会怎么叫这个角色（「魏卿」「钱老板」），只写确实指向本人的叫法；直接给 JSON 数组"
+        }),
     );
     properties.insert(
         "core_personality".to_owned(),
@@ -686,6 +700,8 @@ fn card_body_from_arguments(
         ("species", "species"),
         ("gender", "gender"),
         ("core_identity", "core_identity"),
+        ("public_title", "public_title"),
+        ("aliases", "aliases"),
         ("core_personality", "core_personality"),
         ("core_principles", "core_principles"),
         ("role_anchors", "role_anchors"),
@@ -964,6 +980,8 @@ mod tests {
                 role_anchors: vec!["驿丞".to_owned()],
                 long_term_goals: vec!["守住驿站".to_owned()],
                 gender: Gender::Female,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: Some(ColdStart {
                 enabled: true,

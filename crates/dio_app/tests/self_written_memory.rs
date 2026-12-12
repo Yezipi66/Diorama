@@ -63,6 +63,8 @@ fn stoic_card(id: &str) -> CharacterCard {
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把画完成".to_string()],
             gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         cold_start: None,
         adaptive_interface: Default::default(),

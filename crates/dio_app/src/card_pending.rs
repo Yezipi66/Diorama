@@ -798,6 +798,8 @@ mod tests {
                 role_anchors: vec!["驿丞".to_string()],
                 long_term_goals: vec![],
                 gender: Gender::Female,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
