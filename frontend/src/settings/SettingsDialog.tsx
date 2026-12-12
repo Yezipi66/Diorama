@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LaneSwitch } from "./LaneSwitch";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -556,6 +557,15 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
 
             <div data-testid={`settings-page-director`} hidden={activePage !== "director"} className="space-y-5">
               <ConnectionRef label="导演" />
+              {settings ? (
+                <LaneSwitch
+                  settings={settings}
+                  field="director_enabled"
+                  title="导演"
+                  description="开启时由导演模型决定下一位发言者；关闭时按名单顺序发言。端点与模型的配置保留。"
+                  onSaved={reload}
+                />
+              ) : null}
               <NumberFieldSection
                 title="调度参数"
                 fields={DIRECTOR_FIELDS}
@@ -566,6 +576,15 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
 
             <div data-testid={`settings-page-state`} hidden={activePage !== "state"} className="space-y-5">
               <ConnectionRef label="状态" />
+              {settings ? (
+                <LaneSwitch
+                  settings={settings}
+                  field="state_enabled"
+                  title="状态结算"
+                  description="开启时由状态模型定期结算角色的健康与位置；关闭时不结算，/heal 与 /move 照常可用。端点与模型的配置保留。"
+                  onSaved={reload}
+                />
+              ) : null}
               <NumberFieldSection
                 title="结算重试"
                 fields={STATE_FIELDS}

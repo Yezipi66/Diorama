@@ -1024,7 +1024,7 @@ fn the_world_still_updates_after_a_turn_is_edited() {
          updating: {second}"
     );
     assert!(
-        second.contains("世界变化了"),
+        second.contains("世界变化："),
         "the settlement after the edit applied nothing — the world stopped \
          updating: {second}"
     );

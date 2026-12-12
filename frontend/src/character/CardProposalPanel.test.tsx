@@ -134,7 +134,7 @@ describe("CardProposalPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "生成" }));
 
     await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toContain("正在生成角色卡"),
+      expect(screen.getByTestId("wait-dialog").textContent).toContain("正在生成角色卡"),
     );
     expect(screen.getByRole("button", { name: "生成中…" })).toBeTruthy();
 
@@ -302,7 +302,7 @@ describe("草稿态的提案", () => {
     fireEvent.click(button);
     // 不带改动：手上的输入就是提案里那一份。要改先「审阅」，改在对话框里做。
     await waitFor(() =>
-      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith("/cards", "prop_draft"),
+      expect(vi.mocked(fillCardDraft)).toHaveBeenCalledWith("/cards", "prop_draft", undefined, expect.any(String)),
     );
   });
 

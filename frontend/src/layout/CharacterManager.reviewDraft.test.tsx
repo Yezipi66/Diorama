@@ -112,6 +112,7 @@ describe("审阅一张草稿", () => {
         "/cards",
         "prop_draft",
         expect.objectContaining({ intent: "一个在渡口等了三天的信使" }),
+        expect.any(String),
       ),
     );
   });
@@ -133,7 +134,8 @@ describe("审阅一张草稿", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "生成" }));
 
     await waitFor(() =>
-      expect(within(dialog).getByRole("status").textContent).toContain("正在生成角色卡"),
+      // 等待弹窗盖在对话框上：名称、转圈、计时、取消。
+      expect(screen.getByTestId("wait-dialog").textContent).toContain("正在生成角色卡"),
     );
     expect(within(dialog).getByRole("button", { name: "生成中…" })).toBeTruthy();
 

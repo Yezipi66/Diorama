@@ -432,3 +432,57 @@ details[open] > :not(summary) {
     scale: none !important;
   }
 }
+
+/* ── 等待占位的微光（2026-12-12）──────────────────────────────────────
+ * 候选句未到时的占位条：一道光从左扫到右。学 Open WebUI 的 shimmer ——
+ * 不报假进度，只说明「还活着」。减弱动画时只留静止底色。 */
+@keyframes dio-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+.dio-shimmer {
+  background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--muted-foreground) 14%, transparent) 0%,
+      color-mix(in srgb, var(--muted-foreground) 32%, transparent) 50%,
+      color-mix(in srgb, var(--muted-foreground) 14%, transparent) 100%
+    );
+  background-size: 200% 100%;
+  animation: dio-shimmer 1.6s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dio-shimmer { animation: none; }
+}
+
+/* 打字机的光标：台词还在吐字时跟在末尾闪。 */
+@keyframes dio-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.dio-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--primary);
+  animation: dio-caret-blink 1s step-end infinite;
+}
+
+/* 文字本身的微光（「世界正在变化」）：字色上扫过一道亮。 */
+.dio-shimmer-text {
+  background: linear-gradient(
+      90deg,
+      var(--muted-foreground) 0%,
+      var(--foreground) 50%,
+      var(--muted-foreground) 100%
+    );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: dio-shimmer 2.4s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dio-shimmer-text { animation: none; color: var(--muted-foreground); background: none; }
+}

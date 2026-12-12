@@ -952,6 +952,12 @@ pub struct AppSettings {
     pub image_replay_rounds: u32,
     /// 对话模型是否被提供「生成角色卡」调用。缺键 = 开；关必须写 `false`。
     pub card_tool_enabled: bool,
+    /// 「状态」一路是否启用（缺键 = 开）。关掉后不结算世界状态，连接配置保留。
+    #[serde(default = "lane_on")]
+    pub state_enabled: bool,
+    /// 「导演」一路是否启用（缺键 = 开）。关掉后按名单轮流发言，连接配置保留。
+    #[serde(default = "lane_on")]
+    pub director_enabled: bool,
     /// ComfyUI 服务地址；空串 = 没有立绘步骤。
     pub portrait_endpoint: String,
     /// ComfyUI 工作流文件；空串 = 用内置最小图。只对 ComfyUI 类型的立绘端点生效。
@@ -1116,6 +1122,8 @@ impl Default for AppSettings {
             image_replay_mode: "user".to_string(),
             image_replay_rounds: dio_app::config::DEFAULT_IMAGE_REPLAY_ROUNDS as u32,
             card_tool_enabled: true,
+            state_enabled: true,
+            director_enabled: true,
             portrait_endpoint: String::new(),
             portrait_workflow: String::new(),
             portrait_model: String::new(),
@@ -1460,6 +1468,60 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
 /// 把它们塞进一个 derive 了 `Debug` 的东西里是红线（#11：明文密钥不能有 Debug
 /// 形态），而 `Settings` 与 `ChatSessionRequest` 都 derive 了 `Debug`。原来
 /// `build_env()` 那四条 `DIORAMA_KEY_*` 在这里根本没人读，随清单一起删掉。
+// ── 可取消的长调用 ──────────────────────────────────────────────────────────
+//
+// 模型调用走阻塞 HTTP，线程里的请求没有办法中途掐断；「取消」做的是：前端立刻
+// 停止等待，后端在结果回来时看见取消标记，丢弃结果、不落盘（角色卡提案会被撤回）。
+// 请求本身仍会跑完，费用照算 —— 这一点在界面上不承诺「省钱」。
+
+/// 前端按下「取消」的调用 id。
+fn cancelled_calls() -> &'static Mutex<std::collections::HashSet<String>> {
+    static CELL: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// 取消后返回给前端的固定文字；前端按它识别「用户自己取消的」，不当错误弹出。
+const CALL_CANCELLED: &str = "已取消";
+
+/// 只看不拿：阻塞线程里落盘前问一句。
+fn call_is_cancelled(call_id: Option<&str>) -> bool {
+    call_id.is_some_and(|id| cancelled_calls().lock().unwrap().contains(id))
+}
+
+/// 看并拿走：调用结束时问一次，标记随之清掉。
+fn take_cancelled(call_id: Option<&str>) -> bool {
+    call_id.is_some_and(|id| cancelled_calls().lock().unwrap().remove(id))
+}
+
+/// 前端「取消」按钮。调用已经结束时标记无害：没有人再来拿，下次启动即消失。
+#[tauri::command]
+fn cancel_llm_call(call_id: String) {
+    cancelled_calls().lock().unwrap().insert(call_id);
+}
+
+/// 把一次阻塞的模型调用放进 blocking 线程池，界面线程不再被占住；
+/// 结束时若已取消，结果作废。
+async fn blocking_call<T, F>(call_id: Option<String>, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let out = tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?;
+    if take_cancelled(call_id.as_deref()) {
+        return Err(CALL_CANCELLED.to_string());
+    }
+    out
+}
+
+
+/// 设置里各路「启用」开关缺键时的值：开。
+fn lane_on() -> bool {
+    true
+}
+
 fn chat_settings() -> dio_app::Settings {
     dio_app::Settings::from_files()
 }
@@ -1968,6 +2030,11 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         // 不能用 `get_env`：它把缺键也变成空串，会把默认开读成关。
         card_tool_enabled: get_env_opt("DIORAMA_CARD_TOOL_ENABLED")
             .map_or(true, |v| v.eq_ignore_ascii_case("true")),
+        // 缺键 = 开；只有精确的 `false` 才关（与 `config.rs` 同一读法）。
+        state_enabled: get_env_opt("DIORAMA_STATE_ENABLED")
+            .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+        director_enabled: get_env_opt("DIORAMA_DIRECTOR_ENABLED")
+            .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
         portrait_endpoint,
         portrait_workflow: get_env("DIORAMA_PORTRAIT_WORKFLOW"),
         portrait_model: get_env("DIORAMA_PORTRAIT_MODEL"),
@@ -2211,6 +2278,10 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // `false` —— 删键会让下一次启动又把这个调用提供给模型。
     collect_env_update(&mut updates,
         "DIORAMA_CARD_TOOL_ENABLED", Some(if settings.card_tool_enabled { "true" } else { "false" }));
+    collect_env_update(&mut updates,
+        "DIORAMA_STATE_ENABLED", Some(if settings.state_enabled { "true" } else { "false" }));
+    collect_env_update(&mut updates,
+        "DIORAMA_DIRECTOR_ENABLED", Some(if settings.director_enabled { "true" } else { "false" }));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
     // 立绘一路的其余三项与其他各路一样整包回传：值由「连接与模型」写入，
@@ -2450,11 +2521,12 @@ fn list_endpoints() -> Result<Vec<EndpointCard>, String> {
 /// 密钥可以不给：读盘上这条端点的密钥（界面上只有掩码，没法把真值交回来）。
 /// 新加的、还没保存的端点没有 id，就只用手上这一份。
 #[tauri::command]
-fn probe_endpoint_models(
+async fn probe_endpoint_models(
     base_url: String,
     endpoint_id: Option<String>,
     api_key: String,
     kind: Option<String>,
+    call_id: Option<String>,
 ) -> Result<Vec<String>, String> {
     // 缺省 = OpenAI 兼容（老前端不传这一项）；打错的词报错而不是按默认探测。
     let kind = match kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
@@ -2480,7 +2552,8 @@ fn probe_endpoint_models(
     } else {
         submitted.to_string()
     };
-    dio_app::endpoints::probe_models_of_kind(kind, url, &key)
+    let url = url.to_string();
+    blocking_call(call_id, move || dio_app::endpoints::probe_models_of_kind(kind, &url, &key)).await
 }
 
 /// 保存端点清单与五路绑定：写 `endpoints.json`、投影到 `env.conf`、写 `keys.toml`。
@@ -7951,9 +8024,10 @@ fn get_session_history(
 /// 上下文取**界面上看得见的历史**（`recent_turns`），不组装对话引擎那套窗口：
 /// 那套回答的是「这一轮该谁说话、他当时听得见谁」，与本功能无关。
 #[tauri::command]
-fn draft_user_reply(
+async fn draft_user_reply(
     state: tauri::State<'_, AppState>,
     session_id: String,
+    call_id: Option<String>,
 ) -> Result<String, String> {
     use dio_core::transcript::TranscriptStore;
 
@@ -7979,18 +8053,22 @@ fn draft_user_reply(
         .collect();
 
     // 盘上值，与「连接与模型」页显示的是同一份。
-    let settings = dio_app::Settings::from_files();
-    dio_app::draft_reply::draft_with_settings(&settings, &history)
+    blocking_call(call_id, move || {
+        let settings = dio_app::Settings::from_files();
+        dio_app::draft_reply::draft_with_settings(&settings, &history)
+    })
+    .await
 }
 
 /// 「帮我回复」的灵感卡片：一次几句备选，玩家挑一句填进输入框。
 ///
 /// 与 [`draft_user_reply`] 同一份上下文、同一路模型；只是要几句、不止一句。
 #[tauri::command]
-fn draft_user_replies(
+async fn draft_user_replies(
     state: tauri::State<'_, AppState>,
     session_id: String,
     count: Option<usize>,
+    call_id: Option<String>,
 ) -> Result<Vec<String>, String> {
     use dio_core::transcript::TranscriptStore;
 
@@ -8013,9 +8091,12 @@ fn draft_user_replies(
             }
         })
         .collect();
-    let settings = dio_app::Settings::from_files();
     let want = count.unwrap_or(dio_app::draft_reply::SUGGESTIONS_PER_PAGE);
-    dio_app::draft_reply::draft_many_with_settings(&settings, &history, want)
+    blocking_call(call_id, move || {
+        let settings = dio_app::Settings::from_files();
+        dio_app::draft_reply::draft_many_with_settings(&settings, &history, want)
+    })
+    .await
 }
 
 /// 「重写这条回复」：生成几句候选。
@@ -8023,11 +8104,12 @@ fn draft_user_replies(
 /// 只读：不写库、不动轮次。`count` 为空时用设置里那个数（`DIORAMA_REPLY_CANDIDATES`，
 /// `0` 表示不自动生成 —— 那时返回空数组，一次请求都不发）。
 #[tauri::command]
-fn reply_candidates(
+async fn reply_candidates(
     state: tauri::State<'_, AppState>,
     session_id: String,
     turn_id: String,
     count: Option<usize>,
+    call_id: Option<String>,
 ) -> Result<Vec<String>, String> {
     let (repo, cards_dir) = read_store_for(&state)?;
     let session = dio_core::session::SessionId::new(session_id);
@@ -8042,7 +8124,10 @@ fn reply_candidates(
 
     let name_of = |id: &str| character_name(&cards_dir, id);
     let context = dio_app::reply_rewrite::context_for(&repo, &turn_id, &name_of)?;
-    dio_app::reply_rewrite::generate_with_settings(&settings, &context, want)
+    blocking_call(call_id, move || {
+        dio_app::reply_rewrite::generate_with_settings(&settings, &context, want)
+    })
+    .await
 }
 
 /// 替换成功之后后台任务的下场。
@@ -9431,13 +9516,14 @@ async fn update_character_health(
 /// Manually request a new character card; stages a proposal for approval.
 /// Uses the configured card role; works with or without an active session.
 #[tauri::command]
-fn request_card_generation(
+async fn request_card_generation(
     state: tauri::State<'_, AppState>,
     cards_dir: String,
     intent: String,
     importance: String,
     name_hint: Option<String>,
     species_hint: Option<String>,
+    call_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let importance = serde_json::from_value::<dio_core::card_gen::Importance>(
         serde_json::Value::String(importance),
@@ -9452,8 +9538,6 @@ fn request_card_generation(
         .filter(|s| !s.is_empty())
         .map(dio_core::session::SessionId::new);
     let (repo, _default_cards) = read_store_for(&state)?;
-    let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
-    let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
     let request = dio_app::card_gen_handler::CardGenRequest {
         intent,
         importance,
@@ -9465,14 +9549,25 @@ fn request_card_generation(
         species_hint,
         position: None,
     };
-    let proposal = dio_app::card_gen_handler::generate_card_with_settings(
-        &chat_settings(),
-        &tool,
-        &pending,
-        request,
-    )
-    .map_err(|e| e.to_string())?;
-    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    let watch = call_id.clone();
+    blocking_call(call_id, move || {
+        let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
+        let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
+        let proposal = dio_app::card_gen_handler::generate_card_with_settings(
+            &chat_settings(),
+            &tool,
+            &pending,
+            request,
+        )
+        .map_err(|e| e.to_string())?;
+        // 生成途中被取消：提案已经落进 `.pending/`，撤回它，审批列表里不留一张没人要的卡。
+        if call_is_cancelled(watch.as_deref()) {
+            let _ = pending.remove(&proposal.proposal_id);
+            return Err(CALL_CANCELLED.to_string());
+        }
+        serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// 用 AI 生成一张**玩家人格卡**：一步落盘，不进提案队列。
@@ -9483,13 +9578,14 @@ fn request_card_generation(
 /// * **不经过提案**：提案的语义是「有人想往这个世界里加一个角色，等你批准」。
 ///   人格是作者自己的，没有第二个人会提，也没有谁需要批准。
 #[tauri::command]
-fn generate_user_card(
+async fn generate_user_card(
     state: tauri::State<'_, AppState>,
     cards_dir: String,
     intent: String,
     importance: String,
     name_hint: Option<String>,
     species_hint: Option<String>,
+    call_id: Option<String>,
 ) -> Result<String, String> {
     let importance = serde_json::from_value::<dio_core::card_gen::Importance>(
         serde_json::Value::String(importance),
@@ -9509,28 +9605,36 @@ fn generate_user_card(
     };
     // 生成用一个 repo（工具箱要它），落盘用另一个：`SqliteCardGenTool::new` 拿走了。
     let (gen_repo, _) = read_store_for(&state)?;
-    let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(gen_repo, &cards_dir);
-    let proposal = dio_app::card_gen_handler::generate_card_with_settings(
-        &chat_settings(),
-        &tool,
-        &pending,
-        request,
-    )
-    .map_err(|e| e.to_string())?;
-
     let (revision_repo, _) = read_store_for(&state)?;
-    let id = dio_app::card_pending::approve_proposal(
-        &pending,
-        &proposal.proposal_id,
-        &revision_repo,
-        chrono::Utc::now().timestamp_millis(),
-        dio_app::card_pending::ApprovalAssets::default(),
-        dio_app::cards::IdNamespace::User,
-        // 用户卡这条路一步到底：生成完就入库，中间没有预览，也就没有改动要交。
-        &[],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(id.as_str().to_string())
+    let watch = call_id.clone();
+    blocking_call(call_id, move || {
+        let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(gen_repo, &cards_dir);
+        let proposal = dio_app::card_gen_handler::generate_card_with_settings(
+            &chat_settings(),
+            &tool,
+            &pending,
+            request,
+        )
+        .map_err(|e| e.to_string())?;
+        // 取消落在入库之前：提案撤回，角色库里不出现这张卡。
+        if call_is_cancelled(watch.as_deref()) {
+            let _ = pending.remove(&proposal.proposal_id);
+            return Err(CALL_CANCELLED.to_string());
+        }
+        let id = dio_app::card_pending::approve_proposal(
+            &pending,
+            &proposal.proposal_id,
+            &revision_repo,
+            chrono::Utc::now().timestamp_millis(),
+            dio_app::card_pending::ApprovalAssets::default(),
+            dio_app::cards::IdNamespace::User,
+            // 用户卡这条路一步到底：生成完就入库，中间没有预览，也就没有改动要交。
+            &[],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id.as_str().to_string())
+    })
+    .await
 }
 
 /// 新建世界向导第 1 步的「AI 创建世界」：问卷进，一轮追问或一份世界方案出。
@@ -9564,7 +9668,7 @@ async fn plan_world(
 /// 角色提的请求先落成草稿；用户点「生成」时才走到这里。作者自己点生成走的是
 /// `request_card_generation`（直接生成），不经过草稿。
 #[tauri::command]
-fn fill_card_draft(
+async fn fill_card_draft(
     state: tauri::State<'_, AppState>,
     cards_dir: String,
     proposal_id: String,
@@ -9572,6 +9676,7 @@ fn fill_card_draft(
     importance: Option<String>,
     name_hint: Option<String>,
     species_hint: Option<String>,
+    call_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (repo, _default_cards) = read_store_for(&state)?;
     let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
@@ -9595,9 +9700,13 @@ fn fill_card_draft(
     } else {
         None
     };
-    let proposal =
-        dio_app::card_gen::fill_draft(&chat_settings(), &tool, &pending, &proposal_id, edits)?;
-    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    // 草稿补全不撤回：草稿本来就在，取消只是不再等结果；补好的卡照常进审批列表。
+    blocking_call(call_id, move || {
+        let proposal =
+            dio_app::card_gen::fill_draft(&chat_settings(), &tool, &pending, &proposal_id, edits)?;
+        serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// 登记一张**草稿**：只记意图与参数，不调模型、不花钱。
@@ -10849,6 +10958,7 @@ pub fn run() {
             list_endpoints,
             save_llm_routing,
             probe_endpoint_models,
+            cancel_llm_call,
             draft_user_reply,
             draft_user_replies,
             reply_candidates,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, PenLine, RefreshCw, TerminalSquare, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
+import { PendingLines } from "../components/wait/PendingLines";
 import { listSlashCommands, type SlashCommandMeta, type StagedImageDto } from "../api";
 import { isAndroidPlatform } from "../layout/windowApi";
 
@@ -97,6 +98,9 @@ function AiBulbIcon({ className }: { className?: string }) {
     </svg>
   );
 }
+
+/** 「帮我回复」一批几句；与后端 `draft_reply::SUGGESTIONS_PER_PAGE` 同一个数。 */
+const IDEAS_PER_PAGE = 3;
 
 export function Composer({
   onSend,
@@ -331,10 +335,11 @@ export function Composer({
                 <X className="size-3.5" />
               </button>
             </div>
-            {ideas.length === 0 ? (
-              <p className="px-1 py-3 text-center text-xs text-muted-foreground">
-                {drafting ? "正在想…" : "没有拿到可用的句子"}
-              </p>
+            {drafting ? (
+              // 三句还没到：先摆三张转圈的占位，句子到了原位替换。
+              <PendingLines count={IDEAS_PER_PAGE} testId="idea-pending" />
+            ) : ideas.length === 0 ? (
+              <p className="px-1 py-3 text-center text-xs text-muted-foreground">没有拿到可用的句子</p>
             ) : (
               <ul className="grid gap-1.5">
                 {ideas.map((line, i) => (

@@ -122,6 +122,17 @@ pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 /// tool; `false` removes it from both the prompt and the native tool list.
 pub const ENV_CARD_TOOL_ENABLED: &str = "DIORAMA_CARD_TOOL_ENABLED";
 
+/// Environment variable overriding [`Settings::state_enabled`].
+///
+/// 「状态」一路的启用开关（2026-12-12）。缺键 = 开；只有精确的 `false` 才关。
+/// 关掉后连接配置原样保留，只是不再结算世界状态（/heal /move 照常可用）。
+pub const ENV_STATE_ENABLED: &str = "DIORAMA_STATE_ENABLED";
+
+/// Environment variable overriding [`Settings::director_enabled`].
+///
+/// 「导演」一路的启用开关，读法同 [`ENV_STATE_ENABLED`]。关掉后按名单轮流发言。
+pub const ENV_DIRECTOR_ENABLED: &str = "DIORAMA_DIRECTOR_ENABLED";
+
 /// Environment variable overriding [`Settings::director_economy_mode`].
 ///
 /// `true` enables the economy mode: within one user turn, only the first
@@ -597,6 +608,10 @@ pub struct Settings {
     /// tools section and the native `tools` list — never advertised in one and
     /// withheld from the other.
     pub card_tool_enabled: bool,
+    /// 「状态」一路是否启用。`false` 时即使配了端点与模型也不建状态模型。
+    pub state_enabled: bool,
+    /// 「导演」一路是否启用。`false` 时即使配了端点与模型也不建导演模型。
+    pub director_enabled: bool,
     /// Optional endpoint for the director LLM role. When `Some`, the director
     /// role is registered in the hub and the director LLM decision layer is
     /// available in multi-character mode.
@@ -827,6 +842,8 @@ impl Default for Settings {
             image_replay_mode: ImageReplayMode::UserRounds,
             image_replay_rounds: DEFAULT_IMAGE_REPLAY_ROUNDS,
             card_tool_enabled: true,
+            state_enabled: true,
+            director_enabled: true,
             director_economy_mode: false,
             director_endpoint: None,
             director_model: None,
@@ -954,6 +971,10 @@ impl Settings {
             // which is treated as a typo'd `false` — withholds it.
             card_tool_enabled: var(ENV_CARD_TOOL_ENABLED)
                 .map_or(true, |v| v.eq_ignore_ascii_case("true")),
+            // 缺键与写错都按「开」：一个打错的词不该悄悄关掉一整路模型。
+            state_enabled: var(ENV_STATE_ENABLED).map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            director_enabled: var(ENV_DIRECTOR_ENABLED)
+                .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
             director_economy_mode: var(ENV_DIRECTOR_ECONOMY_MODE)
                 .map_or(false, |v| v.eq_ignore_ascii_case("true")),
@@ -1894,6 +1915,8 @@ mod tests {
             (ENV_CHAT_TIMEOUT_SECS, "DIORAMA_CHAT_TIMEOUT_SECS"),
             (ENV_CHAT_THINKING, "DIORAMA_CHAT_THINKING"),
             (ENV_CARD_TOOL_ENABLED, "DIORAMA_CARD_TOOL_ENABLED"),
+            (ENV_STATE_ENABLED, "DIORAMA_STATE_ENABLED"),
+            (ENV_DIRECTOR_ENABLED, "DIORAMA_DIRECTOR_ENABLED"),
             (ENV_DIRECTOR_ENDPOINT, "DIORAMA_DIRECTOR_ENDPOINT"),
             (ENV_DIRECTOR_ECONOMY_MODE, "DIORAMA_DIRECTOR_ECONOMY_MODE"),
             (ENV_DIRECTOR_MODEL, "DIORAMA_DIRECTOR_MODEL"),
@@ -2283,6 +2306,8 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
             ENV_CHAT_MODEL,
             ENV_CHAT_THINKING,
             ENV_CARD_TOOL_ENABLED,
+            ENV_STATE_ENABLED,
+            ENV_DIRECTOR_ENABLED,
             ENV_DIVERGENCE_THRESHOLD,
             ENV_SELF_WRITE_ROUNDS,
             ENV_ROLE_ANCHOR_UNLOCK_TURN,
@@ -2329,6 +2354,19 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
                 Some(EnvConf::FILE.to_owned()),
                 "the reader must point at the file the settings page writes"
             );
+        }
+    }
+
+    #[test]
+    fn lane_switches_default_on_and_only_an_exact_false_turns_them_off() {
+        let base = Settings::default();
+        assert!(base.state_enabled && base.director_enabled);
+        for (raw, want) in [("false", false), ("FALSE", false), (" false ", false), ("true", true), ("off", true)] {
+            let s = Settings::from_lookup(&|name: &str| {
+                (name == ENV_STATE_ENABLED || name == ENV_DIRECTOR_ENABLED).then(|| raw.to_owned())
+            });
+            assert_eq!(s.state_enabled, want, "state {raw:?}");
+            assert_eq!(s.director_enabled, want, "director {raw:?}");
         }
     }
 }

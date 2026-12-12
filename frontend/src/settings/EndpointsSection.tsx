@@ -13,7 +13,11 @@ import {
   type EndpointCardDto,
   type EndpointKind,
   type LaneId,
+  cancelLlmCall,
+  isCancelled,
+  newCallId,
 } from "../api";
+import { WaitDialog } from "../components/wait/WaitDialog";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 
 /**
@@ -520,6 +524,10 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     });
   };
 
+  /** 进行中的「获取模型列表」：哪一张卡、哪一次调用。 */
+  const [probeCall, setProbeCall] = useState<{ index: number; callId: string } | null>(null);
+  const probeCallRef = useRef<string | null>(null);
+
   const probe = async (index: number) => {
     const card = (cards ?? [])[index];
     if (!card) return;
@@ -528,20 +536,42 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
       return;
     }
     change(index, { probe: { kind: "running" } });
+    const callId = newCallId();
+    setProbeCall({ index, callId });
+    probeCallRef.current = callId;
+    const live = () => probeCallRef.current === callId;
     try {
       const models = await probeEndpointModels(
         card.base_url,
         isNewId(card.id) ? null : card.id,
         card.api_key,
         card.kind,
+        callId,
       );
+      if (!live()) return;
       change(index, {
         models,
         probe: models.length === 0 ? { kind: "empty" } : { kind: "ok", count: models.length },
       });
     } catch (e) {
+      if (!live() || isCancelled(e)) return;
       change(index, { probe: { kind: "failed", message: String(e) } });
+    } finally {
+      if (live()) {
+        probeCallRef.current = null;
+        setProbeCall(null);
+      }
     }
+  };
+
+  /** 等待弹窗的「停止」：作废这次获取，回到未获取状态。 */
+  const cancelProbe = () => {
+    const current = probeCall;
+    probeCallRef.current = null;
+    setProbeCall(null);
+    if (!current) return;
+    void cancelLlmCall(current.callId).catch(() => {});
+    change(current.index, { probe: { kind: "idle" } });
   };
 
   const save = async () => {
@@ -611,6 +641,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
   return (
     <section data-slot="settings-connections" className="space-y-5">
+      <WaitDialog open={probeCall !== null} label="正在获取模型列表" onCancel={cancelProbe} />
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-medium">端点</h3>

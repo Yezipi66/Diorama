@@ -20,6 +20,9 @@ vi.mock("../api", () => ({
     kind: string,
   ) => probeEndpointModels(baseUrl, endpointId, apiKey, kind),
   saveLlmRouting: (payload: unknown) => saveLlmRouting(payload),
+  newCallId: () => "call-test",
+  cancelLlmCall: () => Promise.resolve(),
+  isCancelled: (e: unknown) => String(e).includes("已取消"),
 }));
 
 const MASK = "••••••••";

@@ -10,7 +10,11 @@ import {
   saveSettings,
   type AppSettingsDto,
   type EndpointCardDto,
+  cancelLlmCall,
+  isCancelled,
+  newCallId,
 } from "../api";
+import { WaitDialog } from "../components/wait/WaitDialog";
 import {
   LANES,
   LaneModelPicker,
@@ -75,6 +79,8 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
   const [probe, setProbe] = useState<ProbeState>({ kind: "idle" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 进行中的「获取模型列表」调用；取消时清空，迟到的结果据此丢弃。 */
+  const probeCallRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
 
   // 端点清单跟着设置的每次重读一起重读：「连接与模型」里新建或改了端点，
@@ -136,8 +142,11 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
   const runProbe = async () => {
     if (!bound) return;
     setProbe({ kind: "running" });
+    const callId = newCallId();
+    probeCallRef.current = callId;
     try {
-      const models = await probeEndpointModels(bound.base_url, bound.id, "", bound.kind ?? "openai");
+      const models = await probeEndpointModels(bound.base_url, bound.id, "", bound.kind ?? "openai", callId);
+      if (probeCallRef.current !== callId) return;
       setCards((prev) =>
         (prev ?? []).map((card) => (card.id === bound.id ? { ...card, models } : card)),
       );
@@ -150,8 +159,19 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
             : "该服务没有提供模型列表，模型名可直接填写。",
       });
     } catch (e) {
+      if (probeCallRef.current !== callId || isCancelled(e)) return;
       setProbe({ kind: "done", message: String(e) });
+    } finally {
+      if (probeCallRef.current === callId) probeCallRef.current = null;
     }
+  };
+
+  /** 等待弹窗的「取消」：作废这次获取。 */
+  const cancelProbe = () => {
+    const callId = probeCallRef.current;
+    probeCallRef.current = null;
+    setProbe({ kind: "idle" });
+    if (callId) void cancelLlmCall(callId).catch(() => {});
   };
 
   const save = async () => {
@@ -203,6 +223,7 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
 
   return (
     <div className="space-y-5">
+      <WaitDialog open={probe.kind === "running"} label="正在获取模型列表" onCancel={cancelProbe} />
       <section data-slot="settings-card" className="grid gap-3">
         <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
         <label className="flex items-start gap-2.5 rounded-md border p-3">

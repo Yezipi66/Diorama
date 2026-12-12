@@ -869,6 +869,11 @@ const WORLD_CHANGING_NOTE: &str = "…世界正在变化...";
 /// 完整的「…世界正在变化...（已结算）」，不是协议噪音。
 const WORLD_CHANGING_DONE_SUFFIX: &str = "（已结算）";
 
+/// 结算落地、世界确实变了时那一行的前缀（`@note` 通道）。
+///
+/// 前端按它认出「世界变化」这一类，显示几秒后淡出；CLI 用户读到的是完整一句。
+const WORLD_CHANGED_PREFIX: &str = "⟡ 世界变化：";
+
 /// 「对话历史变了」—— 撤回 / 重发 / 改写之后发的那条协议行。
 ///
 /// # 为什么要有它
@@ -1362,7 +1367,10 @@ where
         //  Phase 3: Director LLM is required for multi-character mode
         #[cfg(feature = "llm-http")]
         let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
-            if settings.director_endpoint.is_some() && settings.director_model.is_some() {
+            if settings.director_enabled
+                && settings.director_endpoint.is_some()
+                && settings.director_model.is_some()
+            {
                 match settings.build_hub() {
                     Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
                         Ok(metered) => {
@@ -1392,7 +1400,10 @@ where
         //  Phase 4: State LLM for world/character state evolution
         #[cfg(feature = "llm-http")]
         let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
-            if settings.state_endpoint.is_some() && settings.state_model.is_some() {
+            if settings.state_enabled
+                && settings.state_endpoint.is_some()
+                && settings.state_model.is_some()
+            {
                 match settings.build_hub() {
                     Ok(hub) => match hub.http_chat_model(&Role::state(), ThinkingPolicy::Off) {
                         Ok(metered) => {
@@ -1648,7 +1659,10 @@ where
     // State LLM — single-character is a special case of multi-character, state changes also need evaluation
     #[cfg(feature = "llm-http")]
     let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
-        if settings.state_endpoint.is_some() && settings.state_model.is_some() {
+        if settings.state_enabled
+                && settings.state_endpoint.is_some()
+                && settings.state_model.is_some()
+            {
             match settings.build_hub() {
                 Ok(hub) => match hub.http_chat_model(&Role::state(), ThinkingPolicy::Off) {
                     Ok(metered) => {
@@ -4481,7 +4495,7 @@ where
                                         }
                                     }
                                 }
-                                writeln!(out, "（世界变化了：{applied} 项状态已更新）")
+                                writeln!(out, "@note {WORLD_CHANGED_PREFIX}{applied} 项状态已更新")
                                     .map_err(io_failed)?;
                             }
                         }
@@ -7569,6 +7583,14 @@ where
                 };
                 match outcome {
                     Some(Ok(crate::bg_jobs::BgJobOutcome::StateEvaluated { job_id, changes })) => {
+                        //  落地后给玩家看「谁怎样了」：先留一份，`changes` 下面被拿走。
+                        let change_line = crate::state_llm::describe_changes(&changes, &|id| {
+                            characters
+                                .iter()
+                                .find(|(cid, _, _, _)| cid == id)
+                                .map(|(_, card, _, _)| card.core.name.clone())
+                                .unwrap_or_else(|| id.as_str().to_string())
+                        });
                         //  The currency check lives inside the apply, not
                         //  beside it: a settlement whose conversation was
                         //  edited must be discarded at *every* place that
@@ -7602,8 +7624,14 @@ where
                                     }
                                 }
                             }
-                            writeln!(out, "（世界变化了：{applied} 项状态已更新）")
-                                .map_err(io_failed)?;
+                            //  `@note` 通道：裸行会被前端当成上一条台词的续行。
+                            if change_line.is_empty() {
+                                writeln!(out, "@note {WORLD_CHANGED_PREFIX}{applied} 项状态已更新")
+                                    .map_err(io_failed)?;
+                            } else {
+                                writeln!(out, "@note {WORLD_CHANGED_PREFIX}{change_line}")
+                                    .map_err(io_failed)?;
+                            }
                         }
                         //  问题 3：结算**已经落地** —— applied 或 discarded
                         //  都算落地（判定本身完成了：要么世界变了，要么判定
@@ -7999,7 +8027,7 @@ where
                                     // behind a lane outage, and that round
                                     // changed the world too.
                                     record_world_settlement(&repo, &resolved.session);
-                                    writeln!(out, "（世界变化了：{applied} 项状态已更新）（尾扫）")
+                                    writeln!(out, "@note {WORLD_CHANGED_PREFIX}{applied} 项状态已更新（尾扫）")
                                         .map_err(io_failed)?;
                                 }
                             }

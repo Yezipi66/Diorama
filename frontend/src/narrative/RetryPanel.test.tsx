@@ -14,6 +14,9 @@ vi.mock("../api", () => ({
   replaceReplyText: (sessionId: string, turnId: string, text: string) =>
     replaceReplyText(sessionId, turnId, text),
   editLineText: (sessionId: string, turnId: string, text: string) => editLineText(sessionId, turnId, text),
+  newCallId: () => "call-test",
+  cancelLlmCall: () => Promise.resolve(),
+  isCancelled: (e: unknown) => String(e).includes("已取消"),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 

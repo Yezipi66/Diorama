@@ -327,13 +327,13 @@ export async function sendMessage(message: string): Promise<string> {
  * 失败原样抛出（连不上、没配密钥），由调用方显示：编一句话顶上，用户会把它
  * 当成模型给的建议发出去，而真正的问题一句都不会提。
  */
-export async function draftUserReply(sessionId: string): Promise<string> {
-  return invoke<string>("draft_user_reply", { sessionId });
+export async function draftUserReply(sessionId: string, callId?: string): Promise<string> {
+  return invoke<string>("draft_user_reply", { sessionId, callId: callId ?? null });
 }
 
 /** 「帮我回复」的灵感卡片：一次几句备选（默认三句）。 */
-export async function draftUserReplies(sessionId: string, count?: number): Promise<string[]> {
-  return invoke<string[]>("draft_user_replies", { sessionId, count: count ?? null });
+export async function draftUserReplies(sessionId: string, count?: number, callId?: string): Promise<string[]> {
+  return invoke<string[]>("draft_user_replies", { sessionId, count: count ?? null, callId: callId ?? null });
 }
 
 // ─── 图片 ───
@@ -406,8 +406,9 @@ export async function replyCandidates(
   sessionId: string,
   turnId: string,
   count?: number,
+  callId?: string,
 ): Promise<string[]> {
-  return invoke<string[]>("reply_candidates", { sessionId, turnId, count: count ?? null });
+  return invoke<string[]>("reply_candidates", { sessionId, turnId, count: count ?? null, callId: callId ?? null });
 }
 
 /** 替换之后后台任务的下场：取消了几个还没开始的，几个已经开始所以没动。 */
@@ -1121,6 +1122,10 @@ export interface AppSettingsDto {
   card_model: string;
   /** 对话模型是否被提供「生成角色卡」调用。默认开，关需要显式写 `false`。 */
   card_tool_enabled: boolean;
+  /** 「状态」一路是否启用。缺省视为开；关掉后不结算世界状态，连接配置保留。 */
+  state_enabled?: boolean;
+  /** 「导演」一路是否启用。缺省视为开；关掉后按名单顺序发言，连接配置保留。 */
+  director_enabled?: boolean;
   /**
    * 立绘这一路（图像生成）的地址与 ComfyUI 工作流文件。空串 = 没有立绘步骤 /
    * 用内置工作流。地址、模型、超时、类型、密钥由「连接与模型」的立绘一路写入，
@@ -1339,8 +1344,9 @@ export async function probeEndpointModels(
   endpointId: string | null,
   apiKey: string,
   kind: EndpointKind = "openai",
+  callId?: string,
 ): Promise<string[]> {
-  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey, kind });
+  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey, kind, callId: callId ?? null });
 }
 
 // ─── 实验性功能：语义召回模型 ───
@@ -1995,8 +2001,16 @@ export async function requestCardGeneration(
   importance: CardProposalDto["importance"],
   nameHint?: string,
   speciesHint?: string,
+  callId?: string,
 ): Promise<CardProposalDto> {
-  return invoke("request_card_generation", { cardsDir, intent, importance, nameHint, speciesHint });
+  return invoke("request_card_generation", {
+    cardsDir,
+    intent,
+    importance,
+    nameHint,
+    speciesHint,
+    callId: callId ?? null,
+  });
 }
 
 /**
@@ -2035,8 +2049,9 @@ export async function fillCardDraft(
     nameHint?: string;
     speciesHint?: string;
   },
+  callId?: string,
 ): Promise<CardProposalDto> {
-  return invoke("fill_card_draft", { cardsDir, proposalId, ...(edits ?? {}) });
+  return invoke("fill_card_draft", { cardsDir, proposalId, ...(edits ?? {}), callId: callId ?? null });
 }
 
 /**
@@ -2051,6 +2066,7 @@ export async function generateUserCard(
   importance: CardProposalDto["importance"],
   nameHint?: string,
   speciesHint?: string,
+  callId?: string,
 ): Promise<string> {
   return invoke<string>("generate_user_card", {
     cardsDir,
@@ -2058,6 +2074,7 @@ export async function generateUserCard(
     importance,
     nameHint,
     speciesHint,
+    callId: callId ?? null,
   });
 }
 
@@ -2223,4 +2240,29 @@ export async function approveAndJoin(
     avatarCrop,
     edits,
   });
+}
+
+// ─── 长调用的取消 ───
+
+/** 后端取消后固定返回的文字（`CALL_CANCELLED`）。 */
+export const CALL_CANCELLED = "已取消";
+
+/** 这次失败是不是用户自己按了取消：是就不当错误显示。 */
+export function isCancelled(e: unknown): boolean {
+  return String(e).includes(CALL_CANCELLED);
+}
+
+/** 一次长调用的 id：传给命令，按「取消」时再交给 `cancelLlmCall`。 */
+export function newCallId(): string {
+  return `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * 取消一次进行中的模型调用。
+ *
+ * 请求本身在后端仍会跑完（阻塞 HTTP 无法中途掐断），但结果作废、不落盘；
+ * 前端应在调用这里的同时立刻停止等待。
+ */
+export async function cancelLlmCall(callId: string): Promise<void> {
+  await invoke("cancel_llm_call", { callId });
 }
