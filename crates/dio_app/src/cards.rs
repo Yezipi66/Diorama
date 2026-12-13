@@ -881,6 +881,8 @@ pub fn create_card_full(
             role_anchors,
             long_term_goals,
             gender,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface::default(),
@@ -940,6 +942,8 @@ pub fn create_card_in(
             // would then have the system address its own invention with a
             // pronoun nobody chose, and `create_card` has no way to ask.
             gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         // No cold start: a relationship premise is something an author decides,
         // and a generated one would put words in their mouth.

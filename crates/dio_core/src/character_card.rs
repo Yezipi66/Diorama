@@ -124,6 +124,16 @@ pub struct CharacterCore {
     /// picking one. An author who never fills this in gets `TA`, not a guess.
     #[serde(default)]
     pub gender: Gender,
+    /// 公开身份：在场的人一眼就知道的头衔或职业（「店小二」「大理寺卿」）。
+    ///
+    /// 与 `core_identity` 分开，因为后者是角色的内里，可能藏着秘密；这一格
+    /// 只放旁人都知道的事实，导演等只看公开事实的环节可以直接读。空 = 没填。
+    #[serde(default)]
+    pub public_title: String,
+    /// 称呼：别人叫这个角色时会用的其他叫法（「魏卿」「钱老板」「二弟」）。
+    /// 名字预筛按这些叫法认人，所以只放确实指向本角色的叫法。
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 /// Grammatical gender of a character.

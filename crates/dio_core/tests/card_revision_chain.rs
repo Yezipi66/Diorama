@@ -60,6 +60,8 @@ fn card() -> CharacterCard {
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把没画完的画完".to_string()],
             gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {
@@ -679,9 +681,11 @@ fn the_list_field_table_agrees_with_the_writer() {
             set_card_field_value(&mut c, field, " ; "),
             Err(FieldWriteError::EmptyList { .. })
         );
+        // 称呼是列表，但允许清空（没有别名是常态），所以写空不报 EmptyList。
+        let refuses_empty = LIST_FIELD_PATHS.contains(field) && *field != "core.aliases";
         assert_eq!(
             empty_list,
-            LIST_FIELD_PATHS.contains(field),
+            refuses_empty,
             "{field}: the validator's idea of this field's shape disagrees with the writer's"
         );
     }

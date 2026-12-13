@@ -80,6 +80,35 @@ pub trait DirectorLlm: Send + Sync {
     ) -> Result<CharacterId, DirectorError> {
         self.decide(candidates, recent_turns, user_input, card_gen)
     }
+
+    /// 一个用户回合开始。决策模型导演用它推进「新角色」冷却；默认什么也不做。
+    fn begin_turn(&self) {}
+
+    /// 在场、听得见、但开不了口的人（昏迷、昏睡等）。决策模型导演把他们
+    /// 列进名册当背景、标明无法接话；不进候选。默认忽略。
+    fn set_bystanders(&self, _bystanders: &[(CharacterId, CharacterCard, HealthStatus, u32)]) {}
+
+    /// 本世界已有、此刻不在场（或听不见）的人。只给选角层核对来者是不是旧识，
+    /// 不进对话。默认忽略。
+    fn set_offstage(&self, _offstage: &[(CharacterId, CharacterCard)]) {}
+
+    /// 设定集与玩家所在场景，已拼成文字（见 [`crate::director_cast::render_world`]）。
+    /// 只给选角层定来者的题材与身份，不进决策模型的名册。默认忽略。
+    fn set_world(&self, _world: &str) {}
+
+    /// 玩家这句话点名了谁，按点名先后排列。空 = 没有点名或这个导演不判断。
+    ///
+    /// 只在回合第一次选人、玩家没有用 `@` 显式点名时调用。被点名的人在本回合
+    /// 依次先开口（仍受「一次说完」约束）。默认空：对话模型导演沿用原来的
+    /// 规则（只认 `@`），避免每回合多一次对话模型调用。
+    fn addressed(
+        &self,
+        _candidates: &[(CharacterId, CharacterCard, HealthStatus, u32)],
+        _recent_turns: &[String],
+        _user_input: &str,
+    ) -> Vec<CharacterId> {
+        Vec::new()
+    }
 }
 
 /// Errors that can occur during the director's decision process.
@@ -630,6 +659,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
@@ -668,6 +699,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
@@ -686,6 +719,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
@@ -731,6 +766,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
@@ -767,6 +804,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),
@@ -827,6 +866,8 @@ mod tests {
                 role_anchors: vec![],
                 long_term_goals: vec![],
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: Default::default(),

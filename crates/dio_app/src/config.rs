@@ -103,6 +103,10 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// `on` leaves the provider's own behaviour alone; anything else, including
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
+
+/// `on` lets the card lane (AI 生成角色、AI 建世界、选角) think; unset asks it
+/// not to, as before. See [`Settings::card_thinking`].
+pub const ENV_CARD_THINKING: &str = "DIORAMA_CARD_THINKING";
 /// 「重写回复」一次给几条候选。`0` 表示不自动生成。
 pub const ENV_REPLY_CANDIDATES: &str = "DIORAMA_REPLY_CANDIDATES";
 /// 打开重写面板时是否立刻生成候选。
@@ -132,6 +136,70 @@ pub const ENV_STATE_ENABLED: &str = "DIORAMA_STATE_ENABLED";
 ///
 /// 「导演」一路的启用开关，读法同 [`ENV_STATE_ENABLED`]。关掉后按名单轮流发言。
 pub const ENV_DIRECTOR_ENABLED: &str = "DIORAMA_DIRECTOR_ENABLED";
+
+/// 导演接口的两种形状。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectorApiKind {
+    /// OpenAI 兼容的对话接口：模型读提示词、写出角色 ID 或调用工具。
+    Chat,
+    /// 决策接口（`POST …/decisions`）：模型只回答固定格式的问题，给出概率。
+    Decision,
+}
+
+impl DirectorApiKind {
+    /// `decision`（不分大小写）为决策模型，其余一律按对话模型。
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("decision") {
+            DirectorApiKind::Decision
+        } else {
+            DirectorApiKind::Chat
+        }
+    }
+
+    /// 写回 `env.conf` 的码。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DirectorApiKind::Chat => "chat",
+            DirectorApiKind::Decision => "decision",
+        }
+    }
+}
+
+/// 决策模型的倍数门槛默认值（所有者 2026-12-13 认可 1.5）。
+pub const DEFAULT_DIRECTOR_DECIDE_RATIO: f64 = 1.5;
+/// 点名门槛默认值。
+pub const DEFAULT_DIRECTOR_NAMED_THRESHOLD: f64 = 0.7;
+/// 新角色门槛默认值。
+pub const DEFAULT_DIRECTOR_NEW_CHAR_THRESHOLD: f64 = 0.85;
+/// 新角色冷却默认值（用户回合）。
+pub const DEFAULT_DIRECTOR_NEW_CHAR_COOLDOWN: u32 = 10;
+
+/// Environment variable overriding [`Settings::director_api_kind`].
+///
+/// `decision` = 决策模型接口（Decider / Jev 一类：固定输出、不写文字、不调工具）；
+/// 缺键或其他值 = `chat`，即原来的对话模型接口。两种接口共用导演的端点、模型与密钥。
+pub const ENV_DIRECTOR_API_KIND: &str = "DIORAMA_DIRECTOR_API_KIND";
+
+/// Environment variable overriding [`Settings::director_decide_ratio`].
+///
+/// 决策模型选下一位发言者时，第一名的概率至少是第二名的这么多倍才直接采纳；
+/// 否则在「概率不低于第一名 / 倍数」的几个人里挑本会话发言最少的。默认 1.5。
+pub const ENV_DIRECTOR_DECIDE_RATIO: &str = "DIORAMA_DIRECTOR_DECIDE_RATIO";
+
+/// Environment variable overriding [`Settings::director_named_threshold`].
+///
+/// 决策模型判断「玩家这句点名了某角色」的概率门槛，默认 0.7。
+pub const ENV_DIRECTOR_NAMED_THRESHOLD: &str = "DIORAMA_DIRECTOR_NAMED_THRESHOLD";
+
+/// Environment variable overriding [`Settings::director_new_char_threshold`].
+///
+/// 决策模型判断「需要新角色登场」的概率门槛，默认 0.85（非必要不新建）。
+pub const ENV_DIRECTOR_NEW_CHAR_THRESHOLD: &str = "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD";
+
+/// Environment variable overriding [`Settings::director_new_char_cooldown`].
+///
+/// 决策模型提过新角色（或提案被拒）之后，隔多少个用户回合才再问一次，默认 10。
+pub const ENV_DIRECTOR_NEW_CHAR_COOLDOWN: &str = "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN";
 
 /// Environment variable overriding [`Settings::director_economy_mode`].
 ///
@@ -587,6 +655,8 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// Whether the card lane may think. Off by default, like `chat_thinking`.
+    pub card_thinking: bool,
     /// 「重写这条回复」一次给几条候选。
     ///
     /// owner 的口径：条数放在设置里，因为它是**按次收费**的开关 —— 一次要五条
@@ -623,6 +693,16 @@ pub struct Settings {
     pub director_economy_mode: bool,
     /// Model name for the director role, as the provider spells it.
     pub director_model: Option<String>,
+    /// 导演走哪种接口：对话模型（默认）还是决策模型。
+    pub director_api_kind: DirectorApiKind,
+    /// 决策模型：第一名对第二名的概率倍数门槛。
+    pub director_decide_ratio: f64,
+    /// 决策模型：点名判定的概率门槛。
+    pub director_named_threshold: f64,
+    /// 决策模型：新角色判定的概率门槛。
+    pub director_new_char_threshold: f64,
+    /// 决策模型：两次新角色判定之间至少隔几个用户回合。
+    pub director_new_char_cooldown: u32,
     /// Per-request timeout for the director role.
     pub director_timeout: Option<Duration>,
     /// Maximum retry attempts for the director LLM before falling back to
@@ -837,6 +917,7 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            card_thinking: false,
             reply_candidates: DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
             image_replay_mode: ImageReplayMode::UserRounds,
@@ -847,6 +928,11 @@ impl Default for Settings {
             director_economy_mode: false,
             director_endpoint: None,
             director_model: None,
+            director_api_kind: DirectorApiKind::Chat,
+            director_decide_ratio: DEFAULT_DIRECTOR_DECIDE_RATIO,
+            director_named_threshold: DEFAULT_DIRECTOR_NAMED_THRESHOLD,
+            director_new_char_threshold: DEFAULT_DIRECTOR_NEW_CHAR_THRESHOLD,
+            director_new_char_cooldown: DEFAULT_DIRECTOR_NEW_CHAR_COOLDOWN,
             director_timeout: None,
             director_max_retries: 3,
             director_retry_base_delay: Duration::from_secs(1),
@@ -881,6 +967,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The thinking policy the card lane's calls use.
+    #[cfg(feature = "llm-http")]
+    #[must_use]
+    pub fn card_thinking_policy(&self) -> dio_llm::ThinkingPolicy {
+        if self.card_thinking {
+            dio_llm::ThinkingPolicy::ProviderDefault
+        } else {
+            dio_llm::ThinkingPolicy::Off
+        }
+    }
+
     /// Apply the override rules to an injected name/value lookup, falling back
     /// to defaults.
     ///
@@ -948,6 +1045,7 @@ impl Settings {
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            card_thinking: var(ENV_CARD_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
             // 越界收进 0..=6 而不是报错：这个数是用户手填的，6 以上一次请求就会
             // 长到模型开始交半句（见 `reply_rewrite::MAX_CANDIDATES`）。
             reply_candidates: var(ENV_REPLY_CANDIDATES)
@@ -979,6 +1077,25 @@ impl Settings {
             director_economy_mode: var(ENV_DIRECTOR_ECONOMY_MODE)
                 .map_or(false, |v| v.eq_ignore_ascii_case("true")),
             director_model: var(ENV_DIRECTOR_MODEL),
+            director_api_kind: var(ENV_DIRECTOR_API_KIND)
+                .map_or(DirectorApiKind::Chat, |v| DirectorApiKind::parse(&v)),
+            //  四个决策旋钮：解析不了、非有限或越界都回到默认值 —— 一个写错的
+            //  数字不该让导演永远选不出人或天天加人。
+            director_decide_ratio: var(ENV_DIRECTOR_DECIDE_RATIO)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|n| n.is_finite() && *n >= 1.0)
+                .unwrap_or(d.director_decide_ratio),
+            director_named_threshold: var(ENV_DIRECTOR_NAMED_THRESHOLD)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+                .unwrap_or(d.director_named_threshold),
+            director_new_char_threshold: var(ENV_DIRECTOR_NEW_CHAR_THRESHOLD)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+                .unwrap_or(d.director_new_char_threshold),
+            director_new_char_cooldown: var(ENV_DIRECTOR_NEW_CHAR_COOLDOWN)
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(d.director_new_char_cooldown),
             director_timeout: var(ENV_DIRECTOR_TIMEOUT_SECS)
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
@@ -1914,6 +2031,7 @@ mod tests {
             (ENV_CHAT_MODEL, "DIORAMA_CHAT_MODEL"),
             (ENV_CHAT_TIMEOUT_SECS, "DIORAMA_CHAT_TIMEOUT_SECS"),
             (ENV_CHAT_THINKING, "DIORAMA_CHAT_THINKING"),
+            (ENV_CARD_THINKING, "DIORAMA_CARD_THINKING"),
             (ENV_CARD_TOOL_ENABLED, "DIORAMA_CARD_TOOL_ENABLED"),
             (ENV_STATE_ENABLED, "DIORAMA_STATE_ENABLED"),
             (ENV_DIRECTOR_ENABLED, "DIORAMA_DIRECTOR_ENABLED"),
@@ -1944,6 +2062,11 @@ mod tests {
             ),
             (ENV_HARD_CAP, "DIORAMA_HARD_CAP"),
             (ENV_DECAY_FACTOR, "DIORAMA_DECAY_FACTOR"),
+            (ENV_DIRECTOR_API_KIND, "DIORAMA_DIRECTOR_API_KIND"),
+            (ENV_DIRECTOR_DECIDE_RATIO, "DIORAMA_DIRECTOR_DECIDE_RATIO"),
+            (ENV_DIRECTOR_NAMED_THRESHOLD, "DIORAMA_DIRECTOR_NAMED_THRESHOLD"),
+            (ENV_DIRECTOR_NEW_CHAR_THRESHOLD, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD"),
+            (ENV_DIRECTOR_NEW_CHAR_COOLDOWN, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN"),
             (
                 ENV_SEMANTIC_RECALL_THRESHOLD,
                 "DIORAMA_SEMANTIC_RECALL_THRESHOLD",
@@ -2305,6 +2428,7 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
             ENV_CHAT_ENDPOINT,
             ENV_CHAT_MODEL,
             ENV_CHAT_THINKING,
+            ENV_CARD_THINKING,
             ENV_CARD_TOOL_ENABLED,
             ENV_STATE_ENABLED,
             ENV_DIRECTOR_ENABLED,

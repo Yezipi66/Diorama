@@ -942,6 +942,9 @@ pub struct AppSettings {
     pub state_retry_delay_ms: u64,
     // Thinking
     pub chat_thinking: bool,
+    /// 角色卡一路（AI 生成角色、AI 建世界、选角）是否让模型思考。缺键 = 关。
+    #[serde(default)]
+    pub card_thinking: bool,
     /// 「重写这条回复」一次给几条候选；`0` = 不自动生成。
     pub reply_candidates: usize,
     /// 打开重写面板时是否立刻生成候选。
@@ -958,6 +961,21 @@ pub struct AppSettings {
     /// 「导演」一路是否启用（缺键 = 开）。关掉后按名单轮流发言，连接配置保留。
     #[serde(default = "lane_on")]
     pub director_enabled: bool,
+    /// 导演接口：`chat`（对话模型）或 `decision`（决策模型）。缺键 = `chat`。
+    #[serde(default = "director_api_kind_default")]
+    pub director_api_kind: String,
+    /// 决策模型：第一名对第二名的概率倍数门槛。
+    #[serde(default = "director_decide_ratio_default")]
+    pub director_decide_ratio: f64,
+    /// 决策模型：点名判定门槛。
+    #[serde(default = "director_named_threshold_default")]
+    pub director_named_threshold: f64,
+    /// 决策模型：新角色判定门槛。
+    #[serde(default = "director_new_char_threshold_default")]
+    pub director_new_char_threshold: f64,
+    /// 决策模型：两次新角色判定之间的冷却（用户回合）。
+    #[serde(default = "director_new_char_cooldown_default")]
+    pub director_new_char_cooldown: u32,
     /// ComfyUI 服务地址；空串 = 没有立绘步骤。
     pub portrait_endpoint: String,
     /// ComfyUI 工作流文件；空串 = 用内置最小图。只对 ComfyUI 类型的立绘端点生效。
@@ -1117,6 +1135,7 @@ impl Default for AppSettings {
             director_retry_delay_ms: 500,
             state_retry_delay_ms: 500,
             chat_thinking: false,
+            card_thinking: false,
             reply_candidates: dio_app::config::DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
             image_replay_mode: "user".to_string(),
@@ -1124,6 +1143,11 @@ impl Default for AppSettings {
             card_tool_enabled: true,
             state_enabled: true,
             director_enabled: true,
+            director_api_kind: director_api_kind_default(),
+            director_decide_ratio: director_decide_ratio_default(),
+            director_named_threshold: director_named_threshold_default(),
+            director_new_char_threshold: director_new_char_threshold_default(),
+            director_new_char_cooldown: director_new_char_cooldown_default(),
             portrait_endpoint: String::new(),
             portrait_workflow: String::new(),
             portrait_model: String::new(),
@@ -1520,6 +1544,22 @@ where
 /// 设置里各路「启用」开关缺键时的值：开。
 fn lane_on() -> bool {
     true
+}
+
+fn director_api_kind_default() -> String {
+    "chat".to_string()
+}
+fn director_decide_ratio_default() -> f64 {
+    dio_app::config::DEFAULT_DIRECTOR_DECIDE_RATIO
+}
+fn director_named_threshold_default() -> f64 {
+    dio_app::config::DEFAULT_DIRECTOR_NAMED_THRESHOLD
+}
+fn director_new_char_threshold_default() -> f64 {
+    dio_app::config::DEFAULT_DIRECTOR_NEW_CHAR_THRESHOLD
+}
+fn director_new_char_cooldown_default() -> u32 {
+    dio_app::config::DEFAULT_DIRECTOR_NEW_CHAR_COOLDOWN
 }
 
 fn chat_settings() -> dio_app::Settings {
@@ -2009,6 +2049,7 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
+        card_thinking: get_env("DIORAMA_CARD_THINKING").eq_ignore_ascii_case("on"),
         // 缺键 = 出厂条数；越界收进 0..=6，与 `config.rs` 同一套口径。
         reply_candidates: parse_u64(&get_env("DIORAMA_REPLY_CANDIDATES"))
             .map(|n| (n as usize).min(dio_app::reply_rewrite::MAX_CANDIDATES))
@@ -2035,6 +2076,25 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
         director_enabled: get_env_opt("DIORAMA_DIRECTOR_ENABLED")
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+        director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env("DIORAMA_DIRECTOR_API_KIND"))
+            .as_str()
+            .to_string(),
+        director_decide_ratio: parse_f64_or(
+            &get_env("DIORAMA_DIRECTOR_DECIDE_RATIO"),
+            director_decide_ratio_default(),
+        ),
+        director_named_threshold: parse_f64_or(
+            &get_env("DIORAMA_DIRECTOR_NAMED_THRESHOLD"),
+            director_named_threshold_default(),
+        ),
+        director_new_char_threshold: parse_f64_or(
+            &get_env("DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD"),
+            director_new_char_threshold_default(),
+        ),
+        director_new_char_cooldown: parse_u32_or(
+            &get_env("DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN"),
+            director_new_char_cooldown_default(),
+        ),
         portrait_endpoint,
         portrait_workflow: get_env("DIORAMA_PORTRAIT_WORKFLOW"),
         portrait_model: get_env("DIORAMA_PORTRAIT_MODEL"),
@@ -2243,6 +2303,11 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     } else {
         collect_env_update(&mut updates, "DIORAMA_CHAT_THINKING", None);
     }
+    if settings.card_thinking {
+        collect_env_update(&mut updates, "DIORAMA_CARD_THINKING", Some("on"));
+    } else {
+        collect_env_update(&mut updates, "DIORAMA_CARD_THINKING", None);
+    }
 
     // 重写候选：条数每次都写（改回 3 也必须落盘，否则上一次的 5 还在生效）；
     // 自动生成关掉时写 `false` 而不是删键 —— 删键读回来是「开」。
@@ -2282,6 +2347,16 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         "DIORAMA_STATE_ENABLED", Some(if settings.state_enabled { "true" } else { "false" }));
     collect_env_update(&mut updates,
         "DIORAMA_DIRECTOR_ENABLED", Some(if settings.director_enabled { "true" } else { "false" }));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_API_KIND",
+        Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_DECIDE_RATIO",
+        Some(&settings.director_decide_ratio.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
+        Some(&settings.director_named_threshold.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
+        Some(&settings.director_new_char_threshold.to_string()));
+    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
+        Some(&settings.director_new_char_cooldown.to_string()));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
     // 立绘一路的其余三项与其他各路一样整包回传：值由「连接与模型」写入，
@@ -2449,6 +2524,9 @@ struct RoutingPayload {
     /// 把对话思考写成关。
     #[serde(default)]
     chat_thinking: Option<bool>,
+    /// `None` = 不改角色卡思考开关，理由同上。
+    #[serde(default)]
+    card_thinking: Option<bool>,
 }
 
 /// 盘上 `env.conf` 里某个键的值。缺键是空串（与 `settings_from` 同一条读法）。
@@ -2613,6 +2691,12 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
     if let Some(thinking) = payload.chat_thinking {
         updates.push((
             "DIORAMA_CHAT_THINKING".to_string(),
+            thinking.then(|| "on".to_string()),
+        ));
+    }
+    if let Some(thinking) = payload.card_thinking {
+        updates.push((
+            "DIORAMA_CARD_THINKING".to_string(),
             thinking.then(|| "on".to_string()),
         ));
     }
@@ -7966,7 +8050,45 @@ fn get_session_history(
     let turns = repo
         .recent_turns(&session, limit.unwrap_or(50))
         .map_err(|e| format!("Failed to read session history: {}", e))?;
+    Ok(turns_to_outputs(&repo, &cards_dir, turns))
+}
 
+/// 一页历史：按用户发言分页，进世界默认最近 20 句用户发言，往上翻再取更早的。
+#[derive(serde::Serialize)]
+struct HistoryPageDto {
+    messages: Vec<ChatOutput>,
+    /// 更早处还有没有。
+    has_more: bool,
+    /// 本页最老一行的 seq，往上翻时作 `before_seq` 传回；空页为空。
+    first_seq: Option<u64>,
+}
+
+#[tauri::command]
+fn get_session_history_page(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    before_seq: Option<u64>,
+    user_rounds: Option<usize>,
+) -> Result<HistoryPageDto, String> {
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    let page = repo
+        .history_page(&session, before_seq, user_rounds.unwrap_or(20))
+        .map_err(|e| format!("Failed to read session history: {}", e))?;
+    let first_seq = page.turns.first().map(|t| t.seq);
+    Ok(HistoryPageDto {
+        messages: turns_to_outputs(&repo, &cards_dir, page.turns),
+        has_more: page.has_more,
+        first_seq,
+    })
+}
+
+/// 库里的行 → 界面消息（`chat-output` 同形）。附件一次查完。
+fn turns_to_outputs(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    cards_dir: &std::path::Path,
+    turns: Vec<dio_core::transcript::TurnRecord>,
+) -> Vec<ChatOutput> {
     // 一次查完所有附件：逐条查会把「读历史」变成 N 次往返。
     let turn_ids: Vec<dio_core::transcript::TurnId> =
         turns.iter().map(|t| t.id.clone()).collect();
@@ -7974,7 +8096,7 @@ fn get_session_history(
         .attachments_for_turns(&turn_ids)
         .unwrap_or_default();
 
-    Ok(turns
+    turns
         .into_iter()
         .map(|turn| {
             let is_user = turn.speaker.is_user();
@@ -7992,7 +8114,7 @@ fn get_session_history(
             let character_name = if is_user {
                 None
             } else {
-                character_name(&cards_dir, turn.speaker.as_str())
+                character_name(cards_dir, turn.speaker.as_str())
             };
             ChatOutput {
                 text: turn.body,
@@ -8007,7 +8129,7 @@ fn get_session_history(
                 attachments: images,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// 「帮我回复」：让对话那一路模型替玩家写一句，交给输入框。
@@ -11011,6 +11133,7 @@ pub fn run() {
             get_retrieval_attribution,
             get_visibility_map,
             get_session_history,
+            get_session_history_page,
             list_sessions,
             get_chat_status,
             get_startup_info,

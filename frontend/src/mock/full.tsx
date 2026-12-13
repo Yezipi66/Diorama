@@ -160,6 +160,7 @@ const DEFAULTS: Record<string, () => unknown> = {
   list_sessions: () => SESSIONS,
   get_session_roster: () => ROSTER_ROWS,
   get_session_history: () => FIXTURE.history,
+  get_session_history_page: () => ({ messages: FIXTURE.history, has_more: false, first_seq: null }),
   group_turns: () => FIXTURE.groups,
   get_visibility_map: () => [],
   get_world_state: () => ({ scene: "", chapter: "", characters: [] }),

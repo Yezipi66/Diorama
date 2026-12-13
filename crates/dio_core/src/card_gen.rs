@@ -122,14 +122,18 @@ pub fn manifest(importance: Importance) -> FieldManifest {
             "core.role_anchors",
             "core.core_principles",
         ],
-        //  protagonist：除 adaptive.* 外全部必填。
+        //  protagonist：除 adaptive.* 与公开身份、称呼外全部必填。后两格
+        //  空着是常态（没有头衔、没有别名），不该让主角卡因此被退回。
         Importance::Protagonist => CARD_FIELD_PATHS
             .iter()
             .copied()
             .filter(|path| {
                 !matches!(
                     *path,
-                    "adaptive.default_relationship_state" | "adaptive.default_emotional_state"
+                    "adaptive.default_relationship_state"
+                        | "adaptive.default_emotional_state"
+                        | "core.public_title"
+                        | "core.aliases"
                 )
             })
             .collect(),
@@ -242,7 +246,9 @@ mod tests {
     #[test]
     fn protagonist_requires_everything_but_adaptive_defaults() {
         let m = manifest(Importance::Protagonist);
-        assert_eq!(m.optional.len(), 2);
+        assert_eq!(m.optional.len(), 4);
+        assert!(has(&m.optional, "core.public_title"));
+        assert!(has(&m.optional, "core.aliases"));
         assert!(has(&m.optional, "adaptive.default_relationship_state"));
         assert!(has(&m.optional, "adaptive.default_emotional_state"));
         for field in [

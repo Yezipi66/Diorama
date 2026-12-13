@@ -467,6 +467,8 @@ mod tests {
             role_anchors: vec!["tea-house keeper".to_string()],
             long_term_goals: Vec::new(),
             gender: crate::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         }
     }
 
@@ -480,6 +482,8 @@ mod tests {
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
             gender: crate::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         }
     }
 

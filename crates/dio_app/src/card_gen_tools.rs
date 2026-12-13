@@ -108,6 +108,10 @@ pub struct SceneSnapshot {
     pub positions: Vec<ScenePosition>,
     /// World-ruler facts and recent state changes, in a stable order.
     pub events: Vec<SceneEvent>,
+    /// 设定集全文（按章，过长从略），新角色要贴合这个世界的题材与规矩。
+    /// 没有设定集时为空串。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub world_overview: String,
 }
 
 /// One member of the cast, as the card LLM sees them.
@@ -258,11 +262,18 @@ impl CardGenTool for SqliteCardGenTool {
             }
         }
 
+        use dio_lorebook::lorebook::LorebookStore as _;
+        let world_overview = match self.repo.read_lorebook(session) {
+            Ok(lore) => crate::director_cast::render_world(Some(&lore), None),
+            Err(_) => String::new(),
+        };
+
         Ok(SceneSnapshot {
             session_id: session.as_str().to_string(),
             recent_turns,
             positions,
             events,
+            world_overview,
         })
     }
 

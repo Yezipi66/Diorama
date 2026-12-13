@@ -1371,6 +1371,47 @@ where
                 && settings.director_endpoint.is_some()
                 && settings.director_model.is_some()
             {
+                if settings.director_api_kind == crate::config::DirectorApiKind::Decision {
+                    //  决策模型接口：与对话接口共用端点、模型与密钥。
+                    use dio_llm::hub::KeyStore;
+                    let key = dio_llm::hub::ChainKeyStore::standard()
+                        .lookup(&Role::director())
+                        .ok()
+                        .flatten();
+                    let endpoint = settings.director_endpoint.as_deref().unwrap_or_default();
+                    let model = settings.director_model.as_deref().unwrap_or_default();
+                    let timeout = settings
+                        .director_timeout
+                        .unwrap_or(std::time::Duration::from_secs(30));
+                    match crate::director_decider::HttpDecisionBackend::new(
+                        endpoint,
+                        model,
+                        key.as_ref(),
+                        timeout,
+                    ) {
+                        Ok(backend) => {
+                            let mut director = crate::director_decider::DeciderDirector::new(
+                                backend,
+                                crate::director_decider::DeciderTuning::from_settings(&settings),
+                            );
+                            //  选角层走角色卡那一路：判定要新人后，先由它写清来者是谁。
+                            //  角色卡一路没配就不接（反正也车不了卡）。
+                            if let Ok(card_model) = settings.build_hub().and_then(|hub| {
+                                hub.http_chat_model(&Role::card(), settings.card_thinking_policy())
+                            }) {
+                                director = director.with_cast_writer(Box::new(
+                                    crate::director_cast::ModelCastWriter::new(card_model),
+                                ));
+                            }
+                            Some(Box::new(director))
+                        }
+                        Err(e) => {
+                            writeln!(out, "@note ⚠ 导演决策接口不可用：{e}，回退到 round-robin 模式")
+                                .map_err(io_failed)?;
+                            None
+                        }
+                    }
+                } else {
                 match settings.build_hub() {
                     Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
                         Ok(metered) => {
@@ -1390,6 +1431,7 @@ where
                         .map_err(io_failed)?;
                         None
                     }
+                }
                 }
             } else {
                 None
@@ -4407,6 +4449,10 @@ where
 
         // User spoke — reset the decay so characters can respond again
         director.record_user_input();
+        //  决策模型导演靠它推进「新角色」冷却；对话模型导演什么也不做。
+        if let Some(llm) = director_llm.as_ref() {
+            llm.begin_turn();
+        }
         // Round counting moved into the inner loop (after the first character's complete reply)
         // (write gate flag is born here, false for each new turn)
         #[allow(unused_assignments)]
@@ -4735,6 +4781,11 @@ where
         // unresolvable `@` cannot force a bypass that leads nowhere.
         let initial_mentions = crate::director::resolvable_mentions(said, &known);
         let mut mentions = initial_mentions;
+        //  决策模型判出来的点名（玩家没写 `@`，但称呼了、问了某人）：本回合按
+        //  点名先后依次先开口。只在第一次选人时判一次。
+        let mut addressed_queue: std::collections::VecDeque<CharacterId> =
+            std::collections::VecDeque::new();
+        let mut addressed_checked = false;
         let mut round_counted = false;
         //  This round ended because the candidate pool ran out, not because
         //  decay/model failure stopped it. Only that case gets the no-reply
@@ -4804,6 +4855,41 @@ where
             .ok()
             .flatten()
             .map(|(_, pos)| pos);
+        //  选角层的世界背景：设定集全文 + 玩家所在场景（名字链与场景描述）。
+        //  每个用户回合读一次；没有设定集、没有站位时各自省掉。
+        let cast_world = {
+            let lore = crate::lorebook_inject::current_world(&path, &resolved.session);
+            let scene = player_pos.as_ref().and_then(|pos| {
+                let names: Vec<&str> = [pos.realm.as_str(), pos.zone.as_str(), pos.scene.as_str()]
+                    .into_iter()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                if names.is_empty() {
+                    return None;
+                }
+                let description = match dio_store::map_path::resolve_path(
+                    &repo,
+                    resolved.session.as_str(),
+                    pos,
+                ) {
+                    Ok(dio_store::map_path::MapPath::Complete { scene_id, .. }) => repo
+                        .list_map_nodes(resolved.session.as_str())
+                        .ok()
+                        .and_then(|nodes| nodes.into_iter().find(|n| n.id == scene_id))
+                        .map(|n| n.description.trim().to_owned())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let mut line = names.join(" › ");
+                if !description.is_empty() {
+                    line.push('：');
+                    line.push_str(&description);
+                }
+                Some(line)
+            });
+            crate::director_cast::render_world(lore.as_ref(), scene.as_deref())
+        };
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
@@ -4877,6 +4963,92 @@ where
                 break;
             }
             let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
+            //  在场、听得见、只是开不了口的人（昏迷、沉睡……）：交给导演当名册
+            //  背景，标明无法接话，不进候选。「某某醒了没有」靠它才认得出某某是谁、
+            //  身边是谁。听不见的人照旧不出现，免得导演知道玩家不该知道的人。
+            if let Some(llm) = director_llm.as_ref() {
+                let bystanders: Vec<_> = characters
+                    .iter()
+                    .filter(|(id, ..)| !able_ids.contains(id) && !spoken_this_turn.contains(id))
+                    .filter(|(id, ..)| !can_speak(&kernel, id))
+                    .filter(|(id, ..)| {
+                        let listener = kernel.position(id).ok();
+                        can_answer_line(
+                            one_room,
+                            rejudge_now,
+                            id,
+                            user_echo.as_ref(),
+                            listening_trails.get(id),
+                            player_pos.as_ref(),
+                            listener.as_ref(),
+                        )
+                    })
+                    .map(|(id, card, _, _)| {
+                        let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
+                        let replies = kernel.reply_tally(id).unwrap_or(0);
+                        (id.clone(), card.clone(), health, replies)
+                    })
+                    .collect();
+                llm.set_bystanders(&bystanders);
+                //  其余本世界角色（不在场或听不见）：只给选角层核对旧识，不进对话。
+                let offstage: Vec<_> = characters
+                    .iter()
+                    .filter(|(id, ..)| !able_ids.contains(id) && !bystanders.iter().any(|b| &b.0 == id))
+                    .map(|(id, card, _, _)| (id.clone(), card.clone()))
+                    .collect();
+                llm.set_offstage(&offstage);
+                llm.set_world(&cast_world);
+            }
+
+            if !addressed_checked {
+                addressed_checked = true;
+                if current_mentions.is_empty() && characters.len() > 1 && !said_is_only_inner_voice {
+                    if let Some(llm) = director_llm.as_ref().filter(|_| !director_degraded_this_turn) {
+                        let candidates: Vec<_> = characters
+                            .iter()
+                            .filter(|(id, _, _, _)| able_ids.contains(id))
+                            .map(|(id, card, _, _)| {
+                                let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
+                                let replies = kernel.reply_tally(id).unwrap_or(0);
+                                (id.clone(), card.clone(), health, replies)
+                            })
+                            .collect();
+                        let recent_turns: Vec<String> = repo
+                            .recent_turns(&resolved.session, 5)
+                            .map(|turns| {
+                                turn_privacy
+                                    .public_view(turns)
+                                    .iter()
+                                    .map(|t| format!("{}: {}", t.speaker, t.body))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let heard = dio_core::memory::strip_inner_voice(said);
+                        addressed_queue = llm.addressed(&candidates, &recent_turns, &heard).into();
+                        if !addressed_queue.is_empty() {
+                            let names: Vec<String> = addressed_queue
+                                .iter()
+                                .map(|id| {
+                                    characters
+                                        .iter()
+                                        .find(|(cid, ..)| cid == id)
+                                        .map(|(_, card, ..)| card.core.name.clone())
+                                        .unwrap_or_else(|| id.as_str().to_string())
+                                })
+                                .collect();
+                            eprintln!("导演判定点名：{}", names.join("、"));
+                        }
+                    }
+                }
+            }
+            //  队首若已说过或此刻接不了话，跳过它，取下一个。
+            let mut addressed_next: Option<CharacterId> = None;
+            while let Some(id) = addressed_queue.pop_front() {
+                if able_ids.contains(&id) {
+                    addressed_next = Some(id);
+                    break;
+                }
+            }
 
             // Decide who responds: @-mention → director_llm → round-robin
             //
@@ -4899,6 +5071,9 @@ where
             } else if characters.len() == 1 {
                 //  Single-char: auto-select the only character, no director needed.
                 Some(characters[0].0.clone())
+            } else if let Some(id) = addressed_next {
+                //  被点名的人先开口：玩家的意思，不受衰减约束（与 `@` 同理）。
+                Some(id)
             } else if !current_mentions.is_empty() {
                 // @-mention always takes precedence (hard bypass, no decay).
                 //

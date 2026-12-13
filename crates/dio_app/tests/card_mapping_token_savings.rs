@@ -29,6 +29,8 @@ fn card() -> CharacterCard {
             role_anchors: vec!["画师".to_string()],
             long_term_goals: vec!["把没画完的画完".to_string()],
             gender: Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         },
         cold_start: None,
         adaptive_interface: AdaptiveInterface {

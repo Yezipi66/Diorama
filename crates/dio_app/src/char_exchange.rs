@@ -431,6 +431,12 @@ pub struct PortableCore {
     /// character silently loses the one field the system itself needs.
     #[serde(default)]
     pub gender: dio_core::character_card::Gender,
+    /// 公开身份，原样带走。
+    #[serde(default)]
+    pub public_title: String,
+    /// 称呼，原样带走。
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 impl Default for PortableCore {
@@ -446,6 +452,8 @@ impl Default for PortableCore {
             role_anchors: Vec::new(),
             long_term_goals: Vec::new(),
             gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
         }
     }
 }
@@ -463,6 +471,8 @@ impl PortableCard {
                 role_anchors: card.core.role_anchors.clone(),
                 long_term_goals: card.core.long_term_goals.clone(),
                 gender: card.core.gender,
+                public_title: card.core.public_title.clone(),
+                aliases: card.core.aliases.clone(),
             },
             cold_start: card.cold_start.clone(),
             adaptive_interface: card.adaptive_interface.clone(),
@@ -490,6 +500,8 @@ impl PortableCard {
                 // other side of an exchange, and dropping the field here would
                 // silently reset them to neutral.
                 gender: self.core.gender,
+                public_title: self.core.public_title,
+                aliases: self.core.aliases,
             },
             cold_start: self.cold_start,
             adaptive_interface: self.adaptive_interface,

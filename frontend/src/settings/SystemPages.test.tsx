@@ -366,6 +366,31 @@ describe("系统页数值控件接线", () => {
     expect(payload.chat_api_key).toBe("");
   });
 
+  it("导演接口切到决策模型后整包回传", async () => {
+    await openPage("导演");
+    fireEvent.pointerDown(screen.getByTestId("field-director-api-kind"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: "决策模型" }));
+    const save = pageSave("director");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    const payload = saveSettings.mock.calls[0][0];
+    expect(payload.director_api_kind).toBe("decision");
+    expect(payload.hard_cap).toBe(8);
+  });
+  it("决策门槛超过 1 时禁用保存", async () => {
+    await openPage("导演");
+    const page = screen.getByTestId("settings-page-director");
+    fireEvent.change(within(page).getByTestId("field-director-named-threshold"), {
+      target: { value: "1.5" },
+    });
+    const save = within(page).getByTestId("decider-fields-save");
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
+  });
   it("非法数值禁用保存", async () => {
     await openPage("导演");
     fireEvent.change(screen.getByTestId("field-decay-factor"), {

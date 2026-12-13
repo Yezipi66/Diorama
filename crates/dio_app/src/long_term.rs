@@ -1068,6 +1068,8 @@ mod tests {
                 role_anchors: vec!["画师".into()],
                 long_term_goals: Vec::new(),
                 gender: dio_core::character_card::Gender::Unspecified,
+                public_title: String::new(),
+                aliases: Vec::new(),
             },
             cold_start: None,
             adaptive_interface: dio_core::character_card::AdaptiveInterface {

@@ -826,6 +826,8 @@ fn a_pronoun_comes_from_the_card_and_is_never_guessed() {
             role_anchors: vec![],
             long_term_goals: vec![],
             gender: g,
+            public_title: String::new(),
+            aliases: Vec::new(),
         })
     };
 

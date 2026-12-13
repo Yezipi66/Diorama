@@ -592,6 +592,71 @@ pub const CHAPTER_UNIFIED_MEMORY: TemplateSpec = TemplateSpec {
     }],
 };
 
+/// 决策模型（Decider / Jev 一类）问「下一位由谁接话」的题面。选项是在场角色，
+/// 由运行时填；这里只是题目本身。
+pub const DIRECTOR_DECIDE_NEXT: TemplateSpec = TemplateSpec {
+    id: "director_decide_next",
+    title: "决策模型 · 下一位发言者",
+    builtin: "玩家这句话之后，在场角色里最该由谁接话？看谁被这句话直接牵动，或按身份职责最该回应（执行命令、传话、答复询问）；标明无法接话的人不在选项里。发言次数多少不代表关系亲疏。",
+    slots: &[],
+};
+
+/// 决策模型判断「玩家这句点名了某角色」的题面，每个在玩家原话里出现名字的
+/// 角色各问一次。`{%name%}` 是角色名。
+pub const DIRECTOR_DECIDE_NAMED: TemplateSpec = TemplateSpec {
+    id: "director_decide_named",
+    title: "决策模型 · 点名判定",
+    builtin: "玩家这句话是否点名{%name%}：直接称呼{%name%}、向{%name%}发问，或要{%name%}回应？只是在话里提到{%name%}不算点名。",
+    slots: &[Slot {
+        name: "name",
+        carries: "被判定的角色名",
+        if_missing: "模型不知道在判定谁，每个角色得到的都是同一道题，点名结果失真。",
+    }],
+};
+
+/// 玩家原话里没有出现任何在场角色的名字、却用「你」称呼了某人时，问「你」
+/// 指的是谁。选项是在场角色加「无」。
+pub const DIRECTOR_DECIDE_ADDRESSEE: TemplateSpec = TemplateSpec {
+    id: "director_decide_addressee",
+    title: "决策模型 · 「你」指谁",
+    builtin: "玩家这句话里的「你」指的是在场哪一位角色？泛指众人或无法确定时选「无」。",
+    slots: &[],
+};
+
+/// 决策模型判断「需要新角色登场」的题面。非必要不新建（所有者 2026-12-13）。
+pub const DIRECTOR_DECIDE_NEW_CHAR: TemplateSpec = TemplateSpec {
+    id: "director_decide_new_char",
+    title: "决策模型 · 是否需要新角色",
+    builtin: "非必要不新建角色。玩家这句是否让一个在场名单之外的人物马上要出现在眼前？算「是」：玩家下令或请求把某个不在场的人叫来、传来、请来、带上来；或叙述里有名单之外的新人物闯入、现身。算「否」：只是打听、谈论、提起不在场的人，催问某人为何没到，或在场角色就能回应；只听见声响、还没看见人（脚步声、马蹄声、敲门声、喊声、铃声）也算「否」。",
+    slots: &[],
+};
+
+/// 决定新建后，问新角色的分量。选项为 one_shot / minor / major / protagonist。
+pub const DIRECTOR_DECIDE_IMPORTANCE: TemplateSpec = TemplateSpec {
+    id: "director_decide_importance",
+    title: "决策模型 · 新角色分量",
+    builtin: "眼下要登场的这位新角色，在故事里的分量更接近哪一档？",
+    slots: &[],
+};
+
+/// 决策模型的「新角色分量」各档说明，一行一档：`档位码：说明`。档位码只认
+/// one_shot / minor / major / protagonist，其余行忽略。
+pub const DIRECTOR_DECIDE_IMPORTANCE_OPTIONS: TemplateSpec = TemplateSpec {
+    id: "director_decide_importance_options",
+    title: "决策模型 · 新角色分量各档",
+    builtin: "one_shot：只露一面，说完这一场就退场的路人\nminor：会再出现几次的配角\nmajor：长期参与情节的重要角色\nprotagonist：与玩家并列的主角级人物",
+    slots: &[],
+};
+
+/// 选角层：导演判定需要新角色之后、车卡之前，用角色卡那一路写清来者是谁。
+/// 回答一段 JSON，`verdict` 为 new / existing / none。
+pub const CARD_CAST_BRIEF: TemplateSpec = TemplateSpec {
+    id: "card_cast_brief",
+    title: "选角 · 来者是谁",
+    builtin: "导演判断眼下情节可能需要一位在场名单之外的人物登场。你负责选角：根据世界设定、玩家所在场景、名册、最近对话和玩家这句，判断来的是谁。\n\n先核对名册：玩家要叫来的、或叙述里出现的人，若是在场或本世界已有角色（包括旧识、只换了称呼的人），回答 existing，不要新建。细看其实不需要新人登场（只是提起、打听、在场的人就能回应），回答 none。只有确实需要一个新人物时才回答 new。\n\nnew 时写清：这人是谁、在情节里担什么职责（执行命令、传话、上菜、看门……）、与在场者的关系、为何此刻出现。来者的身份、职业、口吻要贴合世界设定里的时代、题材与基调，以及所在场景；设定里写明的人物种类、机构与规矩优先采用。名字没被点到就留空，交给车卡起名；称谓已经点到（小二、门房、书童）就照它写身份。分量按此人以后还会不会出现来定。\n\n只输出一段 JSON，不要别的话：\n{\"verdict\": \"new\" | \"existing\" | \"none\", \"who\": \"existing 时是名册里的名字\", \"identity\": \"new 时：身份、职责、性情要点，一两句\", \"why_now\": \"此刻登场的缘由\", \"scene_note\": \"登场时的情境（可空）\", \"name_hint\": \"名字（可空）\", \"species_hint\": \"种族或身份类别（可空）\", \"importance\": \"one_shot | minor | major | protagonist\"}",
+    slots: &[],
+};
+
 /// 车卡、导演、状态与对话四个通道的模板。写入通道仍由 `dio_llm` 提供。
 pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &CHAT_HANDSHAKE,
@@ -602,9 +667,16 @@ pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &DRAFT_REPLY,
     &REPLY_REWRITE,
     &DIRECTOR_SYSTEM,
+    &DIRECTOR_DECIDE_NEXT,
+    &DIRECTOR_DECIDE_NAMED,
+    &DIRECTOR_DECIDE_ADDRESSEE,
+    &DIRECTOR_DECIDE_NEW_CHAR,
+    &DIRECTOR_DECIDE_IMPORTANCE,
+    &DIRECTOR_DECIDE_IMPORTANCE_OPTIONS,
     &STATE_SYSTEM,
     &LONG_TERM_SYSTEM,
     &CARD_SYSTEM,
+    &CARD_CAST_BRIEF,
     &WORLD_PLAN_SYSTEM,
     &WORLD_PLAN_TASK_ASK,
     &WORLD_PLAN_TASK_PLAIN,
@@ -638,10 +710,11 @@ pub fn lane_of(id: &str) -> Option<&'static str> {
         // 三处共用，挂在对话下面：对话用得最多。
         "tool_protocol" => Some("chat"),
         "director_system" => Some("director"),
+        id if id.starts_with("director_decide_") => Some("director"),
         "state_system" | "long_term_system" => Some("state"),
         "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading"
         | "chapter_summary" | "chapter_unified_memory" => Some("write"),
-        "card_system" => Some("card"),
+        "card_system" | "card_cast_brief" => Some("card"),
         // AI 建世界走角色卡通道（`Role::card`），提示词也挂在那条通道下面。
         id if id.starts_with("world_plan_") => Some("card"),
         _ => None,

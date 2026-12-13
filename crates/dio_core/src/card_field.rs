@@ -65,6 +65,8 @@ pub const CARD_FIELD_PATHS: &[&str] = &[
     // so a person setting it after the fact is not contradicting themselves.
     "core.gender",
     "core.core_identity",
+    "core.public_title",
+    "core.aliases",
     "core.core_personality",
     "core.core_principles",
     "core.role_anchors",
@@ -91,6 +93,19 @@ pub const CARD_FIELD_PATHS: &[&str] = &[
 /// A single named constant, because a round trip through two literals is a
 /// round trip that will one day stop holding.
 const LIST_SEPARATOR: &str = "; ";
+
+/// 把一串手打的称呼切成列表：认 `; ` `；` `、` `,` `，` 与换行，去空去重。
+#[must_use]
+pub fn split_aliases(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in value.split(|c| matches!(c, ';' | '；' | '、' | ',' | '，' | '\n')) {
+        let part = part.trim();
+        if !part.is_empty() && !out.iter().any(|seen| seen == part) {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
 
 /// `ExpiryPolicy` 的字符串形式。
 ///
@@ -210,6 +225,8 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
         // GUI can send back exactly what `get_card` showed it.
         "core.gender" => Some(card.core.gender.as_str().to_owned()),
         "core.core_identity" => Some(card.core.core_identity.clone()),
+        "core.public_title" => Some(card.core.public_title.clone()),
+        "core.aliases" => Some(card.core.aliases.join(LIST_SEPARATOR)),
         "core.core_personality" => Some(card.core.core_personality.join(LIST_SEPARATOR)),
         "core.core_principles" => Some(card.core.core_principles.join(LIST_SEPARATOR)),
         "core.role_anchors" => Some(card.core.role_anchors.join(LIST_SEPARATOR)),
@@ -349,6 +366,12 @@ pub fn set_card_field_value(
             })?;
         }
         "core.core_identity" => card.core.core_identity = value.to_string(),
+        "core.public_title" => card.core.public_title = value.trim().to_string(),
+        //  称呼可以清空：没有别名是常态，不像性格那样空了就不成人。
+        //  分隔符放宽到中文顿号、逗号、分号：作者手打称呼时最常用的就是这几个。
+        "core.aliases" => {
+            card.core.aliases = split_aliases(value);
+        }
         "core.core_personality" => card.core.core_personality = list(field)?,
         "core.core_principles" => card.core.core_principles = list(field)?,
         "core.role_anchors" => card.core.role_anchors = list(field)?,
@@ -709,6 +732,7 @@ impl std::error::Error for ValueRejected {}
 /// own match by a test: "is this a list" is a fact about the schema, and a
 /// second copy of it that drifts would make a legal value look malformed.
 pub const LIST_FIELD_PATHS: &[&str] = &[
+    "core.aliases",
     "core.core_personality",
     "core.core_principles",
     "core.role_anchors",
