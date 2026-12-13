@@ -86,6 +86,9 @@ pub struct DeciderDirector<B: DecisionBackend> {
     tuning: DeciderTuning,
     /// 还要等几个用户回合才能再问「是否需要新角色」。0 = 可以问。
     cooldown: Mutex<u32>,
+    /// 在场、听得见、但此刻开不了口的人（昏迷、昏睡等）。只进名册当背景，
+    /// 不进候选：「包不同醒了没有」要靠它知道包不同是谁、谁跟他最近。
+    bystanders: Mutex<Vec<Candidate>>,
 }
 
 impl<B: DecisionBackend> DeciderDirector<B> {
@@ -95,11 +98,21 @@ impl<B: DecisionBackend> DeciderDirector<B> {
             backend,
             tuning,
             cooldown: Mutex::new(0),
+            bystanders: Mutex::new(Vec::new()),
         }
     }
 
     fn reset_cooldown(&self) {
         *self.cooldown.lock().unwrap_or_else(|e| e.into_inner()) = self.tuning.new_char_cooldown;
+    }
+
+    fn state(&self, candidates: &[Candidate], recent_turns: &[String], user_input: &str) -> String {
+        let bystanders = self.bystanders.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let bystanders: Vec<Candidate> = bystanders
+            .into_iter()
+            .filter(|(id, ..)| !candidates.iter().any(|(cid, ..)| cid == id))
+            .collect();
+        render_state(candidates, &bystanders, recent_turns, user_input)
     }
 
     fn cooled_down(&self) -> bool {
@@ -117,7 +130,7 @@ impl<B: DecisionBackend> DeciderDirector<B> {
         if candidates.is_empty() {
             return Err(DirectorError::NoCandidates);
         }
-        let state = render_state(candidates, recent_turns, user_input);
+        let state = self.state(candidates, recent_turns, user_input);
         let ask_new = allow_new_char && card_gen.is_some() && self.cooled_down();
 
         let mut questions = Map::new();
@@ -212,6 +225,10 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
         self.choose(candidates, recent_turns, user_input, None, false)
     }
 
+    fn set_bystanders(&self, bystanders: &[Candidate]) {
+        *self.bystanders.lock().unwrap_or_else(|e| e.into_inner()) = bystanders.to_vec();
+    }
+
     fn begin_turn(&self) {
         let mut left = self.cooldown.lock().unwrap_or_else(|e| e.into_inner());
         *left = left.saturating_sub(1);
@@ -226,7 +243,7 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
         if candidates.len() < 2 || user_input.trim().is_empty() {
             return Vec::new();
         }
-        let state = render_state(candidates, recent_turns, user_input);
+        let state = self.state(candidates, recent_turns, user_input);
         let mentioned = names_in_order(candidates, user_input);
         if !mentioned.is_empty() {
             let mut questions = Map::new();
@@ -284,9 +301,18 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
 
 /// 交给决策模型的 `state`：名册、最近对话、玩家这句。与对话模型导演看到的是
 /// 同一份公开事实（名字、健康、发言次数），不含任何角色卡内容。
-fn render_state(candidates: &[Candidate], recent_turns: &[String], user_input: &str) -> String {
+fn render_state(
+    candidates: &[Candidate],
+    bystanders: &[Candidate],
+    recent_turns: &[String],
+    user_input: &str,
+) -> String {
     let mut state = String::from("## 在场角色\n");
-    for (id, card, health, replies) in candidates {
+    let rows = candidates
+        .iter()
+        .map(|c| (c, false))
+        .chain(bystanders.iter().map(|c| (c, true)));
+    for ((id, card, health, replies), silent) in rows {
         //  公开身份与称呼是旁人都知道的事，决策模型靠它认出「测试」「方丈」
         //  「魏卿」指的是谁。卡的其余内容仍然不进来。
         let mut known = String::new();
@@ -307,12 +333,14 @@ fn render_state(candidates: &[Candidate], recent_turns: &[String], user_input: &
             known.push_str(&aliases.join("、"));
             known.push('；');
         }
+        let silent = if silent { "，无法接话" } else { "" };
         state.push_str(&format!(
-            "- {} {}（{}健康：{}，本会话已发言 {} 次）\n",
+            "- {} {}（{}健康：{}{}，本会话已发言 {} 次）\n",
             id.as_str(),
             card.core.name,
             known,
             health,
+            silent,
             replies
         ));
     }
@@ -639,9 +667,19 @@ mod tests {
     fn state_carries_public_title_and_aliases_only() {
         let mut c = with_profile(cand(1, "小周", 3), "测试工程师", &["周工"]);
         c.1.core.core_identity = "其实是竞争对手派来的卧底".into();
-        let state = render_state(&[c], &[], "测试呢？");
+        let state = render_state(&[c], &[], &[], "测试呢？");
         assert!(state.contains("- char_00000001 小周（测试工程师；称呼：周工；健康："), "{state}");
         assert!(!state.contains("卧底"), "{state}");
+    }
+
+    #[test]
+    fn bystanders_are_listed_as_unable_to_answer() {
+        let mut down = with_profile(cand(2, "包不同", 4), "慕容家臣", &["包三哥"]);
+        down.2 = HealthStatus::Unconscious;
+        let state = render_state(&[cand(1, "风波恶", 1)], &[down], &[], "包不同醒了没有？");
+        assert!(state.contains("包不同（慕容家臣；称呼：包三哥；健康："), "{state}");
+        assert!(state.contains("，无法接话，本会话已发言 4 次"), "{state}");
+        assert!(!state.contains("风波恶（健康：正常，无法接话"), "{state}");
     }
 
     #[test]

@@ -84,6 +84,10 @@ pub trait DirectorLlm: Send + Sync {
     /// 一个用户回合开始。决策模型导演用它推进「新角色」冷却；默认什么也不做。
     fn begin_turn(&self) {}
 
+    /// 在场、听得见、但开不了口的人（昏迷、昏睡等）。决策模型导演把他们
+    /// 列进名册当背景、标明无法接话；不进候选。默认忽略。
+    fn set_bystanders(&self, _bystanders: &[(CharacterId, CharacterCard, HealthStatus, u32)]) {}
+
     /// 玩家这句话点名了谁，按点名先后排列。空 = 没有点名或这个导演不判断。
     ///
     /// 只在回合第一次选人、玩家没有用 `@` 显式点名时调用。被点名的人在本回合

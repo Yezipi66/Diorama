@@ -597,7 +597,7 @@ pub const CHAPTER_UNIFIED_MEMORY: TemplateSpec = TemplateSpec {
 pub const DIRECTOR_DECIDE_NEXT: TemplateSpec = TemplateSpec {
     id: "director_decide_next",
     title: "决策模型 · 下一位发言者",
-    builtin: "玩家这句话之后，在场角色里最该由谁接话？只看谁被这句话直接牵动、谁在情理上最该回应；发言次数多少不代表关系亲疏。",
+    builtin: "玩家这句话之后，在场角色里最该由谁接话？看谁被这句话直接牵动，或按身份职责最该回应（执行命令、传话、答复询问）；标明无法接话的人不在选项里。发言次数多少不代表关系亲疏。",
     slots: &[],
 };
 

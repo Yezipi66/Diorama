@@ -4916,6 +4916,34 @@ where
                 break;
             }
             let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
+            //  在场、听得见、只是开不了口的人（昏迷、沉睡……）：交给导演当名册
+            //  背景，标明无法接话，不进候选。「某某醒了没有」靠它才认得出某某是谁、
+            //  身边是谁。听不见的人照旧不出现，免得导演知道玩家不该知道的人。
+            if let Some(llm) = director_llm.as_ref() {
+                let bystanders: Vec<_> = characters
+                    .iter()
+                    .filter(|(id, ..)| !able_ids.contains(id) && !spoken_this_turn.contains(id))
+                    .filter(|(id, ..)| !can_speak(&kernel, id))
+                    .filter(|(id, ..)| {
+                        let listener = kernel.position(id).ok();
+                        can_answer_line(
+                            one_room,
+                            rejudge_now,
+                            id,
+                            user_echo.as_ref(),
+                            listening_trails.get(id),
+                            player_pos.as_ref(),
+                            listener.as_ref(),
+                        )
+                    })
+                    .map(|(id, card, _, _)| {
+                        let health = kernel.health(id).unwrap_or(HealthStatus::Normal);
+                        let replies = kernel.reply_tally(id).unwrap_or(0);
+                        (id.clone(), card.clone(), health, replies)
+                    })
+                    .collect();
+                llm.set_bystanders(&bystanders);
+            }
 
             if !addressed_checked {
                 addressed_checked = true;
