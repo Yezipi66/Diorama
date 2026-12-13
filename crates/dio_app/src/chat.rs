@@ -3016,6 +3016,22 @@ where
         .collect();
     let name_resolver = crate::display::resolver_from(cast_names);
 
+    //  slash 命令里角色位 / 玩家位的名字 → id（手打名字的兜底；前端候选
+    //  选中时已写 id）。名字 + 别名，玩家也在内。
+    let slash_names: Vec<slash::NameEntry> = std::iter::once(slash::NameEntry {
+        id: args.user.to_string(),
+        names: std::iter::once(persona_name.clone())
+            .chain(persona.card.core.aliases.iter().cloned())
+            .collect(),
+    })
+    .chain(characters.iter().map(|(id, card, ..)| slash::NameEntry {
+        id: id.to_string(),
+        names: std::iter::once(card.core.name.clone())
+            .chain(card.core.aliases.iter().cloned())
+            .collect(),
+    }))
+    .collect();
+
     //  本轮「已经声明、但还没挂到发言上」的图。
     //
     //  放在 loop 外：声明行与它对应的那句发言之间可能隔着别的行（甚至是别的
@@ -3057,6 +3073,21 @@ where
             },
         };
         let said = line.trim();
+        let said_owned;
+        let said = if said.starts_with('/') {
+            match slash::resolve_names(said, &slash_names) {
+                Ok(resolved) => {
+                    said_owned = resolved;
+                    said_owned.as_str()
+                }
+                Err(why) => {
+                    writeln!(out, "{why}").map_err(io_failed)?;
+                    continue;
+                }
+            }
+        } else {
+            said
+        };
 
         //  车卡提案占住这一回合时，引擎不接受新输入。唯一的例外是宿主发来的
         //  恢复行（保存或拒绝）—— 它不是用户发言，不写用户行。提案的正本在

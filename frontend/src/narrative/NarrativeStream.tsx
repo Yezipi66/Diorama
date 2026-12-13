@@ -628,6 +628,9 @@ export function NarrativeStream({
         onDraft={disabled ? undefined : stream.requestDraft}
         draftKey={stream.messages[stream.messages.length - 1]?.id ?? null}
         onStageImage={disabled ? undefined : stream.stagePicture}
+        sessionId={sessionId}
+        roster={roster}
+        avatars={avatars}
       />
     </div>
   );

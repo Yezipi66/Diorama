@@ -2016,6 +2016,22 @@ export interface SlashCommandMeta {
   summary: string;
   /** 用法模板，含参数占位。 */
   usage: string;
+  /** 所属模块的段名（对话、角色、羁绊、地图、设定集）。 */
+  group: string;
+  /** 参数位，按顺序。 */
+  args: SlashArgMeta[];
+}
+
+/** slash 命令的一个参数位（后端 `slash::ArgSpec`）。 */
+export interface SlashArgMeta {
+  /** 显示名，如「角色」。 */
+  name: string;
+  kind: "character" | "player" | "location" | "health" | "map_change" | "choice" | "text";
+  optional: boolean;
+  /** choice / health 的选项。 */
+  choices: string[];
+  /** 吃掉余下整行（台词、改写内容）。 */
+  rest: boolean;
 }
 
 export async function listSlashCommands(): Promise<SlashCommandMeta[]> {

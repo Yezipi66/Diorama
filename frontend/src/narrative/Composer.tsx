@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, PenLine, RefreshCw, TerminalSquare, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, PenLine, RefreshCw, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { PendingLines } from "../components/wait/PendingLines";
 import { listSlashCommands, type SlashCommandMeta, type StagedImageDto } from "../api";
+import { slashState, replaceLastToken } from "./slash/slashState";
+import { buildCandidates, previewToken, type Candidate } from "./slash/candidates";
+import { useSlashData } from "./slash/useSlashData";
+import { ArgPicker, CommandMenu } from "./slash/SlashPopover";
 import { isAndroidPlatform } from "../layout/windowApi";
 
 /**
@@ -64,6 +68,12 @@ export interface ComposerProps {
    * 它们接的是上一段话。
    */
   draftKey?: string | null;
+  /** 当前会话：slash 参数候选按它读名册、场景树。 */
+  sessionId?: string | null;
+  /** 角色 id → 名字：候选与预览把 id 译回名字。 */
+  roster?: Record<string, string>;
+  /** 角色 id → 头像：候选行的头像。 */
+  avatars?: Record<string, string>;
 }
 
 /**
@@ -110,6 +120,9 @@ export function Composer({
   onDraft,
   draftKey = null,
   onStageImage,
+  sessionId = null,
+  roster,
+  avatars,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -170,31 +183,90 @@ export function Composer({
     };
   }, [menuOpen]);
 
-  // 输入行以 `/` 开头时，按前缀过滤匹配的命令（命令字面本身 + 说明）。
+  // 输入行停在 slash 命令的哪一步：敲命令词 / 填某个参数位 / 都不是。
+  const slash = useMemo(() => slashState(text, commands), [text, commands]);
+
+  // 命令词阶段：只输 `/` 列全部（按段，表序即段序）；再往下敲按前缀或说明过滤。
   const slashMatches = useMemo(() => {
-    const first = text.split(/\s+/)[0] ?? "";
-    if (!first.startsWith("/")) return [];
-    const prefix = first.toLowerCase();
+    if (slash.mode !== "commands") return [];
+    if (slash.query === "/") return commands;
+    const prefix = slash.query.toLowerCase();
     return commands.filter(
-      (c) => c.command.toLowerCase().startsWith(prefix) || c.summary.includes(first.slice(1)),
+      (c) => c.command.toLowerCase().startsWith(prefix) || c.summary.includes(slash.query.slice(1)),
     );
-  }, [text, commands]);
+  }, [slash, commands]);
+
+  const argKind = slash.mode === "arg" ? slash.spec.kind : null;
+  const argKey = slash.mode === "arg" ? `${slash.command.command}#${slash.index}` : null;
+  const slashData = useSlashData(sessionId, menuOpen ? argKind : null, argKey);
+  const names = useMemo(() => {
+    const map: Record<string, string> = { ...(roster ?? {}) };
+    for (const r of slashData.roster) if (r.name) map[r.character_id] = r.name;
+    return map;
+  }, [roster, slashData.roster]);
+  const candidates: Candidate[] = useMemo(
+    () => (slash.mode === "arg" ? buildCandidates(slash.spec, slash.query, slashData, names) : []),
+    [slash, slashData, names],
+  );
+
+  // 键盘高亮：文字一变就回到第一条；上下键挪过之后 Enter 才算「选这条」。
+  const [highlight, setHighlight] = useState(0);
+  const [navigated, setNavigated] = useState(false);
+  useEffect(() => {
+    setHighlight(0);
+    setNavigated(false);
+  }, [text]);
+
+  const popoverItems = slash.mode === "commands" ? slashMatches.length : candidates.length;
+  const showCommands = menuOpen && slash.mode === "commands" && slashMatches.length > 0;
+  const showArgs = menuOpen && slash.mode === "arg";
+
+  // 预览：已填的角色 / 位置 / 变更译回名字，发送前一眼确认整句。
+  const preview = useMemo(() => {
+    if (slash.mode !== "arg" && slash.mode !== "done") return null;
+    const filled = slash.filled;
+    if (!filled.some((f) => ["character", "player", "location", "map_change"].includes(f.spec.kind))) return null;
+    return [slash.command.command, ...filled.map((f) => previewToken(f.spec, f.token, names))].join(" ");
+  }, [slash, names]);
 
   const openMenu = useCallback(() => {
     setMenuOpen(true);
   }, []);
 
-  const applyCommand = useCallback(
-    (cmd: SlashCommandMeta) => {
-      // 把输入行的命令词补成完整命令 + 一个空格（模板占位留在提示里）。
-      const rest = text.slice(text.indexOf(" ") + 1) || "";
-      const base = cmd.command.endsWith(" ") ? cmd.command : `${cmd.command} `;
-      setText(base + rest.trimStart());
-      setMenuOpen(false);
+  const applyCommand = useCallback((cmd: SlashCommandMeta) => {
+    // 命令词补全 + 一个空格，浮层随即换成第一个参数位的候选。
+    setText(`${cmd.command} `);
+    setMenuOpen(true);
+    textareaRef.current?.focus();
+  }, []);
+
+  const applyCandidate = useCallback(
+    (c: Candidate) => {
+      setText((prev) => replaceLastToken(prev, c.value, c.close));
+      setMenuOpen(true);
       textareaRef.current?.focus();
     },
-    [text],
+    [],
   );
+
+  const pickHighlighted = useCallback(() => {
+    if (slash.mode === "commands") {
+      const c = slashMatches[highlight] ?? slashMatches[0];
+      if (c) applyCommand(c);
+    } else if (slash.mode === "arg") {
+      const c = candidates[highlight] ?? candidates[0];
+      if (c) applyCandidate(c);
+    }
+  }, [slash, slashMatches, candidates, highlight, applyCommand, applyCandidate]);
+
+  /** Enter 是「选候选」还是「发送」：挪过高亮、命令词没敲全、参数位敲了字，才算选。 */
+  const enterPicks = (): boolean => {
+    if (!menuOpen || popoverItems === 0) return false;
+    if (navigated) return true;
+    if (slash.mode === "commands") return !commands.some((c) => c.command === slash.query);
+    if (slash.mode === "arg") return slash.query.length > 0;
+    return false;
+  };
 
   const hasText = text.trim().length > 0;
   // 输入框只在「发送中」那一刻锁住，等 ack 回来就解锁 —— 模型回答期间**不
@@ -384,37 +456,41 @@ export function Composer({
             ) : null}
           </div>
         ) : null}
-        {/* slash 命令菜单：absolute 浮层，盖在聊天历史上、不占文档流 —— 输入框行黑框纹丝不动 */}
-        {menuOpen && slashMatches.length > 0 && (
-          <div
-            ref={menuRef}
-            className="absolute left-0 right-0 bottom-full mb-1.5 max-h-[min(56vh,14rem)] overflow-y-auto rounded-lg border border-border bg-popover shadow-lg"
-          >
-            <div className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-muted-foreground">
-              <TerminalSquare className="h-3.5 w-3.5" />
-              聊天命令
-            </div>
-            <ul className="max-h-48 overflow-y-auto px-3 pb-1">
-              {slashMatches.map((c) => (
-                <li key={c.command}>
-                  <button
-                    onClick={() => applyCommand(c)}
-                    className="flex w-full flex-col gap-0.5 py-1.5 text-left transition-colors hover:bg-accent rounded-md px-1"
-                  >
-                    <span className="flex items-center gap-2 text-[13px] font-medium">
-                      {/* 命令字面用亮色 foreground（深色主题下清晰可读） */}
-                      <code className="font-mono text-foreground">{c.command}</code>
-                      <span className="text-xs text-muted-foreground">{c.summary}</span>
-                    </span>
-                    <span className="text-[11px] font-mono text-muted-foreground/70">
-                      {c.usage}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+        {/* slash 浮层：absolute 盖在聊天历史上、不占文档流 —— 输入框行黑框纹丝不动 */}
+        {showCommands || showArgs || (menuOpen && preview) ? (
+          <div ref={menuRef} className="absolute left-0 right-0 bottom-full mb-1.5 flex flex-col gap-1.5">
+            {preview ? (
+              <div
+                data-testid="slash-preview"
+                className="rounded-lg border border-dashed border-border bg-background/95 px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                将执行：<span className="text-foreground">{preview}</span>
+              </div>
+            ) : null}
+            {showCommands || showArgs ? (
+              <div className="overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
+                {showCommands && slash.mode === "commands" ? (
+                  <CommandMenu
+                    query={slash.query}
+                    commands={slashMatches}
+                    highlight={highlight}
+                    onPick={applyCommand}
+                  />
+                ) : null}
+                {showArgs && slash.mode === "arg" ? (
+                  <ArgPicker
+                    command={slash.command}
+                    index={slash.index}
+                    candidates={candidates}
+                    highlight={highlight}
+                    avatars={avatars}
+                    onPick={applyCandidate}
+                  />
+                ) : null}
+              </div>
+            ) : null}
           </div>
-        )}
+        ) : null}
         {/* 待发的图：放在输入行上方，缩略图最直观 —— 用户要能确认「贴的是这张」。 */}
         {pending.length > 0 ? (
           <div className="mb-2 flex flex-wrap gap-2" data-testid="pending-images">
@@ -479,10 +555,23 @@ export function Composer({
               ) {
                 return;
               }
-              if (menuOpen && e.key === "Tab") {
-                // Tab 补全首条匹配
+              if (menuOpen && popoverItems > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
                 e.preventDefault();
-                if (slashMatches.length > 0) applyCommand(slashMatches[0]);
+                setNavigated(true);
+                setHighlight((h) =>
+                  e.key === "ArrowDown" ? (h + 1) % popoverItems : (h - 1 + popoverItems) % popoverItems,
+                );
+                return;
+              }
+              if (menuOpen && e.key === "Tab") {
+                // Tab 选中高亮那条（默认第一条）
+                e.preventDefault();
+                pickHighlighted();
+                return;
+              }
+              if (e.key === "Enter" && !e.shiftKey && enterPicks()) {
+                e.preventDefault();
+                pickHighlighted();
                 return;
               }
               if (e.key === "Enter" && !e.shiftKey) {

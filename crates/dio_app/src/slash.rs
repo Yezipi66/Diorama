@@ -754,43 +754,155 @@ impl SlashName {
     }
 }
 
+/// 命令所属的模块。补全菜单按它分段，顺序即 [`SlashGroup::ALL`] 的顺序。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlashGroup {
+    /// 对话：改写、重发、续写、代演。
+    Dialogue,
+    /// 角色：位置、健康、状态、开关。
+    Character,
+    /// 玩家与羁绊：追随、寄宿、现身。
+    Bond,
+    /// 地图：地图变更的审批。
+    Map,
+    /// 设定集：设定重读与注入。
+    Lore,
+}
+
+impl SlashGroup {
+    /// 菜单里的分段顺序。
+    pub const ALL: [SlashGroup; 5] = [
+        SlashGroup::Dialogue,
+        SlashGroup::Character,
+        SlashGroup::Bond,
+        SlashGroup::Map,
+        SlashGroup::Lore,
+    ];
+
+    /// 段名（菜单标签上显示）。
+    pub fn label(self) -> &'static str {
+        match self {
+            SlashGroup::Dialogue => "对话",
+            SlashGroup::Character => "角色",
+            SlashGroup::Bond => "羁绊",
+            SlashGroup::Map => "地图",
+            SlashGroup::Lore => "设定集",
+        }
+    }
+}
+
+/// 参数位的类型：前端据此决定弹哪种候选。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArgKind {
+    /// 任一角色（含玩家）：候选按名字、别名、id 搜，选中写入 id。
+    Character,
+    /// 玩家（`user_…`）。
+    Player,
+    /// 位置：界 › 域 › 场逐级选，写成 `界:域:场`。
+    Location,
+    /// 健康档。
+    Health,
+    /// 待审批的地图变更（数字 id）。
+    MapChange,
+    /// 固定选项之一（见 `choices`）。
+    Choice,
+    /// 自由文本，不弹候选；`rest` 为真时吃掉余下整行。
+    Text,
+}
+
+/// 一个参数位。
+#[derive(Debug, Clone, Copy)]
+pub struct ArgSpec {
+    /// 显示名（用法里的占位，如「角色」）。
+    pub name: &'static str,
+    /// 类型。
+    pub kind: ArgKind,
+    /// 可省略。
+    pub optional: bool,
+    /// `Choice` / `Health` 的选项。
+    pub choices: &'static [&'static str],
+    /// 吃掉余下整行（台词、改写内容）。
+    pub rest: bool,
+}
+
+const fn arg(name: &'static str, kind: ArgKind) -> ArgSpec {
+    ArgSpec { name, kind, optional: false, choices: &[], rest: false }
+}
+const fn opt(name: &'static str, kind: ArgKind) -> ArgSpec {
+    ArgSpec { name, kind, optional: true, choices: &[], rest: false }
+}
+const fn choice(name: &'static str, choices: &'static [&'static str], optional: bool) -> ArgSpec {
+    ArgSpec { name, kind: ArgKind::Choice, optional, choices, rest: false }
+}
+const fn rest(name: &'static str, optional: bool) -> ArgSpec {
+    ArgSpec { name, kind: ArgKind::Text, optional, choices: &[], rest: true }
+}
+
+/// 健康档的中文词，与 [`parse_health_word`] 认的一致。
+pub const HEALTH_WORDS: &[&str] = &["正常", "受伤", "昏迷", "沉睡", "死亡"];
+
+const HEALTH: ArgSpec = ArgSpec { name: "健康", kind: ArgKind::Health, optional: false, choices: HEALTH_WORDS, rest: false };
+
 /// 一条命令的元数据 + 解析器归属。前端提示 / help / 报错文案全读这里。
 pub struct SlashMeta {
     /// 命令身份。
     pub name: SlashName,
+    /// 所属模块（菜单分段）。
+    pub group: SlashGroup,
     /// 一句话说明（补全菜单与帮助都显示它）。
     pub summary: &'static str,
     /// 用法模板（补全菜单占位、报错回显都用它）。
     pub usage: &'static str,
+    /// 参数位，按顺序。
+    pub args: &'static [ArgSpec],
 }
 
 /// 全部命令的注册表：补全菜单 / 帮助 / 报错文案的单一事实源。
+/// 按 [`SlashGroup::ALL`] 的顺序排，菜单直接按表序分段。
 pub fn all() -> Vec<SlashMeta> {
+    use ArgKind::*;
+    use SlashGroup as G;
     vec![
-        SlashMeta { name: SlashName::Status, summary: "查看当前会话所有角色的位置与健康", usage: "/status" },
-        SlashMeta { name: SlashName::Move, summary: "把角色手动移到指定位置", usage: "/move <角色ID> <realm:zone:scene:detail>" },
-        SlashMeta { name: SlashName::Heal, summary: "修改角色的健康状态", usage: "/heal <角色ID> <正常/受伤/昏迷/死亡/沉睡>" },
-        SlashMeta { name: SlashName::Set, summary: "手动改状态，可附带注入对话", usage: "/set <角色ID> <状态>（可选括号对话）" },
-        SlashMeta { name: SlashName::Map, summary: "地图变更的查看/编辑/批准/驳回", usage: "/map | /map pending | /map edit <id> <界/域/场> | /map approve <id> | /map reject <id>" },
-        SlashMeta { name: SlashName::Pending, summary: "列出待审批的地图变更", usage: "/pending" },
-        SlashMeta { name: SlashName::Approve, summary: "批准一个待审批的地图变更", usage: "/approve <id>" },
-        SlashMeta { name: SlashName::Reject, summary: "驳回一个待审批的地图变更", usage: "/reject <id>" },
-        SlashMeta { name: SlashName::Edit, summary: "改写最近一轮（你那句 + 角色回答）", usage: "/edit <改写后的内容>" },
-        SlashMeta { name: SlashName::Retry, summary: "原样重发最近一轮", usage: "/retry" },
-        SlashMeta { name: SlashName::Continue, summary: "不新增发言，让角色接着往下说", usage: "/continue" },
-        SlashMeta { name: SlashName::Lore, summary: "让某角色下一轮重新读设定/注入内容", usage: "/lore <角色ID> [@文件 | 文本]" },
-        SlashMeta { name: SlashName::As, summary: "替某角色写一句台词（不经模型）", usage: "/as <角色ID> <台词>" },
-        SlashMeta { name: SlashName::Follow, summary: "让角色追随玩家，玩家走到哪跟到哪；不写角色则当前场景里的角色都追随", usage: "/follow <玩家ID> [角色ID]" },
-        SlashMeta { name: SlashName::Unfollow, summary: "取消追随；不写角色则所有追随者都停下", usage: "/unfollow <玩家ID> [角色ID]" },
-        SlashMeta { name: SlashName::Reside, summary: "让角色寄宿在玩家身上（内在世界），未现身时旁人看不见也听不见", usage: "/reside <玩家ID> <角色ID>" },
-        SlashMeta { name: SlashName::Unreside, summary: "结束寄宿（同时结束现身）；不写角色则全部寄宿者离开", usage: "/unreside <玩家ID> [角色ID]" },
-        SlashMeta { name: SlashName::Manifest, summary: "让寄宿者现身，在场的人看得见、听得见", usage: "/manifest <角色ID>" },
-        SlashMeta { name: SlashName::Hide, summary: "让寄宿者隐去，只有宿主看得见、听得见", usage: "/hide <角色ID>" },
-        SlashMeta { name: SlashName::Allow, summary: "设置角色可否自行离开、可否自行现身", usage: "/allow <角色ID> <离开|现身> <开|关>" },
+        SlashMeta { name: SlashName::Retry, group: G::Dialogue, summary: "原样重发最近一轮", usage: "/retry", args: &[] },
+        SlashMeta { name: SlashName::Continue, group: G::Dialogue, summary: "不新增发言，让角色接着往下说", usage: "/continue", args: &[] },
+        SlashMeta { name: SlashName::Edit, group: G::Dialogue, summary: "改写最近一轮（你那句 + 角色回答）", usage: "/edit <改写后的内容>", args: const { &[rest("改写后的内容", false)] } },
+        SlashMeta { name: SlashName::As, group: G::Dialogue, summary: "替某角色写一句台词（不经模型）", usage: "/as <角色> <台词>", args: const { &[arg("角色", Character), rest("台词", false)] } },
+        SlashMeta { name: SlashName::Status, group: G::Character, summary: "查看当前会话所有角色的位置与健康", usage: "/status", args: &[] },
+        SlashMeta { name: SlashName::Move, group: G::Character, summary: "把角色手动移到指定位置", usage: "/move <角色> <界:域:场[:处]>", args: const { &[arg("角色", Character), arg("位置", Location)] } },
+        SlashMeta { name: SlashName::Heal, group: G::Character, summary: "修改角色的健康状态", usage: "/heal <角色> <正常/受伤/昏迷/死亡/沉睡>", args: const { &[arg("角色", Character), HEALTH] } },
+        SlashMeta { name: SlashName::Set, group: G::Character, summary: "手动改状态，可附带注入对话", usage: "/set <角色> <状态>（可选括号对话）", args: const { &[arg("角色", Character), HEALTH, rest("（括号对话）", true)] } },
+        SlashMeta { name: SlashName::Allow, group: G::Character, summary: "设置角色可否自行离开、可否自行现身", usage: "/allow <角色> <离开|现身> <开|关>", args: const { &[arg("角色", Character), choice("离开|现身", &["离开", "现身"], false), choice("开|关", &["开", "关"], false)] } },
+        SlashMeta { name: SlashName::Follow, group: G::Bond, summary: "让角色追随玩家，玩家走到哪跟到哪；不写角色则当前场景里的角色都追随", usage: "/follow <玩家> [角色]", args: const { &[arg("玩家", Player), opt("角色", Character)] } },
+        SlashMeta { name: SlashName::Unfollow, group: G::Bond, summary: "取消追随；不写角色则所有追随者都停下", usage: "/unfollow <玩家> [角色]", args: const { &[arg("玩家", Player), opt("角色", Character)] } },
+        SlashMeta { name: SlashName::Reside, group: G::Bond, summary: "让角色寄宿在玩家身上（内在世界），未现身时旁人看不见也听不见", usage: "/reside <玩家> <角色>", args: const { &[arg("玩家", Player), arg("角色", Character)] } },
+        SlashMeta { name: SlashName::Unreside, group: G::Bond, summary: "结束寄宿（同时结束现身）；不写角色则全部寄宿者离开", usage: "/unreside <玩家> [角色]", args: const { &[arg("玩家", Player), opt("角色", Character)] } },
+        SlashMeta { name: SlashName::Manifest, group: G::Bond, summary: "让寄宿者现身，在场的人看得见、听得见", usage: "/manifest <角色>", args: const { &[arg("角色", Character)] } },
+        SlashMeta { name: SlashName::Hide, group: G::Bond, summary: "让寄宿者隐去，只有宿主看得见、听得见", usage: "/hide <角色>", args: const { &[arg("角色", Character)] } },
+        SlashMeta { name: SlashName::Map, group: G::Map, summary: "地图变更的查看/编辑/批准/驳回", usage: "/map | /map pending | /map edit <id> <界/域/场> | /map approve <id> | /map reject <id>", args: const { &[choice("pending|edit|approve|reject", &["pending", "edit", "approve", "reject"], true), opt("变更", MapChange), rest("界/域/场", true)] } },
+        SlashMeta { name: SlashName::Pending, group: G::Map, summary: "列出待审批的地图变更", usage: "/pending", args: &[] },
+        SlashMeta { name: SlashName::Approve, group: G::Map, summary: "批准一个待审批的地图变更", usage: "/approve <变更>", args: const { &[arg("变更", MapChange)] } },
+        SlashMeta { name: SlashName::Reject, group: G::Map, summary: "驳回一个待审批的地图变更", usage: "/reject <变更>", args: const { &[arg("变更", MapChange)] } },
+        SlashMeta { name: SlashName::Lore, group: G::Lore, summary: "让某角色下一轮重新读设定/注入内容", usage: "/lore <角色> [@文件 | 文本]", args: const { &[arg("角色", Character), rest("@文件 | 文本", true)] } },
     ]
 }
 
-/// 前端补全菜单要的数据：`(完整命令, 说明, 用法模板)`。
+/// 一个参数位的前端形状。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SlashArgDto {
+    /// 显示名。
+    pub name: String,
+    /// 类型。
+    pub kind: ArgKind,
+    /// 可省略。
+    pub optional: bool,
+    /// 固定选项（Choice / Health）。
+    pub choices: Vec<String>,
+    /// 吃掉余下整行。
+    pub rest: bool,
+}
+
+/// 前端补全菜单要的数据。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SlashCommandDto {
     /// 带斜杠的完整命令（如 `/move`）。
@@ -799,6 +911,10 @@ pub struct SlashCommandDto {
     pub summary: String,
     /// 用法模板。
     pub usage: String,
+    /// 所属模块的段名（「对话」「角色」…）。
+    pub group: String,
+    /// 参数位。
+    pub args: Vec<SlashArgDto>,
 }
 
 impl SlashMeta {
@@ -813,8 +929,114 @@ impl SlashMeta {
             command: self.full(),
             summary: self.summary.to_string(),
             usage: self.usage.to_string(),
+            group: self.group.label().to_string(),
+            args: self
+                .args
+                .iter()
+                .map(|a| SlashArgDto {
+                    name: a.name.to_string(),
+                    kind: a.kind,
+                    optional: a.optional,
+                    choices: a.choices.iter().map(|c| c.to_string()).collect(),
+                    rest: a.rest,
+                })
+                .collect(),
         }
     }
+}
+
+// ── 名字 → id ────────────────────────────────────────────────────────
+
+/// 名字索引的一格：一个角色的 id 和它能被叫出的名字（名字 + 别名）。
+#[derive(Debug, Clone)]
+pub struct NameEntry {
+    /// 角色 id（`char_…` / `user_…`）。
+    pub id: String,
+    /// 显示名 + 别名。
+    pub names: Vec<String>,
+}
+
+/// 把命令行里角色位 / 玩家位上的**名字**换成 id。
+///
+/// 前端候选选中时已经写入 id；这里兜底手打名字的情形：
+/// - 已是某个角色的 id → 原样；
+/// - 名字或别名（不分大小写）唯一命中 → 换成 id；
+/// - 命中多个 → `Err`，列出候选让人改用 id；
+/// - 一个都不中 → 原样，交给原解析器报错。
+///
+/// 不是 slash 命令、或命令没有角色位，原样返回。只动角色 / 玩家位，
+/// 余下整行的文本位（台词等）原文不动。
+pub fn resolve_names(line: &str, index: &[NameEntry]) -> Result<String, String> {
+    let Some(body) = line.strip_prefix('/') else {
+        return Ok(line.to_string());
+    };
+    let keyword = body.split_whitespace().next().unwrap_or("");
+    let Some(meta) = all().into_iter().find(|m| m.name.keyword() == keyword) else {
+        return Ok(line.to_string());
+    };
+    if !meta
+        .args
+        .iter()
+        .any(|a| matches!(a.kind, ArgKind::Character | ArgKind::Player))
+    {
+        return Ok(line.to_string());
+    }
+
+    // 按空白切出 (起, 止) 区间，跳过命令词本身。
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, ch) in line.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = start.take() {
+                spans.push((s, i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        spans.push((s, line.len()));
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    for (spec, &(s, e)) in meta.args.iter().zip(spans.iter().skip(1)) {
+        if spec.rest {
+            break;
+        }
+        let want_player = match spec.kind {
+            ArgKind::Character => false,
+            ArgKind::Player => true,
+            _ => continue,
+        };
+        let token = &line[s..e];
+        if index.iter().any(|n| n.id == token) {
+            continue;
+        }
+        let lower = token.to_lowercase();
+        let hits: Vec<&NameEntry> = index
+            .iter()
+            .filter(|n| !want_player || n.id.starts_with("user_"))
+            .filter(|n| n.names.iter().any(|name| name.to_lowercase() == lower))
+            .collect();
+        match hits.len() {
+            0 => {}
+            1 => {
+                out.push_str(&line[cursor..s]);
+                out.push_str(&hits[0].id);
+                cursor = e;
+            }
+            _ => {
+                let list: Vec<String> = hits
+                    .iter()
+                    .map(|n| format!("{}（{}）", n.names.first().cloned().unwrap_or_default(), n.id))
+                    .collect();
+                return Err(format!("⚠ 「{token}」对应多个角色：{}，改用 id", list.join("、")));
+            }
+        }
+    }
+    out.push_str(&line[cursor..]);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1015,5 +1237,66 @@ mod tests {
         assert!(names.contains(&"/continue".to_string()));
         assert!(names.contains(&"/retry".to_string()));
         assert_eq!(SlashName::Continue.keyword(), "continue");
+    }
+
+    fn idx() -> Vec<NameEntry> {
+        vec![
+            NameEntry { id: "char_00000001".into(), names: vec!["林雪".into(), "小雪".into()] },
+            NameEntry { id: "char_00000002".into(), names: vec!["林老板".into()] },
+            NameEntry { id: "char_00000003".into(), names: vec!["乐师".into()] },
+            NameEntry { id: "char_00000004".into(), names: vec!["乐师".into()] },
+            NameEntry { id: "user_00000001".into(), names: vec!["阿周".into()] },
+        ]
+    }
+
+    #[test]
+    fn names_in_character_slots_become_ids() {
+        assert_eq!(
+            resolve_names("/move 小雪 人间:青石镇:酒馆", &idx()).unwrap(),
+            "/move char_00000001 人间:青石镇:酒馆"
+        );
+        assert_eq!(
+            resolve_names("/reside 阿周 林老板", &idx()).unwrap(),
+            "/reside user_00000001 char_00000002"
+        );
+    }
+
+    #[test]
+    fn ids_and_unknown_words_pass_through() {
+        assert_eq!(resolve_names("/heal char_00000002 受伤", &idx()).unwrap(), "/heal char_00000002 受伤");
+        assert_eq!(resolve_names("/heal 无名 受伤", &idx()).unwrap(), "/heal 无名 受伤");
+        assert_eq!(resolve_names("你好", &idx()).unwrap(), "你好");
+    }
+
+    #[test]
+    fn the_line_text_of_as_is_left_alone() {
+        assert_eq!(
+            resolve_names("/as 林雪 林老板 再来一壶", &idx()).unwrap(),
+            "/as char_00000001 林老板 再来一壶"
+        );
+    }
+
+    #[test]
+    fn a_player_slot_only_matches_players() {
+        assert_eq!(resolve_names("/follow 林雪", &idx()).unwrap(), "/follow 林雪");
+    }
+
+    #[test]
+    fn a_shared_name_asks_for_the_id() {
+        let err = resolve_names("/manifest 乐师", &idx()).unwrap_err();
+        assert!(err.contains("char_00000003") && err.contains("char_00000004"), "{err}");
+    }
+
+    #[test]
+    fn the_table_is_ordered_by_group_and_every_command_has_one() {
+        let order: Vec<usize> = all()
+            .iter()
+            .map(|m| SlashGroup::ALL.iter().position(|g| *g == m.group).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] <= w[1]), "{order:?}");
+        let dto = all().iter().find(|m| m.name == SlashName::Move).unwrap().to_dto();
+        assert_eq!(dto.group, "角色");
+        assert_eq!(dto.args[0].kind, ArgKind::Character);
+        assert_eq!(dto.args[1].kind, ArgKind::Location);
     }
 }
