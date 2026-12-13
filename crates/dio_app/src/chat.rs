@@ -4855,6 +4855,41 @@ where
             .ok()
             .flatten()
             .map(|(_, pos)| pos);
+        //  选角层的世界背景：设定集的世界总纲 + 玩家所在场景（名字链与场景描述）。
+        //  每个用户回合读一次；没有设定集、没有站位时各自省掉。
+        let cast_world = {
+            let lore = crate::lorebook_inject::current_world(&path, &resolved.session);
+            let scene = player_pos.as_ref().and_then(|pos| {
+                let names: Vec<&str> = [pos.realm.as_str(), pos.zone.as_str(), pos.scene.as_str()]
+                    .into_iter()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                if names.is_empty() {
+                    return None;
+                }
+                let description = match dio_store::map_path::resolve_path(
+                    &repo,
+                    resolved.session.as_str(),
+                    pos,
+                ) {
+                    Ok(dio_store::map_path::MapPath::Complete { scene_id, .. }) => repo
+                        .list_map_nodes(resolved.session.as_str())
+                        .ok()
+                        .and_then(|nodes| nodes.into_iter().find(|n| n.id == scene_id))
+                        .map(|n| n.description.trim().to_owned())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let mut line = names.join(" › ");
+                if !description.is_empty() {
+                    line.push('：');
+                    line.push_str(&description);
+                }
+                Some(line)
+            });
+            crate::director_cast::render_world(lore.as_ref(), scene.as_deref())
+        };
         loop {
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
@@ -4962,6 +4997,7 @@ where
                     .map(|(id, card, _, _)| (id.clone(), card.clone()))
                     .collect();
                 llm.set_offstage(&offstage);
+                llm.set_world(&cast_world);
             }
 
             if !addressed_checked {

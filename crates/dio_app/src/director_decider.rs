@@ -94,6 +94,8 @@ pub struct DeciderDirector<B: DecisionBackend> {
     /// 本世界已有、此刻不在场的人：只给选角层核对「来者是不是旧识」，
     /// 不进决策模型的名册。
     offstage: Mutex<Vec<(CharacterId, CharacterCard)>>,
+    /// 世界总纲 + 当前场景，只给选角层：来者要贴合这个世界的题材。
+    world: Mutex<String>,
     /// 选角层（角色卡那一路）。没有时退回旧路：最近原话直接当意图。
     cast: Option<Box<dyn CastWriter>>,
 }
@@ -107,6 +109,7 @@ impl<B: DecisionBackend> DeciderDirector<B> {
             cooldown: Mutex::new(0),
             bystanders: Mutex::new(Vec::new()),
             offstage: Mutex::new(Vec::new()),
+            world: Mutex::new(String::new()),
             cast: None,
         }
     }
@@ -211,7 +214,13 @@ impl<B: DecisionBackend> DeciderDirector<B> {
     ) -> Option<crate::director_cast::CastBrief> {
         if let Some(cast) = &self.cast {
             let offstage = self.offstage.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let context = format!("{}{}", state, crate::director_cast::render_offstage(&offstage));
+            let world = self.world.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let context = format!(
+                "{}{}{}",
+                world,
+                state,
+                crate::director_cast::render_offstage(&offstage)
+            );
             match cast.brief(&context) {
                 Ok(CastVerdict::New(brief)) => return Some(brief),
                 Ok(CastVerdict::Existing(_)) | Ok(CastVerdict::NotNeeded) => return None,
@@ -269,6 +278,10 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
 
     fn set_offstage(&self, offstage: &[(CharacterId, CharacterCard)]) {
         *self.offstage.lock().unwrap_or_else(|e| e.into_inner()) = offstage.to_vec();
+    }
+
+    fn set_world(&self, world: &str) {
+        *self.world.lock().unwrap_or_else(|e| e.into_inner()) = world.to_owned();
     }
 
     fn begin_turn(&self) {

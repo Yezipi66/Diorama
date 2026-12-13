@@ -92,6 +92,10 @@ pub trait DirectorLlm: Send + Sync {
     /// 不进对话。默认忽略。
     fn set_offstage(&self, _offstage: &[(CharacterId, CharacterCard)]) {}
 
+    /// 世界总纲与玩家所在场景，已拼成文字（见 [`crate::director_cast::render_world`]）。
+    /// 只给选角层定来者的题材与身份，不进决策模型的名册。默认忽略。
+    fn set_world(&self, _world: &str) {}
+
     /// 玩家这句话点名了谁，按点名先后排列。空 = 没有点名或这个导演不判断。
     ///
     /// 只在回合第一次选人、玩家没有用 `@` 显式点名时调用。被点名的人在本回合

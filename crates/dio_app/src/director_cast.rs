@@ -48,7 +48,7 @@ pub enum CastVerdict {
 
 /// 写选角说明的那一方。
 pub trait CastWriter: Send + Sync {
-    /// `context` 是名册 + 最近对话 + 玩家这句。
+    /// `context` 是世界总纲与所在场景（可空）+ 名册 + 最近对话 + 玩家这句 + 不在场的旧识。
     fn brief(&self, context: &str) -> Result<CastVerdict, String>;
 }
 
@@ -81,6 +81,63 @@ pub fn render_offstage(offstage: &[(CharacterId, CharacterCard)]) -> String {
             line.push('）');
         }
         out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// 选角层看的世界总纲最多这么多字。整本设定集太长，选角只需要题材与基调。
+pub const WORLD_BRIEF_MAX_CHARS: usize = 1200;
+
+/// 世界总纲 + 玩家所在场景，拼成选角层情境的开头。
+///
+/// 总纲取设定集里标题为「世界总纲」的那一章；没有这一章时按章节顺序取条目，
+/// 到 [`WORLD_BRIEF_MAX_CHARS`] 为止。`scene` 是「界 › 区 › 场景：描述」一行，
+/// 一屋世界或玩家没有站位时为 `None`。两样都没有时返回空串。
+#[must_use]
+pub fn render_world(lore: Option<&dio_lorebook::lorebook::Lorebook>, scene: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(lore) = lore {
+        let overview: Vec<&dio_lorebook::lorebook::LoreEntry> = lore
+            .chapters
+            .iter()
+            .filter(|c| c.title.trim() == "世界总纲")
+            .flat_map(|c| c.entries.iter())
+            .collect();
+        let entries: Vec<&dio_lorebook::lorebook::LoreEntry> = if overview.is_empty() {
+            lore.entries().collect()
+        } else {
+            overview
+        };
+        let mut body = String::new();
+        let mut used = 0usize;
+        for entry in entries {
+            let content = entry.content.trim();
+            if !entry.enabled || content.is_empty() {
+                continue;
+            }
+            let line = if entry.name.trim().is_empty() {
+                content.to_owned()
+            } else {
+                format!("【{}】{}", entry.name.trim(), content)
+            };
+            let len = line.chars().count();
+            if used > 0 && used + len > WORLD_BRIEF_MAX_CHARS {
+                break;
+            }
+            let line: String = line.chars().take(WORLD_BRIEF_MAX_CHARS).collect();
+            used += line.chars().count();
+            body.push_str(&line);
+            body.push('\n');
+        }
+        if !body.is_empty() {
+            out.push_str("## 世界总纲\n");
+            out.push_str(&body);
+        }
+    }
+    if let Some(scene) = scene.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str("## 玩家所在场景\n");
+        out.push_str(scene);
         out.push('\n');
     }
     out
@@ -214,5 +271,27 @@ mod tests {
         let input = build_input("## 玩家这句\n小二，上菜！");
         assert!(input.segments[0].text.contains("verdict"));
         assert!(input.segments[1].text.contains("小二"));
+    }
+    #[test]
+    fn the_world_brief_prefers_the_overview_chapter_and_names_the_scene() {
+        use dio_lorebook::lorebook::{Chapter, LoreEntry, Lorebook};
+        let entry = |id: &str, name: &str, content: &str| LoreEntry {
+            id: id.into(),
+            name: name.into(),
+            content: content.into(),
+            keys: Vec::new(),
+            enabled: true,
+        };
+        let lore = Lorebook {
+            chapters: vec![
+                Chapter { id: "c1".into(), title: "地区与地理".into(), entries: vec![entry("e1", "锈带", "底层城区")] },
+                Chapter { id: "c2".into(), title: "世界总纲".into(), entries: vec![entry("e2", "基调", "霓虹、潮湿")] },
+            ],
+        };
+        let text = render_world(Some(&lore), Some("新九龙 › 锈带 › 面档后厨：油烟"));
+        assert!(text.contains("## 世界总纲\n【基调】霓虹、潮湿\n"));
+        assert!(!text.contains("底层城区"), "总纲章在时其他章不进来：{text}");
+        assert!(text.contains("## 玩家所在场景\n新九龙 › 锈带 › 面档后厨：油烟\n"));
+        assert_eq!(render_world(None, None), "");
     }
 }

@@ -938,6 +938,7 @@ mod tests {
                     kind: "act".to_owned(),
                     text: "第 1 幕".to_owned(),
                 }],
+                world_overview: String::new(),
             })
         }
 
