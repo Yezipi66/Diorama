@@ -18,24 +18,16 @@
 //! [`crate::chat::ChatRequest::messages`], and this file's only job is to encode
 //! it, send it, and decode one reply.
 //!
-//! # Sampling is not configured here
+//! # Optional sampling and completion budget
 //!
-//! [`super::http`] pins `temperature: 0.0` because a memory that lands in
-//! different categories on different turns breaks anchored recall. The
-//! conversation side has the opposite need and no obviously correct value, so
-//! this backend sends **no** sampling parameters at all. Temperature, top-p and
-//! friends are a creative decision that belongs to a model's own configuration
-//! (an Ollama `Modelfile`, a provider-side preset), not hardcoded into a
-//! transport. Adding an explicit knob later is additive; guessing now is not.
+//! Temperature, top-p and the completion budget are caller-configurable. Each
+//! defaults to `None` and is then omitted from the request entirely, rather
+//! than sent as `null` or guessed by this transport. Providers and model-side
+//! presets therefore keep their defaults until the caller explicitly supplies a
+//! value, and gateways that reject any of these fields remain supported.
 //!
-//! # Why no `max_tokens`
-//!
-//! Not an oversight. On a thinking-capable model a small completion budget is
-//! consumed by the reasoning trace, and the answer comes back **empty** with no
-//! error anywhere — the request succeeded, the model "replied", and there is no
-//! text in it. Sending no budget at all means the failure mode does not exist.
-//! A per-role budget, if it is ever wanted, has to arrive together with the
-//! knowledge that it must exceed the thinking trace, not before it.
+//! A configured budget must still leave room for a thinking model's reasoning
+//! trace; spending the whole budget there can produce an empty reply.
 //!
 //! # Thinking is controlled on the request, never stripped from the reply
 //!
@@ -149,6 +141,12 @@ pub struct HttpChatConfig {
     pub timeout: Duration,
     /// Whether to ask the provider to skip its reasoning trace.
     pub thinking: ThinkingPolicy,
+    /// Sampling temperature; `None` leaves the provider default untouched.
+    pub temperature: Option<f32>,
+    /// Nucleus-sampling threshold; `None` leaves the provider default untouched.
+    pub top_p: Option<f32>,
+    /// Maximum generated tokens; `None` sends no completion budget.
+    pub max_tokens: Option<u32>,
 }
 
 /// Default per-request timeout: generous, because the caller is a human waiting
@@ -164,6 +162,9 @@ impl HttpChatConfig {
             api_key: None,
             timeout: DEFAULT_CHAT_TIMEOUT,
             thinking: ThinkingPolicy::Off,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
         }
     }
 
@@ -194,6 +195,9 @@ impl From<super::http::HttpWriteConfig> for HttpChatConfig {
             api_key: config.api_key,
             timeout: config.timeout,
             thinking: ThinkingPolicy::Off,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
         }
     }
 }
@@ -207,6 +211,9 @@ impl fmt::Debug for HttpChatConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("timeout", &self.timeout)
             .field("thinking", &self.thinking)
+            .field("temperature", &self.temperature)
+            .field("top_p", &self.top_p)
+            .field("max_tokens", &self.max_tokens)
             .finish()
     }
 }
@@ -313,12 +320,21 @@ impl HttpChatModel {
             // port's own header says streaming is a later additive method
             // rather than a second shape for this one to guess at.
             "stream": false,
-            // Set a generous max_tokens so reasoning models that spend their
-            // budget on a hidden trace still have tokens left for the reply.
-            // Without this, a model like sensenova-6.8-flash-lite can consume
-            // every token on reasoning and return null content.
-            "max_tokens": 2048,
         });
+
+        if let Some(map) = body.as_object_mut() {
+            // Each optional key must be absent, not null, when the caller has
+            // not configured it: some providers reject fields they do not know.
+            if let Some(temperature) = self.config.temperature {
+                map.insert("temperature".to_owned(), json!(temperature));
+            }
+            if let Some(top_p) = self.config.top_p {
+                map.insert("top_p".to_owned(), json!(top_p));
+            }
+            if let Some(max_tokens) = self.config.max_tokens {
+                map.insert("max_tokens".to_owned(), json!(max_tokens));
+            }
+        }
 
         if let Some(effort) = self.config.thinking.reasoning_effort() {
             // `body` was just built as an object literal, so this cannot fail;
@@ -878,21 +894,46 @@ mod tests {
     }
 
     #[test]
-    fn no_sampling_or_budget_fields_are_sent() {
+    fn sampling_fields_omitted_when_none() {
         let input = RenderedInput {
             segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
         };
-        let body = a_model().payload(&ChatRequest::new(&input), true);
+        let model = a_model();
+        assert_eq!(model.config.temperature, None);
+        assert_eq!(model.config.top_p, None);
+        assert_eq!(model.config.max_tokens, None);
+
+        let body = model.payload(&ChatRequest::new(&input), true);
         let obj = body.as_object().expect("object");
-        // Each of these has a reason it is absent, written in the module header.
-        // A future edit that adds one should have to change this line and read
-        // why first.
-        for forbidden in ["temperature", "top_p", "max_completion_tokens"] {
+        for optional in [
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "max_completion_tokens",
+        ] {
             assert!(
-                !obj.contains_key(forbidden),
-                "{forbidden} leaked into {body}"
+                !obj.contains_key(optional),
+                "{optional} leaked into {body}"
             );
         }
+    }
+
+    #[test]
+    fn sampling_fields_sent_when_set() {
+        let mut config = HttpChatConfig::new("http://h/v1", "m");
+        config.temperature = Some(0.7);
+        config.top_p = Some(0.9);
+        config.max_tokens = Some(2048);
+        let model = HttpChatModel::new(config).expect("valid config");
+        let input = RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hello")],
+        };
+        let body = model.payload(&ChatRequest::new(&input), true);
+
+        // f32 精度：JSON 序列化后是 0.699999988079071 而非 0.7，用近似比较
+        assert!((body["temperature"].as_f64().unwrap() - 0.7).abs() < 0.001, "{body}");
+        assert!((body["top_p"].as_f64().unwrap() - 0.9).abs() < 0.001, "{body}");
+        assert_eq!(body["max_tokens"], json!(2048), "{body}");
     }
 
     #[test]

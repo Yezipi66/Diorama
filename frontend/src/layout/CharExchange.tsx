@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { FolderOpen } from "lucide-react";
+import { downloadDir } from "@tauri-apps/api/path";
 import {
   openCharFolderDialog,
   openFileDialog,
@@ -41,11 +42,10 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
    * 有没有「选文件夹」这条通道。
    *
    * 桌面有，安卓没有：安卓的系统文件选择器是 SAF，只回单个文件，不回目录。
-   * 所以移动端把导入改成**一次选一个 .char 包**；导出没有出路（写哪儿都要
-   * 一个目录），整个「角色导出」页不出现 —— 画一个按不动的导出按钮比不画糟。
+   * 所以移动端把导入改成**一次选一个 .char 包**；导出直接用系统 Downloads 目录
+   * （`downloadDir()`），不需要用户选目录。
    */
   const folderMode = !isAndroidPlatform();
-
   // 父级切 tab 进来的时候（从角色卡右上角「导出角色」进来），把 tab 切过去。
   useEffect(() => {
     if (initialTab) setTab(initialTab);
@@ -208,14 +208,23 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
       setExportError("没有选中任何角色：点一行角色或左上角「全选」后再点「导出选中」");
       return;
     }
-    if (!outDir) {
+    // 安卓端不需要用户选目录——直接用系统 Downloads 目录
+    let exportDir = outDir;
+    if (isAndroidPlatform()) {
+      try {
+        exportDir = await downloadDir();
+      } catch (e: any) {
+        setExportError(`获取下载目录失败：${e?.message ?? String(e)}`);
+        return;
+      }
+    } else if (!outDir) {
       setExportError("未选择导出目录：先点「选择导出目录」，再点「导出选中」");
       return;
     }
     setExporting(true);
     setExportError(null);
     try {
-      const rows = await exportCharacterChars(Array.from(selectedExport), outDir);
+      const rows = await exportCharacterChars(Array.from(selectedExport), exportDir!);
       setExportRows(rows);
     } catch (e: any) {
       setExportError(`导出失败：${e?.reason ?? e?.message ?? String(e)}`);
@@ -233,7 +242,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
         className="flex items-center gap-4 border-b px-4"
         style={{ height: 40, borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}
       >
-        {(folderMode ? (["import", "export"] as const) : (["import"] as const)).map((t) => (
+        {(["import", "export"] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -526,48 +535,50 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 
             {/* 输出目录 + 导出按钮 */}
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <button
-                onClick={() => void pickOutDir()}
-                className="flex items-center gap-2 rounded-lg transition-colors"
-                style={{
-                  padding: "8px 12px",
-                  border: "1px dashed var(--border)",
-                  background: "transparent",
-                  color: "var(--muted-foreground)",
-                  fontSize: 12,
-                  cursor: "pointer",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)";
-                  e.currentTarget.style.color = "var(--foreground)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = "var(--border)";
-                  e.currentTarget.style.color = "var(--muted-foreground)";
-                }}
-                title="选导出目录"
-              >
-                <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
-                {outDir ? (
-                  <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11, maxWidth: 320 }}>
-                    {outDir}
-                  </span>
-                ) : (
-                  "选择导出目录"
-                )}
-              </button>
+              {folderMode && (
+                <button
+                  onClick={() => void pickOutDir()}
+                  className="flex items-center gap-2 rounded-lg transition-colors"
+                  style={{
+                    padding: "8px 12px",
+                    border: "1px dashed var(--border)",
+                    background: "transparent",
+                    color: "var(--muted-foreground)",
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)";
+                    e.currentTarget.style.color = "var(--foreground)";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.borderColor = "var(--border)";
+                    e.currentTarget.style.color = "var(--muted-foreground)";
+                  }}
+                  title="选导出目录"
+                >
+                  <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
+                  {outDir ? (
+                    <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11, maxWidth: 320 }}>
+                      {outDir}
+                    </span>
+                  ) : (
+                    "选择导出目录"
+                  )}
+                </button>
+              )}
               <button
                 onClick={() => void doBatchExport()}
-                disabled={selectedExport.size === 0 || !outDir || exporting}
+                disabled={selectedExport.size === 0 || (!isAndroidPlatform() && !outDir) || exporting}
                 style={{
                   padding: "8px 18px",
                   borderRadius: 8,
                   border: "1px solid var(--border)",
-                  background: selectedExport.size > 0 && outDir && !exporting ? "var(--accent)" : "var(--muted)",
-                  color: selectedExport.size > 0 && outDir && !exporting ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                  background: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "var(--accent)" : "var(--muted)",
+                  color: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
                   fontSize: 12,
                   fontWeight: 600,
-                  cursor: selectedExport.size > 0 && outDir && !exporting ? "pointer" : "not-allowed",
+                  cursor: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "pointer" : "not-allowed",
                 }}
               >
                 {exporting ? "导出中…" : `导出选中（${selectedExport.size}）`}
@@ -576,9 +587,14 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 
             {/* 导出的错误回执 / 未选目录提示：点击不会被静默吞掉 */}
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
-              {!outDir && (
+              {folderMode && !outDir && (
                 <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
                   未选择导出目录
+                </div>
+              )}
+              {!folderMode && (
+                <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                  导出到系统下载目录
                 </div>
               )}
               {exportError && (
