@@ -627,7 +627,7 @@ pub const DIRECTOR_DECIDE_ADDRESSEE: TemplateSpec = TemplateSpec {
 pub const DIRECTOR_DECIDE_NEW_CHAR: TemplateSpec = TemplateSpec {
     id: "director_decide_new_char",
     title: "决策模型 · 是否需要新角色",
-    builtin: "非必要不新建角色。玩家这句是否让一个在场名单之外的人物马上要出现在眼前？算「是」：玩家下令或请求把某个不在场的人叫来、传来、请来、带上来；或叙述里有名单之外的新人物闯入、现身。算「否」：只是打听、谈论、提起不在场的人，催问某人为何没到，或在场角色就能回应。",
+    builtin: "非必要不新建角色。玩家这句是否让一个在场名单之外的人物马上要出现在眼前？算「是」：玩家下令或请求把某个不在场的人叫来、传来、请来、带上来；或叙述里有名单之外的新人物闯入、现身。算「否」：只是打听、谈论、提起不在场的人，催问某人为何没到，或在场角色就能回应；只听见声响、还没看见人（脚步声、马蹄声、敲门声、喊声、铃声）也算「否」。",
     slots: &[],
 };
 
