@@ -94,7 +94,7 @@ pub struct DeciderDirector<B: DecisionBackend> {
     /// 本世界已有、此刻不在场的人：只给选角层核对「来者是不是旧识」，
     /// 不进决策模型的名册。
     offstage: Mutex<Vec<(CharacterId, CharacterCard)>>,
-    /// 世界总纲 + 当前场景，只给选角层：来者要贴合这个世界的题材。
+    /// 设定集 + 当前场景，只给选角层：来者要贴合这个世界的题材。
     world: Mutex<String>,
     /// 选角层（角色卡那一路）。没有时退回旧路：最近原话直接当意图。
     cast: Option<Box<dyn CastWriter>>,

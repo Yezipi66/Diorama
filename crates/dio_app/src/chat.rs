@@ -4855,7 +4855,7 @@ where
             .ok()
             .flatten()
             .map(|(_, pos)| pos);
-        //  选角层的世界背景：设定集的世界总纲 + 玩家所在场景（名字链与场景描述）。
+        //  选角层的世界背景：设定集全文 + 玩家所在场景（名字链与场景描述）。
         //  每个用户回合读一次；没有设定集、没有站位时各自省掉。
         let cast_world = {
             let lore = crate::lorebook_inject::current_world(&path, &resolved.session);
