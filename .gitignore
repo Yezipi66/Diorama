@@ -60,9 +60,17 @@ scripts/bench/subject-ref/report.md
 # overwriting a file. Regenerable, never referenced, never reviewed.
 .step*-backup/
 test_artifacts
+# agent 会话临时目录（调试日志、验证 worktree 等），由会话自己回收
+.box-agent-scratch/
+.workbuddy/
+.scratch/
 # Any key file, wherever the resolver lands: the root is now a choice
 # (`DIORAMA_HOME`, a portable marker), so the rule cannot name one directory.
 keys.toml
+# 环境变量文件同理：仓库已公开，.env / .env.* 一律不入库（.env.example 例外）。
+.env
+.env.*
+!.env.example
 # Tauri frontend — tracked, but ignore build artifacts.
 # 目录由 `diorama-ui/` 改名为 `frontend/`，而这四条规则还停在旧名字上：规则失效后
 # `node_modules/` 与 `src-tauri/target/` 一直是未跟踪的脏项（后者 14G）。
