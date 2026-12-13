@@ -1389,10 +1389,22 @@ where
                         key.as_ref(),
                         timeout,
                     ) {
-                        Ok(backend) => Some(Box::new(crate::director_decider::DeciderDirector::new(
-                            backend,
-                            crate::director_decider::DeciderTuning::from_settings(&settings),
-                        ))),
+                        Ok(backend) => {
+                            let mut director = crate::director_decider::DeciderDirector::new(
+                                backend,
+                                crate::director_decider::DeciderTuning::from_settings(&settings),
+                            );
+                            //  选角层走角色卡那一路：判定要新人后，先由它写清来者是谁。
+                            //  角色卡一路没配就不接（反正也车不了卡）。
+                            if let Ok(card_model) = settings.build_hub().and_then(|hub| {
+                                hub.http_chat_model(&Role::card(), settings.card_thinking_policy())
+                            }) {
+                                director = director.with_cast_writer(Box::new(
+                                    crate::director_cast::ModelCastWriter::new(card_model),
+                                ));
+                            }
+                            Some(Box::new(director))
+                        }
                         Err(e) => {
                             writeln!(out, "@note ⚠ 导演决策接口不可用：{e}，回退到 round-robin 模式")
                                 .map_err(io_failed)?;
@@ -4943,6 +4955,13 @@ where
                     })
                     .collect();
                 llm.set_bystanders(&bystanders);
+                //  其余本世界角色（不在场或听不见）：只给选角层核对旧识，不进对话。
+                let offstage: Vec<_> = characters
+                    .iter()
+                    .filter(|(id, ..)| !able_ids.contains(id) && !bystanders.iter().any(|b| &b.0 == id))
+                    .map(|(id, card, _, _)| (id.clone(), card.clone()))
+                    .collect();
+                llm.set_offstage(&offstage);
             }
 
             if !addressed_checked {

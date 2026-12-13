@@ -542,6 +542,32 @@ export async function getSessionHistory(sessionId: string): Promise<Message[]> {
     .filter((m): m is Message => m !== null);
 }
 
+/** 一页历史：按用户发言分页。`firstSeq` 往上翻时作 `beforeSeq` 传回。 */
+export interface HistoryPage {
+  messages: Message[];
+  hasMore: boolean;
+  firstSeq: number | null;
+}
+
+/** 进世界默认最近 20 句用户发言及其后的全部行；`beforeSeq` 给了就取那之前的一页。 */
+export async function getSessionHistoryPage(
+  sessionId: string,
+  beforeSeq?: number | null,
+  userRounds?: number,
+): Promise<HistoryPage> {
+  const page = await invoke<{ messages: ChatOutputDto[]; has_more: boolean; first_seq: number | null }>(
+    "get_session_history_page",
+    { sessionId, beforeSeq: beforeSeq ?? null, userRounds: userRounds ?? null },
+  );
+  return {
+    messages: (page?.messages ?? [])
+      .map(chatOutputToMessage)
+      .filter((m): m is Message => m !== null),
+    hasMore: page?.has_more ?? false,
+    firstSeq: page?.first_seq ?? null,
+  };
+}
+
 export async function getChatStatus(): Promise<ChatStatusDto> {
   return invoke<ChatStatusDto>("get_chat_status", {});
 }
@@ -1162,6 +1188,8 @@ export interface AppSettingsDto {
   director_retry_delay_ms: number;
   state_retry_delay_ms: number;
   chat_thinking: boolean;
+  /** 角色卡一路（AI 生成角色、AI 建世界、选角）是否思考。 */
+  card_thinking?: boolean;
   /**
    * 「修改这句台词」一次给几条候选；`0` = 不自动生成。
    *
@@ -1318,6 +1346,8 @@ export interface RoutingPayloadDto {
   lanes: LaneBindingDto[];
   /** 省略 = 不改对话思考开关。 */
   chat_thinking?: boolean;
+  /** 省略 = 不改角色卡思考开关。 */
+  card_thinking?: boolean;
   /**
    * 要清掉密钥的端点 id。
    *

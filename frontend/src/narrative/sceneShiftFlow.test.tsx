@@ -29,6 +29,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getSessionHistory: vi.fn(async () => fixture.history),
+    getSessionHistoryPage: vi.fn(async () => ({ messages: fixture.history, hasMore: false, firstSeq: null })),
     groupTurns: vi.fn(async () => fixture.groups),
     sendMessage: vi.fn(async () => ""),
     getVisibilityMap: vi.fn(async () => ({})),

@@ -87,5 +87,5 @@ pub use payload::{
     CONFLICT_DIR, PAYLOAD_ROOT_SUFFIX, STAGING_DIR,
 };
 pub use sqlite::{
-    diagnose, CastRemoval, Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode, FailureKind, SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION,
+    diagnose, CastRemoval, HistoryPage, Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode, FailureKind, SqliteCharacterMemoryRepository, StoreError, SCHEMA_VERSION,
 };

@@ -26,6 +26,11 @@ vi.mock("../api", async () => {
   return {
     ...actual,
     getSessionHistory: (...args: unknown[]) => getSessionHistory(...args),
+    getSessionHistoryPage: async (...args: unknown[]) => ({
+      messages: await getSessionHistory(...args),
+      hasMore: false,
+      firstSeq: null,
+    }),
     groupTurns: (...args: unknown[]) => groupTurns(...args),
   };
 });

@@ -332,7 +332,68 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
     }
 }
 
+/// 一页对话历史：从第 `user_rounds` 个用户发言开始的「现在这一版」行，外加更早处还有没有。
+#[derive(Debug, Clone)]
+pub struct HistoryPage {
+    /// 本页的行，最老的在前。
+    pub turns: Vec<TurnRecord>,
+    /// 本页之前是否还有更早的行。
+    pub has_more: bool,
+}
+
 impl SqliteCharacterMemoryRepository {
+    /// 进世界时与往上翻时读历史：按**用户发言**分页，不按行数分页。
+    ///
+    /// 取 `before_seq` 之前（不给 = 到最新）的最近 `user_rounds` 个用户发言，
+    /// 本页从其中最老的那一句开始，带上它后面直到 `before_seq` 的全部行。
+    /// 用户发言不足 `user_rounds` 个时一直取到故事开头（开场白也在内）。
+    /// 只读「现在这一版」（`superseded_by = ''`），与 `recent_turns` 同一口径。
+    pub fn history_page(
+        &self,
+        session: &SessionId,
+        before_seq: Option<u64>,
+        user_rounds: usize,
+    ) -> TranscriptResult<HistoryPage> {
+        let conn = self.conn().map_err(bk)?;
+        let before = before_seq.map_or(i64::MAX, |s| s as i64);
+        let rounds = user_rounds.max(1) as i64;
+        // 第 N 个（从新往老数）现在版本的用户发言的 seq；不够 N 个 = 从头开始。
+        let start: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM turns WHERE session = ?1 AND superseded_by = '' \
+                 AND kind = 'UserMessage' AND seq < ?2 \
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+                params![session.as_str(), before, rounds - 1],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(bk)?;
+        let start = start.unwrap_or(i64::MIN);
+        let sql = format!(
+            "SELECT {TURN_COLS} FROM turns WHERE session = ?1 AND superseded_by = '' \
+             AND seq >= ?2 AND seq < ?3 ORDER BY seq ASC"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(bk)?;
+        let turns = stmt
+            .query_map(params![session.as_str(), start, before], row_to_turn_raw)
+            .map_err(bk)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(bk)?
+            .into_iter()
+            .map(build_turn)
+            .collect::<TranscriptResult<Vec<_>>>()?;
+        let has_more = start != i64::MIN
+            && conn
+                .query_row(
+                    "SELECT 1 FROM turns WHERE session = ?1 AND superseded_by = '' AND seq < ?2 LIMIT 1",
+                    params![session.as_str(), start],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(bk)?
+                .is_some();
+        Ok(HistoryPage { turns, has_more })
+    }
     /// 给定一批 seq，回答「这条属于哪个簇、那个簇因何开出来」。
     ///
     /// 提示里的换场行要按**簇**判，而不是按路径判：路径没变、人变了，也是

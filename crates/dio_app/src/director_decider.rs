@@ -27,9 +27,11 @@ use dio_core::session::CharacterId;
 use serde_json::{json, Map, Value};
 
 use crate::director_llm::{CardGenSubmitter, DirectorError, DirectorLlm};
+use crate::director_cast::{CastVerdict, CastWriter};
 use crate::prompt_templates::{
-    template, DIRECTOR_DECIDE_ADDRESSEE, DIRECTOR_DECIDE_IMPORTANCE, DIRECTOR_DECIDE_NAMED,
-    DIRECTOR_DECIDE_NEW_CHAR, DIRECTOR_DECIDE_NEXT,
+    template, DIRECTOR_DECIDE_ADDRESSEE, DIRECTOR_DECIDE_IMPORTANCE,
+    DIRECTOR_DECIDE_IMPORTANCE_OPTIONS, DIRECTOR_DECIDE_NAMED, DIRECTOR_DECIDE_NEW_CHAR,
+    DIRECTOR_DECIDE_NEXT,
 };
 
 /// 一个候选：`(id, card, health, 本会话已发言次数)`，与 [`DirectorLlm`] 同形。
@@ -89,6 +91,11 @@ pub struct DeciderDirector<B: DecisionBackend> {
     /// 在场、听得见、但此刻开不了口的人（昏迷、昏睡等）。只进名册当背景，
     /// 不进候选：「包不同醒了没有」要靠它知道包不同是谁、谁跟他最近。
     bystanders: Mutex<Vec<Candidate>>,
+    /// 本世界已有、此刻不在场的人：只给选角层核对「来者是不是旧识」，
+    /// 不进决策模型的名册。
+    offstage: Mutex<Vec<(CharacterId, CharacterCard)>>,
+    /// 选角层（角色卡那一路）。没有时退回旧路：最近原话直接当意图。
+    cast: Option<Box<dyn CastWriter>>,
 }
 
 impl<B: DecisionBackend> DeciderDirector<B> {
@@ -99,7 +106,16 @@ impl<B: DecisionBackend> DeciderDirector<B> {
             tuning,
             cooldown: Mutex::new(0),
             bystanders: Mutex::new(Vec::new()),
+            offstage: Mutex::new(Vec::new()),
+            cast: None,
         }
+    }
+
+    /// 接上选角层。
+    #[must_use]
+    pub fn with_cast_writer(mut self, cast: Box<dyn CastWriter>) -> Self {
+        self.cast = Some(cast);
+        self
     }
 
     fn reset_cooldown(&self) {
@@ -159,17 +175,19 @@ impl<B: DecisionBackend> DeciderDirector<B> {
                 // 立刻再问一遍。
                 self.reset_cooldown();
                 if let Some(submitter) = card_gen {
-                    let importance = self.ask_importance(&state).unwrap_or(Importance::Minor);
-                    let intent = synthesize_intent(recent_turns, user_input);
-                    if let Ok(_id) = crate::card_gen_tool::stage(
-                        submitter.cards_dir,
-                        submitter.session,
-                        intent,
-                        importance,
-                        crate::card_gen::ProposalCaller::Director,
-                        submitter.position,
-                    ) {
-                        *submitter.available = false;
+                    if let Some(draft) = self.cast_draft(&state, recent_turns, user_input) {
+                        if let Ok(_id) = crate::card_gen_tool::stage_with_hints(
+                            submitter.cards_dir,
+                            submitter.session,
+                            draft.intent,
+                            draft.importance,
+                            crate::card_gen::ProposalCaller::Director,
+                            submitter.position,
+                            draft.name_hint,
+                            draft.species_hint,
+                        ) {
+                            *submitter.available = false;
+                        }
                     }
                 }
             }
@@ -183,17 +201,37 @@ impl<B: DecisionBackend> DeciderDirector<B> {
         Ok(pick_next(candidates, &probabilities, self.tuning.decide_ratio))
     }
 
+    /// 判定要新人之后：选角层写清来者是谁；选角层认出旧识或否决时不建草稿。
+    /// 选角层没接或调用失败，退回旧路（最近原话当意图、决策模型判分量）。
+    fn cast_draft(
+        &self,
+        state: &str,
+        recent_turns: &[String],
+        user_input: &str,
+    ) -> Option<crate::director_cast::CastBrief> {
+        if let Some(cast) = &self.cast {
+            let offstage = self.offstage.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let context = format!("{}{}", state, crate::director_cast::render_offstage(&offstage));
+            match cast.brief(&context) {
+                Ok(CastVerdict::New(brief)) => return Some(brief),
+                Ok(CastVerdict::Existing(_)) | Ok(CastVerdict::NotNeeded) => return None,
+                Err(_) => {}
+            }
+        }
+        Some(crate::director_cast::CastBrief {
+            intent: synthesize_intent(recent_turns, user_input),
+            name_hint: None,
+            species_hint: None,
+            importance: self.ask_importance(state).unwrap_or(Importance::Minor),
+        })
+    }
+
     fn ask_importance(&self, state: &str) -> Option<Importance> {
         let question = json!({
             "importance": {
                 "type": "choice",
                 "instructions": template::render(&DIRECTOR_DECIDE_IMPORTANCE, &[]),
-                "criteria": {
-                    "one_shot": "只露一面，说完这一场就退场的路人",
-                    "minor": "会再出现几次的配角",
-                    "major": "长期参与情节的重要角色",
-                    "protagonist": "与玩家并列的主角级人物",
-                }
+                "criteria": importance_criteria(),
             }
         });
         let answers = self.backend.ask(state, &question).ok()?;
@@ -227,6 +265,10 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
 
     fn set_bystanders(&self, bystanders: &[Candidate]) {
         *self.bystanders.lock().unwrap_or_else(|e| e.into_inner()) = bystanders.to_vec();
+    }
+
+    fn set_offstage(&self, offstage: &[(CharacterId, CharacterCard)]) {
+        *self.offstage.lock().unwrap_or_else(|e| e.into_inner()) = offstage.to_vec();
     }
 
     fn begin_turn(&self) {
@@ -476,6 +518,29 @@ fn name_of(candidates: &[Candidate], id: &CharacterId) -> String {
         .find(|c| &c.0 == id)
         .map(|c| c.1.core.name.clone())
         .unwrap_or_else(|| id.as_str().to_owned())
+}
+
+/// 「新角色分量」各档说明，读自可改写的模板；改坏了（一档都读不出）就用内置的。
+fn importance_criteria() -> Map<String, Value> {
+    let parse = |text: &str| {
+        let mut out = Map::new();
+        for line in text.lines() {
+            let Some((key, desc)) = line.split_once('：').or_else(|| line.split_once(':')) else {
+                continue;
+            };
+            let key = key.trim();
+            if matches!(key, "one_shot" | "minor" | "major" | "protagonist") && !desc.trim().is_empty() {
+                out.insert(key.to_owned(), Value::String(desc.trim().to_owned()));
+            }
+        }
+        out
+    };
+    let rendered = parse(&template::render(&DIRECTOR_DECIDE_IMPORTANCE_OPTIONS, &[]));
+    if rendered.is_empty() {
+        parse(DIRECTOR_DECIDE_IMPORTANCE_OPTIONS.builtin)
+    } else {
+        rendered
+    }
 }
 
 /// 决策模型写不出新角色的设想，这里把上下文原样交给车卡模型。

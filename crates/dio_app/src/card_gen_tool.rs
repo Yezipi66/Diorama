@@ -67,6 +67,21 @@ pub fn stage(
     caller: crate::card_gen::ProposalCaller,
     position: Option<&dio_core::session::position::CharacterPosition>,
 ) -> Result<String, String> {
+    stage_with_hints(cards_dir, session, intent, importance, caller, position, None, None)
+}
+
+/// 同 [`stage`]，带名字与种族提示（选角层给的）。
+#[allow(clippy::too_many_arguments)]
+pub fn stage_with_hints(
+    cards_dir: &str,
+    session: &dio_core::session::SessionId,
+    intent: String,
+    importance: Importance,
+    caller: crate::card_gen::ProposalCaller,
+    position: Option<&dio_core::session::position::CharacterPosition>,
+    name_hint: Option<String>,
+    species_hint: Option<String>,
+) -> Result<String, String> {
     let pending = crate::card_pending::PendingStore::new(cards_dir);
     let request = crate::card_gen_handler::CardGenRequest {
         intent,
@@ -75,8 +90,8 @@ pub fn stage(
         session_id: Some(session.clone()),
         source_turn_ids: Vec::new(),
         created_at: chrono::Utc::now().timestamp_millis(),
-        name_hint: None,
-        species_hint: None,
+        name_hint,
+        species_hint,
         position: position.cloned(),
     };
     crate::card_gen::stage_draft(&pending, &request)

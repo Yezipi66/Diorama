@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw } from "lucide-react";
 import { idsBetween, rangeHint, type RangeHint } from "./selectRange";
 import { RetryPanel, type RetryTarget } from "./RetryPanel";
@@ -145,11 +145,6 @@ export function NarrativeStream({
     stream.appendNote(event.text);
   });
 
-  // 新消息自动滚到底。用户往上翻时不强拉由 ScrollArea 的原生行为保证：
-  // 只有已经在底部时才跟随（scrollIntoView 的 block:end 不会越过用户的滚动位置）。
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [stream.messages.length, worldNotes.notes.length]);
 
   const [retryTarget, setRetryTarget] = useState<RetryTarget | null>(null);
 
@@ -183,6 +178,63 @@ export function NarrativeStream({
   const [anchor, setAnchor] = useState<string | null>(null);
   const [hint, setHint] = useState<RangeHint | null>(null);
   const scrollBoxRef = useRef<HTMLDivElement>(null);
+
+  // ── 滚动：进世界直接落到底；新消息只在已经贴底时跟随；往上翻到顶取更早的一页 ──
+  const viewportOf = () =>
+    scrollBoxRef.current?.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]") ?? null;
+  const nearBottomRef = useRef(true);
+  const landedRef = useRef(false);
+  // 往上翻取页前的滚动高度：新页拼到最前面后，按高度差把视口留在原处。
+  const prependFromRef = useRef<{ height: number; top: number } | null>(null);
+  const loadOlder = stream.loadOlder;
+  const hasOlder = stream.hasOlder;
+
+  // 换世界 / 重读历史：下一次加载完成后重新落底。
+  useEffect(() => {
+    if (stream.loading) landedRef.current = false;
+  }, [stream.loading]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportOf();
+    if (!viewport) return;
+    const from = prependFromRef.current;
+    if (from) {
+      prependFromRef.current = null;
+      viewport.scrollTop = viewport.scrollHeight - from.height + from.top;
+      return;
+    }
+    if (stream.loading) return;
+    if (!landedRef.current) {
+      // 首次落底不做平滑：长对话的平滑滚动会停在半路。
+      if (stream.messages.length > 0) {
+        viewport.scrollTop = viewport.scrollHeight;
+        landedRef.current = true;
+        nearBottomRef.current = true;
+      }
+      return;
+    }
+    if (nearBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [stream.messages, stream.loading, worldNotes.notes.length]);
+
+  useEffect(() => {
+    const viewport = viewportOf();
+    if (!viewport) return;
+    const onScroll = () => {
+      nearBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120;
+      if (viewport.scrollTop < 80 && hasOlder && landedRef.current && !prependFromRef.current) {
+        const before = { height: viewport.scrollHeight, top: viewport.scrollTop };
+        prependFromRef.current = before;
+        void loadOlder().then((n) => {
+          // 没取到新行：高度没变，不需要补偿。
+          if (n === 0 && prependFromRef.current === before) prependFromRef.current = null;
+        });
+      }
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", onScroll);
+  }, [hasOlder, loadOlder]);
 
   const speakerLabel = (m: Message) =>
     m.role === "user" ? (userEntry ? rosterName(userEntry[1]) : "用户") : m.characterName ? rosterName(m.characterName) : "角色";
@@ -329,6 +381,28 @@ export function NarrativeStream({
         <div className="flex flex-col items-center gap-6 px-6 py-4">
           {stream.loading ? (
             <p className="text-xs text-muted-foreground italic py-2">加载叙事…</p>
+          ) : null}
+
+          {!stream.loading && stream.loadingOlder ? (
+            <p className="text-xs text-muted-foreground italic py-2">加载更早的对话…</p>
+          ) : null}
+          {!stream.loading && !stream.loadingOlder && stream.hasOlder ? (
+            <button
+              type="button"
+              className="text-xs text-muted-foreground underline-offset-2 hover:underline py-1"
+              onClick={() => {
+                const viewport = viewportOf();
+                if (viewport && !prependFromRef.current) {
+                  const before = { height: viewport.scrollHeight, top: viewport.scrollTop };
+                  prependFromRef.current = before;
+                  void loadOlder().then((n) => {
+                    if (n === 0 && prependFromRef.current === before) prependFromRef.current = null;
+                  });
+                }
+              }}
+            >
+              更早的对话已折叠，上拉或点此展开
+            </button>
           ) : null}
 
           {!stream.loading && stream.sections.length === 0 ? (

@@ -115,7 +115,8 @@ export interface LaneMeta {
   endpoint: keyof AppSettingsDto;
   model: keyof AppSettingsDto;
   timeout: keyof AppSettingsDto;
-  thinking?: boolean;
+  /** 这一路有思考开关时：开关的标签。 */
+  thinking?: string;
 }
 
 /** 各路的名字与它们各自的设置项。顺序就是这一页的行序。 */
@@ -126,7 +127,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "chat_endpoint",
     model: "chat_model",
     timeout: "chat_timeout_secs",
-    thinking: true,
+    thinking: "对话思考",
   },
   {
     id: "write",
@@ -155,6 +156,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "card_endpoint",
     model: "card_model",
     timeout: "card_timeout_secs",
+    thinking: "角色卡思考",
   },
   {
     id: "portrait",
@@ -400,7 +402,7 @@ export interface EndpointsSectionProps {
 export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
   const [cards, setCards] = useState<EndpointDraft[] | null>(null);
   const [lanes, setLanes] = useState<Record<LaneId, LaneDraft> | null>(null);
-  const [thinking, setThinking] = useState(false);
+  const [thinking, setThinking] = useState<{ chat: boolean; card: boolean }>({ chat: false, card: false });
   const [dirty, setDirty] = useState(false);
   /** 本地临时 id 的序号，只在这张表单里有意义。 */
   const newSeq = useRef(0);
@@ -437,7 +439,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     const fresh = syncedSettings.current !== settings;
     syncedSettings.current = settings;
     setLanes((prev) => (prev && (dirty || !fresh) ? prev : lanesFrom(settings, cards)));
-    setThinking((prev) => (dirty ? prev : settings.chat_thinking));
+    setThinking((prev) =>
+      dirty ? prev : { chat: settings.chat_thinking, card: settings.card_thinking ?? false },
+    );
   }, [settings, cards, dirty]);
 
   const change = (index: number, patch: Partial<EndpointDraft>) => {
@@ -594,7 +598,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           model: lanes[lane.id].model,
           timeout_secs: parseTimeout(lanes[lane.id].timeout),
         })),
-        chat_thinking: thinking,
+        chat_thinking: thinking.chat,
+        card_thinking: thinking.card,
         clear_keys: cards
           .filter((card) => card.clearKey && !isNewId(card.id))
           .map((card) => card.id),
@@ -946,15 +951,16 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                   </div>
                   {lane.thinking ? (
                     <div className="min-w-0 space-y-1">
-                      <Label htmlFor="routing-chat-thinking" className="whitespace-nowrap text-[10px] text-muted-foreground">
-                        对话思考
+                      <Label htmlFor={`routing-${lane.id}-thinking`} className="whitespace-nowrap text-[10px] text-muted-foreground">
+                        {lane.thinking}
                       </Label>
                       <input
-                        id="routing-chat-thinking"
+                        id={`routing-${lane.id}-thinking`}
                         type="checkbox"
-                        checked={thinking}
+                        checked={lane.id === "card" ? thinking.card : thinking.chat}
                         onChange={(e) => {
-                          setThinking(e.target.checked);
+                          const on = e.target.checked;
+                          setThinking((prev) => (lane.id === "card" ? { ...prev, card: on } : { ...prev, chat: on }));
                           setDirty(true);
                         }}
                         className="h-8 w-4 accent-primary"
@@ -966,7 +972,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
             })}
           </div>
         )}
-        <p className="text-[11px] text-muted-foreground">对话思考关闭时禁用；开启时由服务端决定。</p>
+        <p className="text-[11px] text-muted-foreground">思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
       </div>
 
       {addressMissing ? (

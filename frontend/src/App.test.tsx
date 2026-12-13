@@ -51,6 +51,11 @@ vi.mock("./api", async (importOriginal) => {
     getChatStatus: () => getChatStatusMock(),
     listSessions: () => listSessionsMock(),
     getSessionHistory: (id: string) => getSessionHistoryMock(id),
+    getSessionHistoryPage: async (id: string) => ({
+      messages: (await getSessionHistoryMock(id)) ?? [],
+      hasMore: false,
+      firstSeq: null,
+    }),
     groupTurns: (id: string, limit: number) => groupTurnsMock(id, limit),
   };
 });

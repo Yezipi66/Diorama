@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MANAGER_TOKENS_CSS } from "./managerTokens";
-import { Edit2, ImagePlus, Palette, Save, Settings, Sparkles, Upload, User, Download } from "lucide-react";
+import { Edit2, ImagePlus, Palette, Save, Settings, Sparkles, Upload, User, UserPlus, Download } from "lucide-react";
 import { CharExchange } from "./CharExchange";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -288,6 +288,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
    * 前缀就是身份，不需要再查一次库。
    */
   const selectedIsUser = selectedId?.startsWith("user_") ?? false;
+  // 名册读到过一次之前不判「不在本世界」：免得加入按钮在加载时闪一下。
+  const [rosterLoaded, setRosterLoaded] = useState(false);
   const [cardData, setCardData] = useState<CharacterCardData | null>(null);
   const [portraitDataUrl, setPortraitDataUrl] = useState<string | null>(null);
   const [roster, setRoster] = useState<SessionRosterEntryDto[]>([]);
@@ -590,6 +592,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
       const rows = await invoke<SessionRosterEntryDto[]>("get_session_roster", { sessionId });
       setRoster(rows ?? []);
       setRosterError(null);
+      setRosterLoaded(true);
     } catch (e) {
       setRoster([]);
       setRosterError(String(e));
@@ -1191,17 +1194,18 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                           )}
                           {/* 未导入 + 有会话 → 给一个显式的「导入本世界」：
                               写了卡不等于登场，登场要有动作。 */}
-                          {dim && sessionId && (
+                          {/* 只读查看别的世界时不给：加入落在正在进行的那一局，不是所看的世界。 */}
+                          {dim && sessionId && !readOnlyState && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void importToWorld(c.character_id);
                               }}
                               className="cm-btn shrink-0"
-                              style={{ padding: "2px 8px", fontSize: 10 }}
-                              title="把这张卡加进当前世界（建名册行，开始有状态）"
+                              style={{ padding: "3px 10px", fontSize: 11 }}
+                              title="把这张卡加进当前世界（建名册行，开始有状态；对话会重启）"
                             >
-                              导入
+                              加入本世界
                             </button>
                           )}
                         </div>
@@ -1346,6 +1350,24 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                       {detailMeta() || "—"}
                     </div>
                   </div>
+                  {/* 加入本世界：选中的卡不在本世界名册里时，头部给一个显眼的入口（新建 / AI 生成的卡落盘后都在这里）。 */}
+                  {selectedId && !isDraft && sessionId && !readOnlyState && !selectedIsUser && rosterLoaded && !rosterError && !rosterEntry && (
+                    <button
+                      data-slot="join-world"
+                      onClick={() => void importToWorld(selectedId)}
+                      className="flex items-center gap-1.5 rounded-md transition-colors"
+                      style={{
+                        padding: "5px 12px",
+                        fontSize: 12,
+                        border: `1px solid ${themeColor ?? "var(--primary)"}`,
+                        background: "transparent",
+                        color: themeColor ?? "var(--primary)",
+                      }}
+                      title="把这张卡加进当前世界（建名册行，开始有状态；对话会重启）"
+                    >
+                      <UserPlus style={{ width: 12, height: 12 }} /> 加入本世界
+                    </button>
+                  )}
                   {/* 导出角色：仅非草稿、已选中时显示；右侧贴边、上下居中 → 点进去进入「角色包管理」的统一导出页 */}
                   {selectedId && !isDraft && (
                     <button

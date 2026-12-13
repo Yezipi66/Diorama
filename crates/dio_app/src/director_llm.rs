@@ -88,6 +88,10 @@ pub trait DirectorLlm: Send + Sync {
     /// 列进名册当背景、标明无法接话；不进候选。默认忽略。
     fn set_bystanders(&self, _bystanders: &[(CharacterId, CharacterCard, HealthStatus, u32)]) {}
 
+    /// 本世界已有、此刻不在场（或听不见）的人。只给选角层核对来者是不是旧识，
+    /// 不进对话。默认忽略。
+    fn set_offstage(&self, _offstage: &[(CharacterId, CharacterCard)]) {}
+
     /// 玩家这句话点名了谁，按点名先后排列。空 = 没有点名或这个导演不判断。
     ///
     /// 只在回合第一次选人、玩家没有用 `@` 显式点名时调用。被点名的人在本回合

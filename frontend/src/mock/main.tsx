@@ -68,6 +68,7 @@ const COMMANDS: Record<string, () => unknown> = {
     { session_id: SESSION, turn_count: FIXTURE.history.length },
   ],
   get_session_history: () => FIXTURE.history,
+  get_session_history_page: () => ({ messages: FIXTURE.history, has_more: false, first_seq: null }),
   group_turns: () => FIXTURE.groups,
   get_visibility_map: () => [],
   get_world_state: () => ({ scene: "", chapter: "", characters: [] }),

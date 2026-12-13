@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   attachmentLine,
   draftUserReplies,
-  getSessionHistory,
+  getSessionHistoryPage,
   groupTurns,
   sendMessage,
   stageImage,
@@ -63,6 +63,9 @@ export const WORLD_CHANGING_NOTE = "…世界正在变化...";
  * 挂在屏幕上。
  */
 export const HISTORY_CHANGED_NOTE = "history-changed";
+
+/** 历史一页的用户发言句数：进世界先给这么多，往上翻一次再加这么多。 */
+export const HISTORY_PAGE_ROUNDS = 20;
 
 /**
  * 叙事流的数据层：历史、分组、实时消息、正在输入。
@@ -131,6 +134,22 @@ export function useNarrativeStream(
   const noSession = running !== true || !sessionId;
 
   // ── 加载历史 + 分组 ──
+  //
+  // 按**用户发言**分页：进世界取最近 HISTORY_PAGE_ROUNDS 句用户发言及其后的全部行，
+  // 往上翻到顶再取更早的一页（`loadOlder`）。已经翻出来的页数记在 roundsRef，
+  // 「对话变了」重读时照这个数取，不把用户翻到的地方收回去。
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const roundsRef = useRef(HISTORY_PAGE_ROUNDS);
+  const firstSeqRef = useRef<number | null>(null);
+  const olderBusyRef = useRef(false);
+
+  const refreshGroups = useCallback(async (sid: string) => {
+    // 分组要盖住已经载入的每一轮：多取一组给开场白前后的边界。
+    const dtos = (await groupTurns(sid, roundsRef.current + 1)) as TurnGroupDto[];
+    setGroups(dtos ?? []);
+  }, []);
+
   const reload = useCallback(async () => {
     if (!sessionId) return;
     setLoading(true);
@@ -138,12 +157,11 @@ export function useNarrativeStream(
     // 运行时行不进数据库，换会话/重载历史时必须清掉上一批。
     setRuntimeNoteMap(new Map());
     try {
-      const [history, groupDtos] = await Promise.all([
-        getSessionHistory(sessionId),
-        groupTurns(sessionId, 50) as Promise<TurnGroupDto[]>,
-      ]);
-      setMessages(history);
-      setGroups(groupDtos ?? []);
+      const page = await getSessionHistoryPage(sessionId, null, roundsRef.current);
+      setMessages(page.messages);
+      setHasOlder(page.hasMore);
+      firstSeqRef.current = page.firstSeq;
+      await refreshGroups(sessionId);
       //  版本信息读不到不影响看对话：只是不画「‹ 2/3 ›」。
       setVersions(await versionPositions(sessionId).catch(() => new Map()));
     } catch (e) {
@@ -153,7 +171,43 @@ export function useNarrativeStream(
     } finally {
       setLoading(false);
     }
+  }, [sessionId, refreshGroups]);
+
+  // 换世界：页数回到默认。
+  useEffect(() => {
+    roundsRef.current = HISTORY_PAGE_ROUNDS;
+    firstSeqRef.current = null;
+    setHasOlder(false);
   }, [sessionId]);
+
+  /** 往上翻到顶：再取更早的一页，拼在最前面。返回取到的行数。 */
+  const loadOlder = useCallback(async (): Promise<number> => {
+    if (!sessionId || olderBusyRef.current || !hasOlder || firstSeqRef.current == null) return 0;
+    olderBusyRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const page = await getSessionHistoryPage(sessionId, firstSeqRef.current, HISTORY_PAGE_ROUNDS);
+      if (page.messages.length > 0) {
+        roundsRef.current += HISTORY_PAGE_ROUNDS;
+        // 分组先取好，再与新行同一拍落下：分两拍会让视口补偿之后版面再跳一次。
+        const dtos = ((await groupTurns(sessionId, roundsRef.current + 1)) as TurnGroupDto[]) ?? [];
+        firstSeqRef.current = page.firstSeq;
+        setGroups(dtos);
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id));
+          return [...page.messages.filter((m) => !seen.has(m.id)), ...prev];
+        });
+      }
+      setHasOlder(page.hasMore);
+      return page.messages.length;
+    } catch (e) {
+      setError(`加载更早的对话失败：${String(e)}`);
+      return 0;
+    } finally {
+      olderBusyRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [sessionId, hasOlder]);
 
   useEffect(() => {
     void reload();
@@ -421,6 +475,9 @@ export function useNarrativeStream(
     grouped,
     sections,
     loading,
+    hasOlder,
+    loadingOlder,
+    loadOlder,
     error,
     typingCharacterId,
     generating,

@@ -639,6 +639,24 @@ pub const DIRECTOR_DECIDE_IMPORTANCE: TemplateSpec = TemplateSpec {
     slots: &[],
 };
 
+/// 决策模型的「新角色分量」各档说明，一行一档：`档位码：说明`。档位码只认
+/// one_shot / minor / major / protagonist，其余行忽略。
+pub const DIRECTOR_DECIDE_IMPORTANCE_OPTIONS: TemplateSpec = TemplateSpec {
+    id: "director_decide_importance_options",
+    title: "决策模型 · 新角色分量各档",
+    builtin: "one_shot：只露一面，说完这一场就退场的路人\nminor：会再出现几次的配角\nmajor：长期参与情节的重要角色\nprotagonist：与玩家并列的主角级人物",
+    slots: &[],
+};
+
+/// 选角层：导演判定需要新角色之后、车卡之前，用角色卡那一路写清来者是谁。
+/// 回答一段 JSON，`verdict` 为 new / existing / none。
+pub const CARD_CAST_BRIEF: TemplateSpec = TemplateSpec {
+    id: "card_cast_brief",
+    title: "选角 · 来者是谁",
+    builtin: "导演判断眼下情节可能需要一位在场名单之外的人物登场。你负责选角：根据名册、最近对话和玩家这句，判断来的是谁。\n\n先核对名册：玩家要叫来的、或叙述里出现的人，若是在场或本世界已有角色（包括旧识、只换了称呼的人），回答 existing，不要新建。细看其实不需要新人登场（只是提起、打听、在场的人就能回应），回答 none。只有确实需要一个新人物时才回答 new。\n\nnew 时写清：这人是谁、在情节里担什么职责（执行命令、传话、上菜、看门……）、与在场者的关系、为何此刻出现。名字没被点到就留空，交给车卡起名；称谓已经点到（小二、门房、书童）就照它写身份。分量按此人以后还会不会出现来定。\n\n只输出一段 JSON，不要别的话：\n{\"verdict\": \"new\" | \"existing\" | \"none\", \"who\": \"existing 时是名册里的名字\", \"identity\": \"new 时：身份、职责、性情要点，一两句\", \"why_now\": \"此刻登场的缘由\", \"scene_note\": \"登场时的情境（可空）\", \"name_hint\": \"名字（可空）\", \"species_hint\": \"种族或身份类别（可空）\", \"importance\": \"one_shot | minor | major | protagonist\"}",
+    slots: &[],
+};
+
 /// 车卡、导演、状态与对话四个通道的模板。写入通道仍由 `dio_llm` 提供。
 pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &CHAT_HANDSHAKE,
@@ -654,9 +672,11 @@ pub const LOCAL_TEMPLATES: &[&TemplateSpec] = &[
     &DIRECTOR_DECIDE_ADDRESSEE,
     &DIRECTOR_DECIDE_NEW_CHAR,
     &DIRECTOR_DECIDE_IMPORTANCE,
+    &DIRECTOR_DECIDE_IMPORTANCE_OPTIONS,
     &STATE_SYSTEM,
     &LONG_TERM_SYSTEM,
     &CARD_SYSTEM,
+    &CARD_CAST_BRIEF,
     &WORLD_PLAN_SYSTEM,
     &WORLD_PLAN_TASK_ASK,
     &WORLD_PLAN_TASK_PLAIN,
@@ -694,7 +714,7 @@ pub fn lane_of(id: &str) -> Option<&'static str> {
         "state_system" | "long_term_system" => Some("state"),
         "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading"
         | "chapter_summary" | "chapter_unified_memory" => Some("write"),
-        "card_system" => Some("card"),
+        "card_system" | "card_cast_brief" => Some("card"),
         // AI 建世界走角色卡通道（`Role::card`），提示词也挂在那条通道下面。
         id if id.starts_with("world_plan_") => Some("card"),
         _ => None,

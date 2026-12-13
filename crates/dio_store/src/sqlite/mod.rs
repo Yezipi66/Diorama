@@ -73,7 +73,7 @@ pub use cast_removal::CastRemoval;
 pub use failure::{diagnose, FailureKind};
 pub use schema::SCHEMA_VERSION;
 pub use session_removal::SessionRemoval;
-pub use transcript::TurnVersion;
+pub use transcript::{HistoryPage, TurnVersion};
 pub use chapters::{Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
 // contract; re-exported so callers (Tauri command, integration tests) do not

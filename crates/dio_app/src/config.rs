@@ -103,6 +103,10 @@ pub const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 /// `on` leaves the provider's own behaviour alone; anything else, including
 /// unset, asks it to skip its reasoning trace. See [`Settings::chat_thinking`].
 pub const ENV_CHAT_THINKING: &str = "DIORAMA_CHAT_THINKING";
+
+/// `on` lets the card lane (AI 生成角色、AI 建世界、选角) think; unset asks it
+/// not to, as before. See [`Settings::card_thinking`].
+pub const ENV_CARD_THINKING: &str = "DIORAMA_CARD_THINKING";
 /// 「重写回复」一次给几条候选。`0` 表示不自动生成。
 pub const ENV_REPLY_CANDIDATES: &str = "DIORAMA_REPLY_CANDIDATES";
 /// 打开重写面板时是否立刻生成候选。
@@ -651,6 +655,8 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// Whether the card lane may think. Off by default, like `chat_thinking`.
+    pub card_thinking: bool,
     /// 「重写这条回复」一次给几条候选。
     ///
     /// owner 的口径：条数放在设置里，因为它是**按次收费**的开关 —— 一次要五条
@@ -911,6 +917,7 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            card_thinking: false,
             reply_candidates: DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
             image_replay_mode: ImageReplayMode::UserRounds,
@@ -960,6 +967,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The thinking policy the card lane's calls use.
+    #[cfg(feature = "llm-http")]
+    #[must_use]
+    pub fn card_thinking_policy(&self) -> dio_llm::ThinkingPolicy {
+        if self.card_thinking {
+            dio_llm::ThinkingPolicy::ProviderDefault
+        } else {
+            dio_llm::ThinkingPolicy::Off
+        }
+    }
+
     /// Apply the override rules to an injected name/value lookup, falling back
     /// to defaults.
     ///
@@ -1027,6 +1045,7 @@ impl Settings {
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            card_thinking: var(ENV_CARD_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
             // 越界收进 0..=6 而不是报错：这个数是用户手填的，6 以上一次请求就会
             // 长到模型开始交半句（见 `reply_rewrite::MAX_CANDIDATES`）。
             reply_candidates: var(ENV_REPLY_CANDIDATES)
@@ -2012,6 +2031,7 @@ mod tests {
             (ENV_CHAT_MODEL, "DIORAMA_CHAT_MODEL"),
             (ENV_CHAT_TIMEOUT_SECS, "DIORAMA_CHAT_TIMEOUT_SECS"),
             (ENV_CHAT_THINKING, "DIORAMA_CHAT_THINKING"),
+            (ENV_CARD_THINKING, "DIORAMA_CARD_THINKING"),
             (ENV_CARD_TOOL_ENABLED, "DIORAMA_CARD_TOOL_ENABLED"),
             (ENV_STATE_ENABLED, "DIORAMA_STATE_ENABLED"),
             (ENV_DIRECTOR_ENABLED, "DIORAMA_DIRECTOR_ENABLED"),
@@ -2408,6 +2428,7 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
             ENV_CHAT_ENDPOINT,
             ENV_CHAT_MODEL,
             ENV_CHAT_THINKING,
+            ENV_CARD_THINKING,
             ENV_CARD_TOOL_ENABLED,
             ENV_STATE_ENABLED,
             ENV_DIRECTOR_ENABLED,

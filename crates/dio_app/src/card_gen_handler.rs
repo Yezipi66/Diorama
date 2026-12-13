@@ -227,7 +227,7 @@ pub fn generate_card_with_settings<T: CardGenTool>(
         .build_hub()
         .map_err(|e| CardGenError::Llm(format!("cannot build the model hub: {e}")))?;
     let model = hub
-        .http_chat_model(&dio_llm::Role::card(), dio_llm::ThinkingPolicy::Off)
+        .http_chat_model(&dio_llm::Role::card(), settings.card_thinking_policy())
         .map_err(|e| match e {
             dio_llm::HubError::UnknownRole(_) => CardGenError::Llm(
                 "card role not configured: set DIORAMA_CARD_ENDPOINT and DIORAMA_CARD_MODEL"

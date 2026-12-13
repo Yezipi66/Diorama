@@ -13,9 +13,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
+  const history = vi.fn(async () => [] as import("../types/Message").Message[]);
   return {
     ...actual,
-    getSessionHistory: vi.fn(async () => []),
+    getSessionHistory: history,
+    getSessionHistoryPage: vi.fn(async () => ({ messages: await history(), hasMore: false, firstSeq: null })),
     groupTurns: vi.fn(async () => []),
     sendMessage: vi.fn(async () => {}),
     getVisibilityMap: vi.fn(async () => ({})),
