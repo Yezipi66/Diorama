@@ -2974,6 +2974,33 @@ where
                 // destination is handed over rather than assumed to be stdout.
                 announcer,
             ));
+
+            //  #81.3 重启结算：上一场重跑留下的「待定稿」标记，在这里兑现 ——
+            //  runner 已经起来，提交的结算会被它消费。提交成功才清标记；
+            //  失败留给下次重启再试。队列没开成（None）就留着标记不动。
+            let marker = deferred_settlement_marker_path(&repo, &resolved.session);
+            if let (Some(marker), Some(queue)) = (marker.filter(|p| p.exists()), bg_queue.as_mut()) {
+                match settle_deferred_on_startup(
+                    &repo,
+                    &resolved.session,
+                    &characters,
+                    settings.state_max_retries,
+                    queue,
+                ) {
+                    Ok(true) => {
+                        if let Err(e) = std::fs::remove_file(&marker) {
+                            eprintln!("⚠ 待定稿标记删除失败：{e}");
+                        }
+                        if let Err(e) = repo.note_state_change(&resolved.session) {
+                            eprintln!("⚠ 重置状态静默轮数失败：{e}");
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("⚠ 待定稿结算未能提交（下次重启再试）：{e}");
+                    }
+                }
+            }
         }
     }
 
@@ -8990,6 +9017,10 @@ pub fn redo_round(
     // 等用户带着下一句继续（或下次重启把当前显示版当定稿）后，由正常触发路径结算。
     // 只作废不重排在这里是安全的：新回合会用同一份 store 载荷重新提交。
     let (invalidation, stranded) = if defer_jobs {
+        //  #81.3：改写一落库，显示版就是「待定稿」。标记先写（尽力而为）：
+        //  用户带着下一句继续时由正常触发路径结算；就此关掉应用时由下次
+        //  启动补结算 —— 承诺必须比这个进程活得久。
+        mark_deferred_settlement(repo, session);
         let mut queue_outcome = InvalidationOutcome::default();
         let mut queue_failure = None;
         match open_queue_for(repo, session) {
@@ -9222,6 +9253,69 @@ pub(crate) fn open_queue_for(
     })
     .map(Some)
     .map_err(|e| format!("cannot open the job queue: {e}"))
+}
+
+/// #81.3 延后结算的持久标记：队列文件旁的 `{session}.db.deferred`。
+///
+/// 重跑（/retry）把显示版留在「待定稿」：旧结算任务已作废，新结算**不立刻**
+/// 重排。用户带着下一句继续时由正常触发路径结算；若用户就此关掉应用，
+/// 下次打开同一世界时把当前显示版当定稿补结算 —— 标记是这个承诺的持久
+/// 形态，重启后还看得见。随队列文件放（每世界一份，#53），推导用同一条
+/// [`store::resolve_bg_queue_path_for`] 路径，测试与实现不会分叉。
+fn deferred_settlement_marker_path(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+) -> Option<std::path::PathBuf> {
+    let queue_path = store::resolve_bg_queue_path_for(
+        Some(&repo.database_path().to_string_lossy()),
+        session.as_str(),
+    )
+    .ok()?;
+    let mut name = queue_path.file_name()?.to_os_string();
+    name.push(".deferred");
+    Some(queue_path.with_file_name(name))
+}
+
+/// 重跑后写「待定稿」标记。尽力而为：写失败只报日志 —— 重跑本身已经成功，
+/// 标记丢失的代价是重启后少一次补结算，不该让它把改写连坐成失败。
+fn mark_deferred_settlement(repo: &SqliteCharacterMemoryRepository, session: &SessionId) {
+    let Some(path) = deferred_settlement_marker_path(repo, session) else {
+        return;
+    };
+    //  队列文件可能还没被创建过（这一场从未跑过后台通道），此时
+    //  `memory.jobs/` 目录也不存在 —— 写标记先把目录立起来，而不是让
+    //  「目录不存在」把承诺吞成一行没人看见的日志。
+    if let Some(parent) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            eprintln!("⚠ 无法创建待定稿标记目录：{e}");
+            return;
+        }
+    }
+    if let Err(e) = std::fs::write(&path, session.as_str()) {
+        eprintln!("⚠ 无法记录待定稿标记（重启后不会补结算）：{e}");
+    }
+}
+
+/// 启动时的待定稿补结算：按当前名册与当前回合提交一次状态结算。
+///
+/// 依赖列表与结算读的是**同一份** current turns（见 [`state_settlement_payload`]），
+/// 所以重跑后的显示版在这里就是定稿。提交成功返回 `Ok(true)`，调用方据此清
+/// 标记；`Ok(false)` = 没有队列可提交；`Err` = 提交失败 —— 标记保留，下次
+/// 重启再试，与「确认后才清」同一规则。
+fn settle_deferred_on_startup(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    characters: &[(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+    max_retries: u32,
+    queue: &mut dio_bg_queue::Queue,
+) -> Result<bool, String> {
+    let transcript = current_turns(repo, session)
+        .map_err(|e| format!("cannot read the deferred settlement transcript: {e}"))?;
+    let payload = state_settlement_payload(session, characters, &transcript);
+    queue
+        .submit(dio_bg_queue::JobKind::StateLlm, payload, Some(max_retries))
+        .map(|_| true)
+        .map_err(|e| format!("cannot queue the deferred settlement: {e}"))
 }
 
 /// 取消依赖这些 turn 的「还没开始」的任务。

@@ -134,10 +134,32 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
     const lower = path.toLowerCase();
     if (lower.endsWith(".charx") || lower.endsWith(".json") || lower.endsWith(".png") || lower.endsWith(".apng")) {
       try {
-        const proposal = await stageExternalCharacterImport(path);
+        const staged = await stageExternalCharacterImport(path);
         setImportError(null);
-        setImportRows([{ path, ok: true, character_id: null, name: proposal.name_hint ?? null, versions: null, note: "已生成待确认提案", error: null }]);
-        toast.success("外部角色卡已解析，待确认提案已生成。");
+        //  #82 配角分离：主卡与配角各自一份待确认提案，回执逐份可读；
+        //  暂存失败的配角如实报数，不冒充成功。
+        const rows: CharImportRow[] = staged.proposals.map((proposal, index) => ({
+          path,
+          ok: true,
+          character_id: null,
+          name: proposal.name_hint ?? null,
+          versions: null,
+          note: index === 0 ? "external_proposal" : "external_proposal_companion",
+          error: null,
+        }));
+        if (staged.companions_skipped > 0) {
+          rows.push({
+            path,
+            ok: false,
+            character_id: null,
+            name: null,
+            versions: null,
+            note: null,
+            error: { code: "companion_stage_failed", detail: `${staged.companions_skipped} 个配角` },
+          });
+        }
+        setImportRows(rows);
+        toast.success(`外部角色卡已解析：${staged.proposals.length} 份待确认提案。`);
         onCastChanged();
       } catch (e: any) {
         setImportError(`导入失败：${e?.reason ?? e?.message ?? String(e)}`);

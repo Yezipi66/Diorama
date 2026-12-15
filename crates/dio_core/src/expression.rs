@@ -185,9 +185,59 @@ impl StandardExpression {
     /// [`parse_emotional_state`] for the total, neutral-fallback runtime rule.
     #[must_use]
     pub fn parse_label(raw: &str) -> Option<Self> {
-        Self::ALL
+        let trimmed = raw.trim();
+        if let Some(expression) = Self::ALL
             .into_iter()
-            .find(|expression| expression.as_str().eq_ignore_ascii_case(raw.trim()))
+            .find(|expression| expression.as_str().eq_ignore_ascii_case(trimmed))
+        {
+            return Some(expression);
+        }
+        // #83：RisuAI / 社区卡的常见英文别名 —— 词形变体（-ed/-ing/名词化）
+        // 加少量同义词。显式表而不是前缀匹配：`surprised` 收，`surprising`
+        // 这类语义漂移的词不收；映射规则在测试里逐条可查。
+        Self::from_alias(trimmed)
+    }
+
+    /// Community alias → canonical label. Kept closed: a name not in this
+    /// table stays unparsed and the caller decides (import drops it, the
+    /// manager modal lets the user assign it by hand).
+    #[must_use]
+    pub fn from_alias(raw: &str) -> Option<Self> {
+        let alias = raw.trim().to_ascii_lowercase();
+        if alias.is_empty() {
+            return None;
+        }
+        let canonical = match alias.as_str() {
+            "happy" | "laughing" | "laugh" => Self::Joy,
+            "angry" | "mad" => Self::Anger,
+            "annoyed" => Self::Annoyance,
+            "sad" | "crying" | "cry" | "tears" => Self::Sadness,
+            "surprised" | "shocked" | "shock" => Self::Surprise,
+            "scared" | "frightened" | "afraid" => Self::Fear,
+            "disgusted" => Self::Disgust,
+            "embarrassed" => Self::Embarrassment,
+            "excited" => Self::Excitement,
+            "confused" => Self::Confusion,
+            "curious" => Self::Curiosity,
+            "loving" | "loved" | "in_love" => Self::Love,
+            "worried" | "anxious" | "anxiety" => Self::Nervousness,
+            "calm" => Self::Neutral,
+            "proud" => Self::Pride,
+            "grateful" | "thankful" => Self::Gratitude,
+            "hopeful" => Self::Optimism,
+            "relieved" => Self::Relief,
+            "remorseful" | "guilty" => Self::Remorse,
+            "nurturing" => Self::Caring,
+            "approving" => Self::Approval,
+            "disapproving" => Self::Disapproval,
+            "disappointed" => Self::Disappointment,
+            "desiring" => Self::Desire,
+            "admiring" => Self::Admiration,
+            "realizing" | "realising" => Self::Realization,
+            "grieving" | "mourning" => Self::Grief,
+            _ => return None,
+        };
+        Some(canonical)
     }
 
     /// Resolve the expression used for image selection from free-form state.

@@ -70,6 +70,7 @@ fn staged_proposal(cards: &PathBuf) -> dio_app::card_gen::CardProposal {
         main_image: None,
         emotion_assets: vec![],
         world_book_entries: vec![],
+        companions: vec![],
     };
     dio_app::char_interop::stage_import_proposal(cards, &dto).unwrap()
 }

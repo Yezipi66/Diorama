@@ -474,6 +474,33 @@ pub fn approve_proposal(
     card.extensions.portrait_crop = assets.portrait_crop;
     card.extensions.avatar_crop = assets.avatar_crop;
 
+    // #82 世界书随卡：源卡的 `character_book.entries` 原样存成
+    // `{id}_worldbook.json`，卡里只存文件名。机械保真优先 —— 格式转换
+    // （keys/comment/enabled → 本地设定集）延迟到「导入本世界」那一刻，
+    // 批准阶段不发明结构。没有世界书的卡不写空文件。
+    let world_book_bytes: Option<(String, Vec<u8>)> = card
+        .extensions
+        .import_source_card
+        .as_ref()
+        .and_then(|source| {
+            source
+                .get("data")
+                .unwrap_or(source)
+                .get("character_book")
+                .and_then(|book| book.get("entries"))
+                .cloned()
+        })
+        .filter(|entries| entries.as_array().is_some_and(|items| !items.is_empty()))
+        .and_then(|entries| {
+            serde_json::to_vec_pretty(&entries)
+                .ok()
+                .map(|body| (format!("{id}_worldbook.json"), body))
+        });
+    if let Some((file, body)) = &world_book_bytes {
+        planned.push((cards_dir.join(file), body));
+        card.extensions.world_book_ref = Some(file.clone());
+    }
+
     let mut written: Vec<PathBuf> = Vec::new();
     for (file, bytes) in &planned {
         if let Err(e) = std::fs::write(file, bytes) {
@@ -1117,5 +1144,98 @@ mod tests {
         assert!(!f.cards.join(".pending").exists());
         assert!(store.list().expect("list").is_empty());
         assert!(matches!(store.read("nope"), Err(PendingError::NotFound(_))));
+    }
+}
+
+#[cfg(test)]
+mod world_book_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// #82 世界书随卡：带 `character_book.entries` 的导入提案在批准时把
+    /// entries 原样存成 `{id}_worldbook.json`，卡里存文件名；没有世界书的
+    /// 卡不写文件、不带 ref。
+    #[test]
+    fn approving_an_import_lands_the_world_book_beside_the_card() {
+        let dir = TempDir::new().unwrap();
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("store.db")).unwrap();
+        let source = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "苏晚",
+                "description": "守灯人",
+                "character_book": {
+                    "entries": [
+                        { "keys": ["灯"], "content": "灯塔在渡口以北", "enabled": true }
+                    ]
+                }
+            }
+        });
+        let dto = crate::char_interop::dto_from_raw_json(&source, "玩家").unwrap();
+        let proposal = crate::char_interop::stage_import_proposal(&cards, &dto).unwrap();
+        let store = PendingStore::new(&cards);
+
+        let id = approve_proposal(
+            &store,
+            &proposal.proposal_id,
+            &repo,
+            7,
+            ApprovalAssets::default(),
+            crate::cards::IdNamespace::Cast,
+            &[],
+        )
+        .unwrap();
+
+        let file = cards.join(format!("{id}_worldbook.json"));
+        assert!(file.exists(), "the world book lands beside the card");
+        let entries: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&file).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(entries[0]["content"], "灯塔在渡口以北", "entries stay verbatim");
+
+        let saved = crate::cards::load_card(cards.join(format!("{id}.json"))).unwrap();
+        assert_eq!(
+            saved.extensions.world_book_ref.as_deref(),
+            Some(format!("{id}_worldbook.json").as_str()),
+        );
+    }
+
+    #[test]
+    fn a_card_without_a_world_book_writes_no_world_book_file() {
+        let dir = TempDir::new().unwrap();
+        let cards = dir.path().join("cards");
+        std::fs::create_dir_all(&cards).unwrap();
+        let repo = SqliteCharacterMemoryRepository::open(dir.path().join("store.db")).unwrap();
+        let source = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": { "name": "苏晚", "description": "守灯人" }
+        });
+        let dto = crate::char_interop::dto_from_raw_json(&source, "玩家").unwrap();
+        let proposal = crate::char_interop::stage_import_proposal(&cards, &dto).unwrap();
+        let store = PendingStore::new(&cards);
+
+        let id = approve_proposal(
+            &store,
+            &proposal.proposal_id,
+            &repo,
+            7,
+            ApprovalAssets::default(),
+            crate::cards::IdNamespace::Cast,
+            &[],
+        )
+        .unwrap();
+
+        let entries: Vec<_> = std::fs::read_dir(&cards)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains("worldbook"))
+            .collect();
+        assert!(entries.is_empty(), "no world book file without a book: {entries:?}");
+        let saved = crate::cards::load_card(cards.join(format!("{id}.json"))).unwrap();
+        assert!(saved.extensions.world_book_ref.is_none());
     }
 }

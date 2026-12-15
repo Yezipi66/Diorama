@@ -42,6 +42,10 @@ pub struct CharacterImportDto {
     pub emotion_assets: Vec<ImportAsset>,
     /// Original `character_book.entries`, without discarding entry extensions.
     pub world_book_entries: Vec<Value>,
+    /// `data.alternate_characters` (RisuAI / CCv3), parsed with the same
+    /// mechanical rules as the main card. #82: each companion becomes its own
+    /// approval proposal — never silently merged into the main card.
+    pub companions: Vec<CharacterImportDto>,
 }
 
 /// A byte asset and its portable source name.
@@ -303,6 +307,24 @@ fn normalize_card(
     let world_book_entries = data.get("character_book").and_then(Value::as_object)
         .and_then(|book| book.get("entries")).and_then(Value::as_array)
         .cloned().unwrap_or_default();
+    //  #82 配角：与主卡同一套机械规则，但**宽松**——没有名字的条目跳过，
+    //  单个配角解析失败也不阻塞主卡。配角是可选内容，主卡导入成功优先；
+    //  被跳过的配角不冒充成已导入。
+    let mut companions = Vec::new();
+    if let Some(entries) = data.get("alternate_characters").and_then(Value::as_array) {
+        for entry in entries {
+            let Some(object) = entry.as_object() else { continue };
+            //  允许 `{spec, data}` 包装，也允许字段直接铺在条目上。
+            let companion_card = if object.contains_key("data") {
+                entry.clone()
+            } else {
+                serde_json::json!({ "data": entry })
+            };
+            if let Ok(dto) = normalize_card(companion_card, user_name, None, Vec::new()) {
+                companions.push(dto);
+            }
+        }
+    }
     Ok(CharacterImportDto {
         name,
         aliases,
@@ -317,6 +339,7 @@ fn normalize_card(
         main_image,
         emotion_assets,
         world_book_entries,
+        companions,
     })
 }
 
@@ -481,13 +504,16 @@ pub fn stage_import_proposal(
             "core_principles": [],
             "role_anchors": [],
             "long_term_goals": [],
+            //  Gender 走小写 serde rename（`unspecified`）；StateOwnership 没有
+            //  rename，必须写精确变体名 `External` —— 小写会在用户确认后的
+            //  to_card 反序列化时才炸，机械暂存阶段看不出来。
             "gender": "unspecified",
             "public_title": "",
             "aliases": dto.aliases,
         },
         "adaptive_interface": {
             "dynamic_field_declarations": [],
-            "state_ownership": "external",
+            "state_ownership": "External",
         },
         "extensions": {
             "import_source_card": dto.raw_json,
@@ -538,4 +564,29 @@ pub fn stage_import_proposal(
         }
     }
     Ok(proposal)
+}
+
+/// #82 配角分离：主卡与每个配角各自暂存一份待确认提案。
+///
+/// 第一份是主卡；配角的 intent 标注「（配角）」，走同一条确认链 —— 用户在
+/// 提案页逐份批准或拒绝，配角不冒充主卡的一部分悄悄入库。配角暂存失败
+/// 不回滚主卡（主卡提案已落盘、用户可见），只返回跳过数由调用方如实报告。
+pub fn stage_import_proposals(
+    cards_dir: impl AsRef<Path>,
+    dto: &CharacterImportDto,
+) -> Result<(Vec<crate::card_gen::CardProposal>, usize), String> {
+    let mut staged = Vec::new();
+    let main = stage_import_proposal(&cards_dir, dto)?;
+    staged.push(main);
+    let mut skipped = 0usize;
+    for companion in &dto.companions {
+        match stage_import_proposal(&cards_dir, companion) {
+            Ok(mut proposal) => {
+                proposal.intent = format!("外部角色卡导入（配角）：{}", companion.name);
+                staged.push(proposal);
+            }
+            Err(_) => skipped += 1,
+        }
+    }
+    Ok((staged, skipped))
 }

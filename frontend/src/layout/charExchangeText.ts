@@ -38,6 +38,8 @@ const NOTE_TEXT: Record<string, string> = {
   same_name: "同名角色已并存导入（未覆盖原有）",
   package_id_ignored: "包内携带的角色编号已忽略，已在本机重新编号",
   same_name_and_package_id: "同名并存，且包内编号已忽略",
+  external_proposal: "已生成待确认提案",
+  external_proposal_companion: "已生成待确认提案（配角）",
 };
 
 export function charImportNoteText(code: string): string | null {

@@ -415,6 +415,7 @@ mod tests {
             main_image: None,
             emotion_assets: vec![],
             world_book_entries: vec![],
+            companions: vec![],
         }
     }
 

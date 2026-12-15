@@ -106,3 +106,36 @@ fn blank_image_references_are_unconfigured_and_unknown_keys_are_not_selected() {
     refs.insert("neutral".into(), String::new());
     assert_eq!(expression_image_ref(StandardExpression::Joy, &refs), None);
 }
+
+#[test]
+fn community_aliases_parse_to_their_canonical_labels() {
+    use dio_core::expression::StandardExpression;
+    // 词形变体与常见同义词；大小写与首尾空白不敏感，与标准名同一规则。
+    let cases: &[(&str, StandardExpression)] = &[
+        ("happy", StandardExpression::Joy),
+        ("Laughing", StandardExpression::Joy),
+        ("angry", StandardExpression::Anger),
+        ("sad", StandardExpression::Sadness),
+        ("crying", StandardExpression::Sadness),
+        ("surprised", StandardExpression::Surprise),
+        ("scared", StandardExpression::Fear),
+        ("worried", StandardExpression::Nervousness),
+        ("anxious", StandardExpression::Nervousness),
+        ("thankful", StandardExpression::Gratitude),
+        (" guilty ", StandardExpression::Remorse),
+        ("shocked", StandardExpression::Surprise),
+    ];
+    for (alias, expected) in cases {
+        assert_eq!(
+            StandardExpression::parse_label(alias).as_ref(),
+            Some(expected),
+            "{alias}"
+        );
+    }
+    // 标准名仍然精确优先：别名不改变原有解析。
+    assert_eq!(StandardExpression::parse_label("Joy"), Some(StandardExpression::Joy));
+    // 语义漂移或无关系的词不收：解析失败由调用方决定（导入丢弃、管理页手指定）。
+    assert_eq!(StandardExpression::parse_label("surprising"), None);
+    assert_eq!(StandardExpression::parse_label("joyful"), None);
+    assert_eq!(StandardExpression::parse_label(""), None);
+}

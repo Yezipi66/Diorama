@@ -1971,9 +1971,15 @@ export async function listCharPackages(folder: string): Promise<CharPackageEntry
 }
 
 /** 批量导入：逐个串行发号，单文件失败不影响其余，每份回执独立。 */
-/** 外部角色卡（JSON/PNG/APNG/charx）先解析成待确认提案。 */
-export async function stageExternalCharacterImport(path: string): Promise<CardProposalDto> {
-  return invoke<CardProposalDto>("stage_external_character_import", { path });
+/** 外部角色卡解析结果：主卡与配角各一份待确认提案（#82 配角分离）。 */
+export interface StagedExternalImport {
+  proposals: CardProposalDto[];
+  /** 解析出来但暂存失败的配角数；0 = 全部落盘。 */
+  companions_skipped: number;
+}
+
+export async function stageExternalCharacterImport(path: string): Promise<StagedExternalImport> {
+  return invoke<StagedExternalImport>("stage_external_character_import", { path });
 }
 
 /**

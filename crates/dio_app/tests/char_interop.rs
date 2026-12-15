@@ -243,3 +243,74 @@ fn file_entry_point_handles_json_png_and_charx_without_persisting_output() {
     assert_eq!(import_character_file(&charx_path, "u").unwrap().name, "FileZip");
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 3, "parser writes no product files");
 }
+
+#[test]
+fn companions_are_parsed_with_the_same_rules_and_macros() {
+    let original = json!({
+        "spec": "chara_card_v3",
+        "data": {
+            "name": "Main",
+            "description": "main card",
+            "alternate_characters": [
+                {
+                    "name": "Side {{char}}",
+                    "description": "Side meets {{user}}",
+                    "personality": "quiet"
+                },
+                { "description": "no name here" },
+                "not even an object"
+            ]
+        }
+    });
+    let dto = parse_json(original.to_string().as_bytes(), "Player", None).unwrap();
+    assert_eq!(dto.companions.len(), 1, "a nameless companion is skipped, not invented");
+    let side = &dto.companions[0];
+    //  宏按配角自己的卡渲染：{{user}} = 玩家；name 字段保持原文
+    //  （{{char}} 是自引用，与主卡同一规则不做替换）。
+    assert_eq!(side.name, "Side {{char}}");
+    assert_eq!(side.description, "Side meets Player");
+    assert_eq!(side.personality, "quiet");
+}
+
+#[test]
+fn companions_stage_as_their_own_proposals() {
+    let temp = tempfile::tempdir().unwrap();
+    let original = json!({
+        "spec": "chara_card_v3",
+        "data": {
+            "name": "Main",
+            "description": "main",
+            "alternate_characters": [
+                { "name": "Side", "description": "side" },
+                { "name": "Other", "description": "other" }
+            ]
+        }
+    });
+    let dto = parse_json(original.to_string().as_bytes(), "P", None).unwrap();
+    let (proposals, skipped) = dio_app::char_interop::stage_import_proposals(temp.path(), &dto).unwrap();
+    assert_eq!(skipped, 0);
+    assert_eq!(proposals.len(), 3, "the main card and each companion stage separately");
+    assert_eq!(proposals[0].name_hint.as_deref(), Some("Main"));
+    assert!(!proposals[0].intent.contains("配角"));
+    for companion in &proposals[1..] {
+        assert!(companion.intent.contains("配角"), "{}", companion.intent);
+    }
+    // 每一份都是独立落盘的提案：.pending 里能逐份读回。
+    let pending = dio_app::card_pending::PendingStore::new(temp.path());
+    assert_eq!(pending.list().unwrap().len(), 3);
+}
+
+#[test]
+fn dto_from_raw_json_carries_companions_for_the_refinement_stage() {
+    let original = json!({
+        "spec": "chara_card_v3",
+        "data": {
+            "name": "Main",
+            "description": "main",
+            "alternate_characters": [{ "name": "Side", "description": "side" }]
+        }
+    });
+    let dto = dio_app::char_interop::dto_from_raw_json(&original, "P").unwrap();
+    assert_eq!(dto.companions.len(), 1);
+    assert_eq!(dto.companions[0].name, "Side");
+}

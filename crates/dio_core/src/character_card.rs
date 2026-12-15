@@ -378,6 +378,11 @@ pub struct Extensions {
     /// [`crate::expression`].
     #[serde(default)]
     pub expression_refs: EmotionImageMap,
+    /// #82 世界书随卡：导入提案批准时把源卡 `character_book.entries` 原样
+    /// 存到卡目录旁的 `{id}_worldbook.json`，这里存文件名。转换成本地
+    /// 设定集延迟到「导入本世界」那一刻 —— 批准只保存事实，不发明结构。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_book_ref: Option<String>,
 }
 
 fn presence(o: &Option<String>) -> &'static str {

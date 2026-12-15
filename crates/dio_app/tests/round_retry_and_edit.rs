@@ -151,6 +151,23 @@ fn play_with(f: &Fixture, script: &str, mode: dio_llm::StubChatMode) -> String {
     String::from_utf8(out).expect("output is utf-8")
 }
 
+/// Play `script` with a writer lane attached: the queue opens with the writer,
+/// which is what makes the restart-settlement path reachable in tests.
+fn play_with_writer(f: &Fixture, script: &str) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    run_chat_extracting(
+        &parsed(f),
+        &dio_app::config::Settings::default(),
+        &mut PipedLines::new(script.as_bytes()),
+        &mut out,
+        &dio_llm::StubChatModel::with_mode(dio_llm::StubChatMode::Healthy),
+        "stub://offline",
+        Some(dio_llm::StubWriteModel::new()),
+    )
+    .expect("the conversation runs");
+    String::from_utf8(out).expect("output is utf-8")
+}
+
 fn reopen(f: &Fixture) -> dio_store::SqliteCharacterMemoryRepository {
     dio_store::SqliteCharacterMemoryRepository::open(&f.db).expect("the store reopens")
 }
@@ -1083,6 +1100,69 @@ fn a_retry_defers_the_replacement_and_never_marks_the_queue() {
             );
         }
     }
+}
+
+#[test]
+fn a_deferred_settlement_is_paid_on_the_next_startup() {
+    // #81.3 的另一半：重跑把显示版留在「待定稿」，用户没带着下一句继续就
+    // 关掉应用。下次打开同一世界时，当前显示版被当定稿补结算 —— 标记是
+    // 这个承诺的持久形态，重启后还看得见，结算提交成功才清掉。
+    let f = fixture();
+    play_with_writer(&f, "你怎么样了？\n/quit\n");
+    play_with_writer(&f, "/retry\n/quit\n");
+
+    let queue_path = jobs_path(&f);
+    let marker = queue_path.with_file_name(format!(
+        "{}.deferred",
+        queue_path
+            .file_name()
+            .expect("the queue file has a name")
+            .to_string_lossy()
+    ));
+    assert!(
+        marker.exists(),
+        "the deferred marker must survive the session end"
+    );
+    assert!(
+        marker.exists(),
+        "the deferred marker must survive the session end"
+    );
+
+    // 重启同一世界（再次打开进程就是重启）。runner 随后异步消费这份结算，
+    // 所以这里不断言任务状态，只断言「提交过」：依赖列表 = 重跑后的当前回合。
+    let current_turn_ids: Vec<String> = rows(&f)
+        .iter()
+        .filter(|(_, _, superseded, _)| superseded.is_empty())
+        .map(|(id, _, _, _)| id.clone())
+        .collect();
+    assert!(!current_turn_ids.is_empty(), "the redone round is on disk");
+    play_with_writer(&f, "/quit\n");
+
+    assert!(
+        !marker.exists(),
+        "a settled display version clears the marker"
+    );
+    let queue = dio_bg_queue::Queue::open_without_recovery(dio_bg_queue::QueueConfig {
+        db_path: queue_path,
+        ..Default::default()
+    })
+    .expect("the queue opens");
+    let jobs = queue
+        .recent_of(dio_bg_queue::JobKind::StateLlm, 20)
+        .expect("the jobs read");
+    let settled = jobs
+        .iter()
+        .any(|job| {
+            let depends = dio_bg_queue::dependencies_of(&job.payload);
+            !depends.is_empty() && depends.iter().all(|id| current_turn_ids.contains(id))
+        });
+    assert!(
+        settled,
+        "the startup must settle the current display version: {:?}",
+        jobs.iter()
+            .map(|j| dio_bg_queue::dependencies_of(&j.payload))
+            .collect::<Vec<_>>()
+    );
 }
 
 // ---------------------------------------------------------------------------

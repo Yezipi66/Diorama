@@ -6208,9 +6208,19 @@ fn stage_external_character_import(
     let user = std::env::var("DIORAMA_USER_NAME").unwrap_or_else(|_| "玩家".to_string());
     let dto = dio_app::char_interop::import_character_file(&path, &user)
         .map_err(|e| format!("解析外部角色卡失败：{e}"))?;
-    let proposal = dio_app::char_interop::stage_import_proposal(&cards_dir, &dto)
+    //  #82 配角分离：主卡与每个配角各一份待确认提案；配角暂存失败如实回报
+    //  跳过数，不冒充成功。
+    let (proposals, skipped) = dio_app::char_interop::stage_import_proposals(&cards_dir, &dto)
         .map_err(|e| format!("暂存导入提案失败：{e}"))?;
-    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    let values: Vec<serde_json::Value> = proposals
+        .iter()
+        .map(|p| serde_json::to_value(p).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    serde_json::to_value(serde_json::json!({
+        "proposals": values,
+        "companions_skipped": skipped,
+    }))
+    .map_err(|e| e.to_string())
 }
 
 /// #82：把一张已暂存的外部导入提案用卡模型精修成本地结构化字段。
@@ -7758,6 +7768,113 @@ fn add_character_to_session(
 
 /// 可复用的接入逻辑：`approve_and_join` 要接着用同一个 `state` 发恢复行，
 /// 所以不能把 `tauri::State` 按值吃掉。
+/// #82 世界书随卡 → 本世界设定集：读卡 `extensions.world_book_ref` 指向的
+/// `{id}_worldbook.json`（源卡 `character_book.entries` 原样），把每条映射为
+/// 本地设定集条目，作为一个独立章节并入。
+///
+/// 转换规则保守且显式，不发明内容：条目 id = `imported_{character_id}_{序号}`
+/// （稳定，重复导入同名条目对得上开关状态）；名字 = 源卡 `comment`，缺省
+/// `keys` 首个，再缺省「条目 N」；正文与关键词原样；`enabled` 缺省开。
+/// 没有 ref、文件缺失、没有非空条目都是 `Ok(0)` —— 卡不带世界书不是错误。
+fn import_world_book_into_session(
+    store_path: &str,
+    session: &str,
+    cards_dir: &str,
+    character_id: &str,
+    card: &serde_json::Value,
+) -> Result<usize, String> {
+    let Some(reference) = card
+        .get("extensions")
+        .and_then(|ext| ext.get("world_book_ref"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(0);
+    };
+    // 与头像读取同一条路径安全规则：ref 不得逃出卡目录。
+    if !is_safe_image_path(reference) {
+        return Err(format!("Unsafe world book path: {reference}"));
+    }
+    let path = PathBuf::from(cards_dir).join(reference);
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve world book: {e}"))?;
+    let cards_canonical = PathBuf::from(cards_dir)
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve cards dir: {e}"))?;
+    if !canonical.starts_with(&cards_canonical) {
+        return Err("Path escapes cards directory".to_string());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read world book: {e}"))?;
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid world book JSON: {e}"))?;
+
+    let mut lore_entries = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let content = entry
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if content.is_empty() {
+            continue;
+        }
+        let keys: Vec<String> = entry
+            .get("keys")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|k| k.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let name = entry
+            .get("comment")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| keys.first().map(String::as_str))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("条目 {}", index + 1));
+        let mut lore_entry = dio_lorebook::lorebook::LoreEntry::new(
+            format!("imported_{character_id}_{index}"),
+            name,
+            content,
+            keys,
+        );
+        lore_entry.enabled = entry.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        lore_entries.push(lore_entry);
+    }
+    if lore_entries.is_empty() {
+        return Ok(0);
+    }
+
+    use dio_lorebook::lorebook::{Chapter, Lorebook, LorebookStore as _};
+    let repo = dio_store::SqliteCharacterMemoryRepository::open(store_path)
+        .map_err(|e| format!("cannot open the store: {e}"))?;
+    let session_id = dio_core::session::SessionId::new(session);
+    //  空设定集（NoLorebook）不是失败：导入的章节就是第一份内容。
+    let mut lore = repo
+        .read_lorebook(&session_id)
+        .unwrap_or_else(|_| Lorebook::new());
+    let character_name = card
+        .get("core")
+        .and_then(|core| core.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(character_id);
+    lore.chapters.push(Chapter {
+        id: format!("imported_{character_id}"),
+        title: format!("{character_name} 携带的世界书"),
+        entries: lore_entries,
+    });
+    let recorded_at = dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    repo.write_lorebook(&session_id, &lore, "外部角色卡导入的世界书", recorded_at)
+        .map_err(|e| format!("cannot write the world book: {e}"))?;
+    Ok(lore.chapters.last().map(|c| c.entries.len()).unwrap_or(0))
+}
+
 fn add_character_to_session_inner(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -7773,12 +7890,22 @@ fn add_character_to_session_inner(
     }
     let content =
         fs::read_to_string(&path).map_err(|e| format!("Failed to read card file: {}", e))?;
-    let _card: serde_json::Value =
+    let card_value: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("Invalid card JSON: {}", e))?;
 
     // Get current config and add character
     let mut config_guard = state.config.lock().unwrap();
     if let Some(ref mut config) = *config_guard {
+        //  #82 世界书随卡：卡自带世界书时并入本世界设定集。放在入册之前
+        //  —— 失败即整个导入失败，不留「人已入册、书没进来」的半状态。
+        import_world_book_into_session(
+            &config.store,
+            &config.session,
+            cards_dir,
+            &character_id,
+            &card_value,
+        )?;
+
         // 名册项可能带着位置后缀，比较的是 id 本身。
         let already = config
             .characters
