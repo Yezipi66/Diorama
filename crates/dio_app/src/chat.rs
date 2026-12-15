@@ -5472,9 +5472,21 @@ where
             // acquire and a disk sync on every one of them.
             let mut visibility_verdicts: Vec<(String, String, &str)> = Vec::new();
             let trail = {
-                let stops = repo
-                    .scene_trail(&resolved.session, &target_character)
-                    .unwrap_or_default();
+                //  读取失败不等于「从未移动」：后者是合法状态（开局放置后
+                //  没动过，此刻即过去），前者是基础设施故障。这里与回声路径
+                //  （listening_trails 的 Err 分支）同一裁决 —— 警告后退回
+                //  「此刻」判据，让失败可诊断，而不是把它静默伪装成
+                //  「从未移动」。降级方向保持一致：不在这里改判「失忆」，
+                //  一次读抖动抹掉一个角色的全部记忆是更糟的失败。
+                let stops = match repo.scene_trail(&resolved.session, &target_character) {
+                    Ok(stops) => stops,
+                    Err(e) => {
+                        eprintln!(
+                            "⚠ 无法读取 {target_character} 的场景轨迹，本回合退回「此刻」判据: {e}"
+                        );
+                        Vec::new()
+                    }
+                };
                 let present = kernel
                     .position(&target_character)
                     .map(|p| p.scene_path())
@@ -7601,9 +7613,17 @@ where
                             //  now — not everybody's position, because the
                             //  speaker's scene is already on the turn.
                             let trail = {
-                                let stops = repo
-                                    .scene_trail(&resolved.session, character)
-                                    .unwrap_or_default();
+                                //  与主回复路径同一裁决：读取失败不是「从未移动」，
+                                //  警告后退回「此刻」判据，失败保持可诊断。
+                                let stops = match repo.scene_trail(&resolved.session, character) {
+                                    Ok(stops) => stops,
+                                    Err(e) => {
+                                        eprintln!(
+                                            "⚠ 无法读取 {character} 的场景轨迹，本份总结退回「此刻」判据: {e}"
+                                        );
+                                        Vec::new()
+                                    }
+                                };
                                 let present = kernel
                                     .position(character)
                                     .map(|p| p.scene_path())
