@@ -40,7 +40,7 @@
 
 set -uo pipefail
 
-REPO="${REPO:-/home/surfacepro7/Project/Diorama}"
+REPO="${REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 BATCH="${BATCH:-15}"           # rounds per process — must be < FIRST_INTERVAL (20)
 ROUNDS="${ROUNDS:-75}"         # total; 75 crosses 20 and lands near 70
 DB="${DB:-/tmp/rwcross.db}"
@@ -49,12 +49,12 @@ BIN="${BIN:-$REPO/target/debug/diorama}"
 # the last real run used live under ~/diorama_tests. A default that points
 # nowhere produces an empty character list, and a run with no character
 # never triggers the threshold, so it would "pass" while testing nothing.
-CARDS="${CARDS:-/home/surfacepro7/diorama_tests/test_cards}"
+CARDS="${CARDS:-$HOME/diorama_tests/test_cards}"
 SESSION="${SESSION:-RWCROSS}"
 CHAR="${CHAR:-char_00000113}"
-# ⭐ Named RP_USER, not USER. `USER` is the shell's login name here ("surfacepro7"),
+# ⭐ Named RP_USER, not USER. `USER` is the shell's login name here (e.g. "alice"),
 # and a character's id must carry an underscore namespace — the first run died on
-# `character id "surfacepro7" has no '_' namespace separator` after passing every
+# `character id "alice" has no '_' namespace separator` after passing every
 # other check. Exported shell variables silently outrank sensible defaults.
 RP_USER="${RP_USER:-user_00000001}"
 

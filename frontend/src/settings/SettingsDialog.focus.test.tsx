@@ -27,7 +27,7 @@ vi.mock("../api", () => ({
     Promise.resolve({
       cards_dir: "/cards",
       store: "/memory.db",
-      config_dir: "/home/surfacepro7/.config/diorama",
+      config_dir: "/home/user/.config/diorama",
       user_cards: [],
       characters: [],
     }),

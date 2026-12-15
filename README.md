@@ -4,7 +4,7 @@ Diorama 是一个本地优先的 AI 角色扮演（AI-RP）运行时：Rust 引�
 
 它不把角色扮演当作「一个模型 + 一段长提示词」，而是把一场戏拆成几条分工明确的模型通道：演员只管说话，导演决定谁开口，结算员维护客观世界，记录员替每个角色写记忆，另有通道负责生成角色卡和立绘。角色只能知道自己该知道的东西——看得见什么、听得见什么、记得什么，都由引擎按视角裁剪后再交给模型。
 
-> 状态：个人项目，持续开发中（v0.1.0）。数据全部存在本机 SQLite，模型走任意 OpenAI 兼容接口，密钥由用户自己配置。
+> 状态：个人项目，持续开发中，尚未正式发布（首个预发布计划为 v0.1.0-alpha）。数据全部存在本机 SQLite，模型走任意 OpenAI 兼容接口，密钥由用户自己配置。
 
 ---
 
@@ -221,43 +221,10 @@ cd frontend && npx tsc --noEmit && npm test   # 类型检查 + vitest（含 copy
 
 ```bash
 scripts/package-android.sh             # 调试签名，可直接装到手机
-scripts/package-android.sh --no-build  # 只改了打包逻辑时复用已有产物
 scripts/package-android.sh --release   # release 编译 + 发布证书签名
 ```
 
-需要 JDK 17、Android SDK（`platforms;android-36`、`build-tools;36.0.0`）与 NDK `27.3.13750724`。默认取 `~/.workbuddy/toolchains`，可用 `DIORAMA_ANDROID_TOOLS`（或逐项 `JAVA_HOME` / `ANDROID_HOME` / `NDK_HOME`）覆盖；已知坑写在 `scripts/lib/android-env.sh` 头部。产物在 `dist-android/`，发布包约 20 MB，调试包约 87 MB。
-
-**从调试包换到发布包，手机上必须先卸载**：签名者不同，系统会以 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒绝覆盖安装，卸载会清掉本地数据。
-
-#### 发布证书
-
-证书与口令不在仓库里，只在 `~/.diorama-signing/`（可用 `DIORAMA_SIGNING_DIR` 改位置）。`credentials.txt` 四个键：
-
-| 键 | 含义 |
-| --- | --- |
-| `keystore` | `.jks` 的绝对路径 |
-| `storePassword` | 密钥库口令 |
-| `keyAlias` | 密钥别名（本仓库为 `diorama`） |
-| `keyPassword` | 私钥口令 |
-
-打包脚本据此生成 `gen/android/keystore.properties`（已被 `.gitignore` 排除）。缺凭据时 `--release` 直接失败，不产出「看着像发布包」的未签名包。
-
-当前证书指纹（`keytool -list -v -keystore <jks> | grep SHA256` 可复核）：
-
-```
-AE:B2:80:9B:41:C3:EA:06:A4:0C:9F:62:6F:68:63:2F:41:0A:0B:7A:17:89:C0:88:FA:B7:29:B8:62:29:E0:5B
-```
-
-**证书只能备份，不能重新生成。** 应用身份是「包名 + 证书指纹」，证书丢失后用户只能卸载重装。`diorama-release.jks` 与 `credentials.txt` 需离线备份两份、放在不同介质上。
-
-CI 使用的四个仓库 secret：
-
-```
-ANDROID_KEYSTORE_BASE64    base64 -w0 <jks>
-ANDROID_STORE_PASSWORD     storePassword
-ANDROID_KEY_ALIAS          keyAlias
-ANDROID_KEY_PASSWORD       keyPassword
-```
+工具链、发布证书与 CI secret 见 [`docs/android-release.md`](docs/android-release.md)。
 
 ---
 
@@ -266,7 +233,8 @@ ANDROID_KEY_PASSWORD       keyPassword
 - `docs/design/` —— 设计文档
 - `docs/FRONTEND-COPY-STANDARD.md` —— 界面文案规范
 - `docs/research/` —— 调研与评估
-- `.hermes/plans/` —— 功能计划
+- `docs/CLUSTER-DESIGN.md` —— 场景聚类与听觉范围设计
+- `docs/android-release.md` —— 安卓打包与签名
 
 ## License
 

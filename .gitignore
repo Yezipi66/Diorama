@@ -114,3 +114,11 @@ keystore.properties
 /frontend/src-tauri/gen/android/buildSrc/build/
 /frontend/src-tauri/gen/android/buildSrc/.gradle/
 /frontend/src-tauri/gen/android/app/src/main/jniLibs/
+
+# 内部过程文档：仅本地保留，不入库
+/docs/review/
+/docs/archive/
+/docs/SLICE-1-PLAN.md
+/docs/frontend-design-final.json
+/docs/design/*.html
+/.hermes/
