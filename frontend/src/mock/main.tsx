@@ -78,8 +78,8 @@ const COMMANDS: Record<string, () => unknown> = {
   list_character_portrait_versions: () => [],
   delete_character_portrait_version: () => {},
   get_startup_info: () => ({
-    cards_dir: "/home/surfacepro7/.local/share/diorama/cards",
-    store: "/home/surfacepro7/.local/share/diorama/memory.db",
+    cards_dir: "/home/user/.local/share/diorama/cards",
+    store: "/home/user/.local/share/diorama/memory.db",
     user_cards: [{ character_id: "user_00000002", name: "旅人", species: "人类", active: true }],
     characters: [
       { character_id: "char_00000003", name: "鬼差", species: "亡魂", active: true },

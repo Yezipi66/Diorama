@@ -33,11 +33,11 @@
 
 set -uo pipefail
 
-REPO="${REPO:-/home/surfacepro7/Project/Diorama}"
+REPO="${REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 BIN="${BIN:-$REPO/target/debug/diorama}"
 ROUNDS="${ROUNDS:-8}"          # small on purpose; every run is a boundary run
 RUNS="${RUNS:-5}"
-CARDS="${CARDS:-/home/surfacepro7/diorama_tests/test_cards}"
+CARDS="${CARDS:-$HOME/diorama_tests/test_cards}"
 CHAR="${CHAR:-char_00000113}"
 WORK="${WORK:-/tmp/boundary}"
 
