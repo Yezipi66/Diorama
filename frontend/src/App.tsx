@@ -262,6 +262,8 @@ export default function App() {
 
   /** 本世界的全部角色与四层位置（`get_session_roster`，#72 在场判定用）。 */
   const [placements, setPlacements] = useState<SessionRosterEntryDto[]>([]);
+  /** 名册版本：角色管理里手动改了位置或健康状态后加一，侧栏的场景树与在场信息据此重读。 */
+  const [rosterVersion, setRosterVersion] = useState(0);
   /** 最近被选中说话的角色（在场 strip 的放大位）。 */
   const [lastSpeaker, setLastSpeaker] = useState<string | null>(null);
 
@@ -276,6 +278,8 @@ export default function App() {
   });
   useTauriEvent<ChatOutputEvent>("chat-output", () => {
     setEmotionVersion((v) => v + 1);
+    // 回合末结算可能移动角色、改健康状态：侧栏的名册一并重读。
+    setRosterVersion((v) => v + 1);
     setGenerating(false);
   });
 
@@ -298,7 +302,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [sessionId]);
+  }, [sessionId, rosterVersion]);
 
   // 世界名：从会话列表里按 id 查。查不到就不显示 —— 不拿会话 id 冒充世界名。
   useEffect(() => {
@@ -568,6 +572,7 @@ export default function App() {
               onSelect={setCharacterManagerSelected}
               initialProposalsOpen={characterManagerProposalsOpen}
               initialAction={characterManagerAction}
+              onRosterChanged={() => setRosterVersion((v) => v + 1)}
               onClose={() => {
                 setCharacterManagerAction(null);
                 setCharacterManagerOpen(false);

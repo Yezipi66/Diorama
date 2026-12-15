@@ -45,6 +45,8 @@ export const MANAGER_TOKENS_CSS = `
    尺寸默认 5px/10px、11px 字，个别场景可由调用方用内联样式覆盖。 */
 .cm-btn-page {
   display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   align-items: center;
   justify-content: center;
   gap: 6px;

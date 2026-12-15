@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { MANAGER_TOKENS_CSS } from "./managerTokens";
 import { Edit2, ImagePlus, Palette, Save, Settings, Sparkles, Upload, User, UserPlus, Download } from "lucide-react";
 import { CharExchange } from "./CharExchange";
@@ -133,6 +134,8 @@ export interface CharacterManagerProps {
    * 改状态的命令写的是正在进行的那个世界，放开修改会把改动写错地方。
    */
   readOnlyState?: boolean;
+  /** 名册（位置、健康等运行时状态）重读之后调用，供侧栏的场景树与在场信息同步刷新。 */
+  onRosterChanged?: () => void;
 }
 
 // ── CSS 变量（shadcn token + 本页局部 class）─────────────────────────────
@@ -261,7 +264,9 @@ function readFieldValue(card: CharacterCardData, field: (typeof CARD_FIELDS)[num
   return field.read(card);
 }
 
-export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false, initialAction = null, readOnlyState = false }: CharacterManagerProps) {
+export function CharacterManager({ sessionId, onClose, selectedId, onSelect, initialProposalsOpen = false, initialAction = null, readOnlyState = false, onRosterChanged }: CharacterManagerProps) {
+  const onRosterChangedRef = useRef(onRosterChanged);
+  onRosterChangedRef.current = onRosterChanged;
   /** 只读时改状态的动作一律退回并说明原因。 */
   function stateAction<F extends (...args: never[]) => unknown>(fn: F): F {
     if (!readOnlyState) return fn;
@@ -595,6 +600,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
       setRoster(rows ?? []);
       setRosterError(null);
       setRosterLoaded(true);
+      onRosterChangedRef.current?.();
     } catch (e) {
       setRoster([]);
       setRosterError(String(e));
@@ -1105,12 +1111,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
         <header className="flex items-center gap-2 px-4 border-b sm:gap-3" style={{ height: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}>
           <button
             onClick={() => (view === "exchange" ? requestView("library") : requestClose())}
-            className="rounded-md transition-colors"
+            className="shrink-0 whitespace-nowrap rounded-md transition-colors"
             style={{ padding: "4px 10px", border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--muted-foreground)", fontSize: 11 }}
           >
             ← {view === "exchange" ? "角色管理" : "返回"}
           </button>
-          <span className="cm-page-title">
+          <span className="cm-page-title shrink-0">
             {view === "exchange" ? "角色包管理" : "角色管理"}
           </span>
           {listDrawer.phone && view === "library" && (
@@ -1120,7 +1126,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               onClick={listDrawer.toggle}
             />
           )}
-          {notice && <span className="truncate" style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
+          {notice && <span className="min-w-0 truncate" style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted-foreground)" }}>{notice}</span>}
         </header>
 
         {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}
@@ -1418,8 +1424,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     <div
                       data-slot="detail-portrait"
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-0"
+                      className="pointer-events-none absolute inset-x-0 top-0"
                       style={{
+                        // 软键盘弹起时整页会让出 `--ime-bottom`，字段区随之变矮；立绘层向下
+                        // 多伸出同样的高度，尺寸与位置保持键盘弹起前的样子，被键盘盖住的部分
+                        // 由外层 overflow 裁掉，立绘不随键盘上移。
+                        bottom: "calc(0px - var(--ime-bottom))",
                         backgroundImage: `url("${detailPortraitUrl}")`,
                         backgroundSize: "contain",
                         backgroundPosition: "right bottom",
@@ -1600,7 +1610,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
       )}
 
       {/* 自动车卡：意图表单（固定浮层，不改现有布局） */}
-      {genFormOpen && (
+      {genFormOpen && createPortal(
         <div
           style={{
             position: "fixed",
@@ -1759,10 +1769,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             </div>
           </div>
         </div>
-      )}
+      , document.body)}
 
       {/* 车卡提案审批面板（固定浮层；提案不落盘，同意才发号） */}
-      {proposalPanelOpen && cardsDir && (
+      {proposalPanelOpen && cardsDir && createPortal(
         <div
           style={{
             position: "fixed",
@@ -1800,7 +1810,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             />
           </div>
         </div>
-      )}
+      , document.body)}
 
       {/* 列表抽屉的遮罩与「收起」：只在手机上、且抽屉开着时存在。 */}
       <ManagerListChrome
@@ -2468,12 +2478,12 @@ function CardTab({
         >
           <div className="cm-row" style={{ alignItems: "flex-start" }}>
             <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: 72, paddingTop: 4 }}>开场设定</span>
-            <div className="flex flex-1 flex-col gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             {COLD_PROSE.map(({ path, sub, hint }) => {
               const f = CARD_FIELDS.find((x) => x.path === path)!;
               const current = editing ? (fieldValues[path] ?? readFieldValue(card, f)) : readFieldValue(card, f);
               return (
-                <div key={path} className="flex items-start gap-2">
+                <div key={path} className="flex min-w-0 items-start gap-2">
                   <span
                     title={hint}
                     style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", width: 56, flexShrink: 0, paddingTop: 5 }}
@@ -2495,11 +2505,11 @@ function CardTab({
                       }}
                       rows={1}
                       placeholder={hint}
-                      className={`cm-input flex-1${(fieldValues[path] ?? "") !== readFieldValue(card, f) ? " is-changed" : ""}`}
-                      style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--font-serif)" }}
+                      className={`cm-input min-w-0 flex-1${(fieldValues[path] ?? "") !== readFieldValue(card, f) ? " is-changed" : ""}`}
+                      style={{ padding: "5px 8px", fontSize: 12, fontFamily: "var(--font-serif)", boxSizing: "border-box" }}
                     />
                   ) : (
-                    <span className="flex-1" style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}>
+                    <span className="min-w-0 flex-1 break-words" style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}>
                       {current || DASH}
                     </span>
                   )}

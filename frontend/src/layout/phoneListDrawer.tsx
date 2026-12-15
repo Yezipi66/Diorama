@@ -60,7 +60,7 @@ export function ManagerListToggle({
       aria-label={`打开${label}`}
       aria-expanded={expanded}
       onClick={onClick}
-      className="rounded-md border px-2.5 py-1 text-xs"
+      className="shrink-0 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs"
       style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--muted-foreground)" }}
     >
       {label}
