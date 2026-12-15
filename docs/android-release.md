@@ -10,7 +10,7 @@ scripts/package-android.sh --release   # release 编译 + 发布证书签名
 
 需要 JDK 17、Android SDK（`platforms;android-36`、`build-tools;36.0.0`）与 NDK `27.3.13750724`。默认取 `~/.workbuddy/toolchains`，可用 `DIORAMA_ANDROID_TOOLS`（或逐项 `JAVA_HOME` / `ANDROID_HOME` / `NDK_HOME`）覆盖；已知坑写在 `scripts/lib/android-env.sh` 头部。产物在 `dist-android/`，发布包约 20 MB，调试包约 87 MB。
 
-**从调试包换到发布包，手机上必须先卸载**：签名者不同，系统会以 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒绝覆盖安装，卸载会清掉本地数据。
+**从调试包切换到发布包前，先在手机上卸载调试包**：两者签名者不同，系统以 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 拒绝覆盖安装；卸载会清除本地数据。
 
 ## 发布证书
 
@@ -31,7 +31,7 @@ scripts/package-android.sh --release   # release 编译 + 发布证书签名
 AE:B2:80:9B:41:C3:EA:06:A4:0C:9F:62:6F:68:63:2F:41:0A:0B:7A:17:89:C0:88:FA:B7:29:B8:62:29:E0:5B
 ```
 
-**证书只能备份，不能重新生成。** 应用身份是「包名 + 证书指纹」，证书丢失后用户只能卸载重装。`diorama-release.jks` 与 `credentials.txt` 需离线备份两份、放在不同介质上。
+**证书只可备份，无法重新生成。** 应用身份由「包名 + 证书指纹」确定，证书丢失后用户只能卸载重装。`diorama-release.jks` 与 `credentials.txt` 需离线备份两份、放在不同介质上。
 
 CI 使用的四个仓库 secret：
 
