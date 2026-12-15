@@ -141,7 +141,7 @@ export function TurnGroup({
                   <NarrativeMessage
                     text={m.text}
                     messageId={m.id}
-                    typewriter={m.id.startsWith("live_")}
+                    typewriter={m.id.startsWith("live_") && !m.alreadyStreamed}
                     characterName={m.characterName ?? null}
                     speakerId={speakerId}
                     position={speakerId ? positions?.[speakerId] ?? null : null}

@@ -36,6 +36,7 @@
 //! character action never creates a per-character State LLM proposal job.
 
 use dio_core::card_field::{MACHINE_MAX_LIST_ELEMENTS, MACHINE_MAX_VALUE_CHARS};
+use dio_core::expression::STANDARD_EXPRESSION_LABELS;
 use dio_core::memory::ActiveMemoryHeadSource;
 use dio_core::projection::{core_summary, render_cold_start_text};
 use dio_core::scope::EvolvedField;
@@ -1006,15 +1007,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
             vec![
                 ParamSpec {
                     name: "emotional_state",
-                    // The cap is enforced, so the description has to say the
-                    // same thing the cap enforces. A tool that says "write how
-                    // you feel" and then refuses a paragraph teaches the model
-                    // that the tool is unreliable, and it will try again the
-                    // same way.
-                    description: "你此刻的心情，几个词或一句话，用你自己的话（例如：隐忍 / 悲恸 / 如释重负）； \
-                                  不要把你说过的台词写进来 / your present mood in a few words — \
-                                  not the line you just said"
-                        .into(),
+                    description: format!("你此刻的心情，写成「标准情绪标签：补充」的短值；标签从下列 28 种选择：{}。补充可留空。例如：anger：被误会后仍压着火 / joy：终于重逢。旧文本仍可原样兼容", STANDARD_EXPRESSION_LABELS.join("、")),
                     required: true,
                     kind: ParamKind::String,
                 },

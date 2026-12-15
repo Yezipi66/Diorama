@@ -83,6 +83,43 @@ fn empty_fixture_reserves_without_faking() {
     assert!(ext.profile_image_ref.is_none());
     assert!(ext.tts_profile_ref.is_none());
     assert!(ext.custom_modules.is_empty());
+    assert!(ext.import_source_card.is_none());
+    assert!(ext.expression_refs.is_empty());
+}
+
+#[test]
+fn expression_extensions_roundtrip_without_losing_the_import_source() {
+    let source = serde_json::json!({
+        "extensions": {
+            "import_source_card": {
+                "spec": "chara_card_v3",
+                "data": { "name": "Aya", "future_field": [1, 2, 3] }
+            },
+            "expression_refs": {
+                "neutral": "assets/aya/neutral.png",
+                "joy": "assets/aya/shared-positive.png",
+                "amusement": "assets/aya/shared-positive.png"
+            }
+        }
+    });
+    let mut card = parse(ENABLED);
+    card.extensions.import_source_card = source["extensions"]["import_source_card"].clone().into();
+    card.extensions.expression_refs = serde_json::from_value(
+        source["extensions"]["expression_refs"].clone(),
+    )
+    .expect("expression refs");
+
+    let serialized = serde_json::to_value(&card).expect("serialize");
+    assert_eq!(
+        serialized["extensions"]["import_source_card"],
+        source["extensions"]["import_source_card"]
+    );
+    assert_eq!(
+        serialized["extensions"]["expression_refs"],
+        source["extensions"]["expression_refs"]
+    );
+    let reparsed: CharacterCard = serde_json::from_value(serialized).expect("reparse");
+    assert_eq!(reparsed, card);
 }
 
 #[test]

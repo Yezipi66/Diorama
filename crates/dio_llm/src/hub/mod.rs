@@ -344,7 +344,8 @@ pub fn chat_retry_advice(err: &ChatModelError) -> Retry {
         ChatModelError::NotConfigured
         | ChatModelError::MalformedReply(_)
         | ChatModelError::EmptyReply
-        | ChatModelError::ReasoningOnly => Retry::Never,
+        | ChatModelError::ReasoningOnly
+        | ChatModelError::Cancelled => Retry::Never,
     }
 }
 
@@ -771,7 +772,20 @@ impl Hub {
         &self,
         role: &Role,
     ) -> Result<Metered<crate::backend::http::HttpWriteModel>, HubError> {
-        let config = self.resolve(role)?.to_http_write_config();
+        self.http_write_model_with(role, None)
+    }
+
+    /// Build a write model with optional per-lane sampling settings.
+    #[cfg(feature = "llm-http")]
+    pub fn http_write_model_with(
+        &self,
+        role: &Role,
+        options: Option<crate::backend::http_chat::ChatRequestOptions>,
+    ) -> Result<Metered<crate::backend::http::HttpWriteModel>, HubError> {
+        let mut config = self.resolve(role)?.to_http_write_config();
+        if let Some(options) = options {
+            config = config.with_sampling(options.temperature, options.top_p, options.max_tokens);
+        }
         let inner = crate::backend::http::HttpWriteModel::new(config).map_err(|e| {
             HubError::InvalidConfig {
                 role: role.to_string(),
@@ -793,7 +807,24 @@ impl Hub {
         role: &Role,
         thinking: crate::backend::http_chat::ThinkingPolicy,
     ) -> Result<Metered<crate::backend::http_chat::HttpChatModel>, HubError> {
-        let config = self.resolve(role)?.to_http_chat_config(thinking);
+        self.http_chat_model_with(role, thinking, None)
+    }
+
+    /// Build a chat model with optional sampling and stream policy.
+    #[cfg(feature = "llm-http")]
+    pub fn http_chat_model_with(
+        &self,
+        role: &Role,
+        thinking: crate::backend::http_chat::ThinkingPolicy,
+        request_options: Option<crate::backend::http_chat::ChatRequestOptions>,
+    ) -> Result<Metered<crate::backend::http_chat::HttpChatModel>, HubError> {
+        let mut config = self.resolve(role)?.to_http_chat_config(thinking);
+        if let Some(options) = request_options {
+            config.temperature = options.temperature;
+            config.top_p = options.top_p;
+            config.max_tokens = options.max_tokens;
+            config.streaming = options.streaming;
+        }
         let inner = crate::backend::http_chat::HttpChatModel::new(config).map_err(|e| {
             HubError::InvalidConfig {
                 role: role.to_string(),

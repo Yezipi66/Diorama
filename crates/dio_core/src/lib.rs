@@ -134,6 +134,7 @@ pub mod character_card;
 pub mod cluster;
 pub mod composer;
 pub mod divergence;
+pub mod expression;
 pub mod memory;
 pub mod paths;
 pub mod placeholder;

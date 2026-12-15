@@ -163,6 +163,20 @@ export async function getCharacterAvatar(characterId: string): Promise<string | 
  * 聊天气泡、左栏、角色列表都用它，保证每个面都显示同一张取景好的头像。
  * 没有头像 ref 时返回空串。
  */
+export async function getCharacterExpression(characterId: string, emotionalState?: string): Promise<string> {
+  return invoke<string>("get_character_expression", { characterId, emotionalState: emotionalState ?? null });
+}
+
+/** 保存标准标签 → 图片（data URL）映射；空映射清空回退。 */
+/** 某角色现有表情映射：标准标签 → 图片 data URL。 */
+export async function getCharacterExpressions(characterId: string): Promise<Record<string, string>> {
+  return invoke("get_character_expressions", { characterId });
+}
+
+export async function saveCharacterExpressions(characterId: string, images: Record<string, string>): Promise<void> {
+  return invoke<void>("save_character_expressions", { characterId, images });
+}
+
 export async function getCharacterAvatarSquare(characterId: string): Promise<string> {
   return invoke<string>("get_character_avatar_square", { characterId });
 }
@@ -1188,6 +1202,14 @@ export interface AppSettingsDto {
   director_retry_delay_ms: number;
   state_retry_delay_ms: number;
   chat_thinking: boolean;
+  chat_streaming?: boolean;
+  chat_temperature?: number | null;
+  chat_top_p?: number | null;
+  chat_max_tokens?: number | null;
+  write_sampling?: LaneSamplingDto;
+  director_sampling?: LaneSamplingDto;
+  state_sampling?: LaneSamplingDto;
+  card_sampling?: LaneSamplingDto;
   /** 角色卡一路（AI 生成角色、AI 建世界、选角）是否思考。 */
   card_thinking?: boolean;
   /**
@@ -1326,6 +1348,8 @@ export interface LaneBindingDto {
   model: string;
   /** `null` = 不写超时，用后端默认。 */
   timeout_secs: number | null;
+  /** 文字通道采样；立绘一路不发送。 */
+  sampling?: LaneSamplingDto;
 }
 
 /** 「保存连接配置」交出去的一张端点卡片。 */
@@ -1339,6 +1363,13 @@ export interface EndpointSubmissionDto {
   kind: EndpointKind;
 }
 
+/** 一条文字通道的采样参数；null = 不发送该字段。 */
+export interface LaneSamplingDto {
+  temperature?: number | null;
+  top_p?: number | null;
+  max_tokens?: number | null;
+}
+
 export interface RoutingPayloadDto {
   /** 交上来的清单**就是**保存后的清单：没交的端点会被删掉。 */
   endpoints: EndpointSubmissionDto[];
@@ -1346,6 +1377,11 @@ export interface RoutingPayloadDto {
   lanes: LaneBindingDto[];
   /** 省略 = 不改对话思考开关。 */
   chat_thinking?: boolean;
+  /** 省略 = 不改对话流式开关。 */
+  chat_streaming?: boolean;
+  chat_temperature?: number | null;
+  chat_top_p?: number | null;
+  chat_max_tokens?: number | null;
   /** 省略 = 不改角色卡思考开关。 */
   card_thinking?: boolean;
   /**
@@ -1935,6 +1971,21 @@ export async function listCharPackages(folder: string): Promise<CharPackageEntry
 }
 
 /** 批量导入：逐个串行发号，单文件失败不影响其余，每份回执独立。 */
+/** 外部角色卡（JSON/PNG/APNG/charx）先解析成待确认提案。 */
+export async function stageExternalCharacterImport(path: string): Promise<CardProposalDto> {
+  return invoke<CardProposalDto>("stage_external_character_import", { path });
+}
+
+/**
+ * #82：用卡模型把一张已暂存的导入提案精修成本地结构化字段。
+ *
+ * 分段请求、逐段重试；任何一段整体失败时后端不写盘，机械结果原样保留，
+ * 提案照旧可以人工确认。`callId` 用于等待弹窗的取消。
+ */
+export async function refineImportProposal(proposalId: string, callId?: string): Promise<CardProposalDto> {
+  return invoke<CardProposalDto>("refine_import_proposal", { proposalId, callId: callId ?? null });
+}
+
 export async function importCharacterChars(paths: string[]): Promise<CharImportRow[]> {
   return invoke<CharImportRow[]>("import_character_chars", { paths });
 }

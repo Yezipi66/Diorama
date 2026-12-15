@@ -2,6 +2,7 @@ import { BookOpen, ChevronDown, ChevronRight, Layers, Map as MapIcon, Users, Use
 import { useEffect, useState } from "react";
 import {
   getCharacterAvatar,
+  getCharacterRuntimeState,
   getWorldLorebook,
   type SessionRosterEntryDto,
   type WorldChapterInputDto,
@@ -11,7 +12,8 @@ import { judgePresence, type Placement } from "./presence";
 import { projectSceneTree, SceneTreeList } from "./sceneTree";
 import { CONTENT_TEXT } from "./textTokens";
 import { resolveThemeColor } from "./themeColor";
-import { useSquareAvatar } from "../character/useSquareAvatar";
+import { useSquareAvatar, useExpressionAvatar } from "../character/useSquareAvatar";
+import { useTauriEvent } from "../hooks/useTauriEvent";
 import {
   filterRoster,
   healthLampClass,
@@ -266,7 +268,7 @@ export function LeftPanel({
         placements={placements}
         presence={
           placements && placements.length > 0 ? (
-            <PresenceStrip placements={placements} speakerId={speakerId} onSelect={onSelectCharacter} />
+            <PresenceStrip placements={placements} speakerId={speakerId} sessionId={sessionId} onSelect={onSelectCharacter} />
           ) : undefined
         }
         cast={castList}
@@ -468,10 +470,12 @@ function toPlacement(entry: SessionRosterEntryDto): Placement {
 function PresenceStrip({
   placements,
   speakerId = null,
+  sessionId,
   onSelect,
 }: {
   placements: SessionRosterEntryDto[];
   speakerId?: string | null;
+  sessionId?: string | null;
   /** 点头像进这个角色的管理页（与角色库行同一个入口）。 */
   onSelect?: (id: string) => void;
 }) {
@@ -558,6 +562,7 @@ function PresenceStrip({
               characterId={entry.character_id}
               name={entry.name ?? entry.character_id}
               size={size}
+              sessionId={sessionId}
             />
           </div>
           {entry.name ? (
@@ -579,12 +584,30 @@ function PresenceAvatar({
   characterId,
   name,
   size,
+  sessionId,
 }: {
   characterId: string;
   name: string;
   size: number;
+  sessionId?: string | null;
 }) {
-  const src = useSquareAvatar(characterId);
+  const [emotion, setEmotion] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (!sessionId) { setEmotion(null); return; }
+    void getCharacterRuntimeState(sessionId, characterId).then((s) => { if (alive) setEmotion(s.emotional_state); }).catch(() => {});
+    return () => { alive = false; };
+  }, [characterId, sessionId]);
+  // 一条回复落地后重读情绪：工具写的情绪在回复落库时才生效。
+  useTauriEvent("chat-output", () => {
+    if (!sessionId) return;
+    void getCharacterRuntimeState(sessionId, characterId)
+      .then((state) => setEmotion(state.emotional_state))
+      .catch(() => {});
+  });
+  const base = useSquareAvatar(characterId);
+  const expressive = useExpressionAvatar(characterId, emotion);
+  const src = expressive ?? base;
   if (!src) return <>{name.slice(0, 1)}</>;
   return (
     <img

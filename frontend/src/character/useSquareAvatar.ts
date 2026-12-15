@@ -1,5 +1,93 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { getCharacterAvatarSquare } from "../api";
+import { getCharacterAvatarSquare, getCharacterExpression } from "../api";
+
+/** 表情图片缓存按「角色 + 当前情绪文本」分开：情绪会随每轮变化。 */
+const expressionCache = new Map<string, string | null>();
+const expressionInflight = new Map<string, Promise<string | null>>();
+let expressionVersion = 0;
+
+function expressionKey(characterId: string, emotionalState?: string | null): string {
+  return `${characterId}\u0000${emotionalState ?? ""}`;
+}
+
+function loadExpression(characterId: string, emotionalState?: string | null): Promise<string | null> {
+  const key = expressionKey(characterId, emotionalState);
+  const cached = expressionCache.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const pending = expressionInflight.get(key);
+  if (pending) return pending;
+  const request = getCharacterExpression(characterId, emotionalState ?? undefined)
+    .then((value) => {
+      const normalized = normalize(value);
+      expressionCache.set(key, normalized);
+      return normalized;
+    })
+    .catch(() => {
+      // 失败不冻结成永久空值；下次展示可以重试，当前界面仍回落到普通头像。
+      return null;
+    })
+    .finally(() => expressionInflight.delete(key));
+  expressionInflight.set(key, request);
+  return request;
+}
+
+/** 单角色当前情绪头像；无映射时由调用方回落到方形头像。 */
+export function useExpressionAvatar(
+  characterId: string | null | undefined,
+  emotionalState?: string | null,
+): string | null {
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  const key = characterId ? expressionKey(characterId, emotionalState) : "";
+  const [url, setUrl] = useState<string | null>(() =>
+    key ? (expressionCache.get(key) ?? null) : null,
+  );
+  useEffect(() => {
+    if (!characterId) {
+      setUrl(null);
+      return;
+    }
+    const cached = expressionCache.get(key);
+    if (cached !== undefined) {
+      setUrl(cached);
+      return;
+    }
+    let alive = true;
+    void loadExpression(characterId, emotionalState).then((value) => {
+      if (alive) setUrl(value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [characterId, emotionalState ?? "", key, version]);
+  return url;
+}
+
+/** 一批角色当前情绪头像；只返回有表情图的角色，其余继续用普通头像。 */
+export function useExpressionAvatarMap(states: Record<string, string | null>): Record<string, string> {
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  const key = JSON.stringify(states);
+  const [map, setMap] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const results = await Promise.all(
+        Object.entries(states).map(async ([id, emotion]) =>
+          [id, await loadExpression(id, emotion)] as const,
+        ),
+      );
+      if (!alive) return;
+      const next: Record<string, string> = {};
+      for (const [id, url] of results) {
+        if (url) next[id] = url;
+      }
+      setMap(next);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [key, version]);
+  return map;
+}
 
 // 取景好的 1:1 头像来自角色卡目录（`extensions.avatar_ref`）。这里做一次
 // 进程级缓存：同一角色在列表、聊天、左栏各处反复读，只 invoke 一次。
@@ -17,7 +105,7 @@ function subscribe(fn: () => void): () => void {
   };
 }
 function getVersion(): number {
-  return cacheVersion;
+  return cacheVersion + expressionVersion;
 }
 
 function normalize(url: string | null): string | null {
@@ -27,6 +115,13 @@ function normalize(url: string | null): string | null {
 /** 头像落盘 / 清除后调它：清掉该角色的缓存并让所有在读的组件重取一次。 */
 export function invalidateSquareAvatar(characterId: string): void {
   squareAvatarCache.delete(characterId);
+  for (const key of Array.from(expressionCache.keys())) {
+    if (key.startsWith(`${characterId}\u0000`)) expressionCache.delete(key);
+  }
+  for (const key of Array.from(expressionInflight.keys())) {
+    if (key.startsWith(`${characterId}\u0000`)) expressionInflight.delete(key);
+  }
+  expressionVersion += 1;
   cacheVersion += 1;
   for (const fn of listeners) fn();
 }

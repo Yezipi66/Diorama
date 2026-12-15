@@ -72,6 +72,8 @@ pub mod cards;
 /// remain the editing source, and this is the path a character takes to somebody
 /// else. The id never travels; it is minted on arrival.
 pub mod char_exchange;
+/// Mechanical Character Card V1/V2/V3 interchange parsing (JSON, PNG and charx).
+pub mod char_interop;
 pub mod chat;
 /// One conversation, driven inside this process: no child, no pipes, no
 /// per-conversation environment. The engine loop is unchanged — this is its
@@ -105,6 +107,7 @@ pub mod extract;
 pub mod base64;
 /// 图片输入：这次请求带哪些图、怎么读成可发送的样子。
 pub mod image_input;
+pub mod import_refine;
 pub mod instance_edit;
 pub mod interrupt;
 pub mod judge;

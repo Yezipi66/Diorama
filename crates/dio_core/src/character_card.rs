@@ -26,6 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::expression::EmotionImageMap;
 use crate::session::ids::CharacterId;
 
 /// The `schema_version` a newly written card declares.
@@ -363,6 +364,20 @@ pub struct Extensions {
     /// (`{x, y, size}`), stored verbatim from the crop editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_crop: Option<serde_json::Value>,
+    /// The untouched source card supplied by a generic importer.
+    ///
+    /// This is intentionally format-neutral JSON: imported card dialects are
+    /// not part of the core schema, and retaining the original avoids losing
+    /// fields that the normalized card does not model. Older cards have `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_source_card: Option<serde_json::Value>,
+    /// Standard expression label → image reference. Empty on older cards.
+    ///
+    /// Only references are stored here; image bytes and rendering policy live
+    /// outside the card. Lookup and neutral fallback are provided by
+    /// [`crate::expression`].
+    #[serde(default)]
+    pub expression_refs: EmotionImageMap,
 }
 
 fn presence(o: &Option<String>) -> &'static str {

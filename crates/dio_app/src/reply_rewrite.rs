@@ -293,7 +293,7 @@ pub fn generate_with_settings(
 ) -> Result<Vec<String>, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_chat_model(&dio_llm::Role::chat(), dio_llm::ThinkingPolicy::Off)
+        .http_chat_model_with(&dio_llm::Role::chat(), dio_llm::ThinkingPolicy::Off, Some(settings.chat_request_options()))
         .map_err(|e| e.to_string())?;
     generate(&model, ctx, want)
 }

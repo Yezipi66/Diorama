@@ -27,7 +27,7 @@ import type { ChapterDto } from "../api";
 import { rosterName } from "../utils/roster";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
-import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
+import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, ChatStreamEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
  * 中间叙事流：分组消息 + 输入框。
@@ -112,6 +112,9 @@ export function NarrativeStream({
       event.speaker_id ?? null,
       event.scene,
     );
+  });
+  useTauriEvent<ChatStreamEvent>("chat-stream", (event) => {
+    stream.appendStream(event.character_id, event.character_name, event.text, event.reset);
   });
   useTauriEvent<SpeakerChangeEvent>("speaker-change", (event) => {
     stream.setSpeaker(event.character_id);

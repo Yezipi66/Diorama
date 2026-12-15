@@ -224,20 +224,25 @@ export function useNarrativeStream(
     ) => {
       nextIdRef.current += 1;
       const id = `live_${nextIdRef.current}`;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id,
-          turn_id: turnId ?? undefined,
-          role: "character",
-          text,
-          character_id: speakerId,
-          characterName,
-          // 空串当没有：没有地点就不参与换场判断。
-          scene: scene ? scene : undefined,
-          timestamp: Date.now(),
-        },
-      ]);
+      setMessages((prev) => {
+        const hadStreaming = speakerId != null && prev.some(
+          (m) => m.streaming && m.character_id === speakerId,
+        );
+        return [
+          ...prev.filter((m) => !m.streaming),
+          {
+            id,
+            turn_id: turnId ?? undefined,
+            role: "character" as const,
+            text,
+            character_id: speakerId,
+            characterName,
+            scene: scene ? scene : undefined,
+            timestamp: Date.now(),
+            alreadyStreamed: hadStreaming || undefined,
+          },
+        ];
+      });
       // 该角色说完了，思考点清除。按 speaker_id 对齐 —— 名字不带 id 后缀，
       // 从名字解析 id 会落空，悬挂的思考点就永远不清。
       setTypingCharacterId((current) => {
@@ -247,6 +252,37 @@ export function useNarrativeStream(
           return null;
         }
         return current;
+      });
+    },
+    [],
+  );
+
+  /** 收到一段 SSE 增量：同一角色追加到临时消息，reset 丢弃半句。 */
+  const appendStream = useCallback(
+    (characterId: string, characterName: string, text: string, reset: boolean) => {
+      if (reset) {
+        setMessages((prev) => prev.filter((m) => !m.streaming));
+        return;
+      }
+      if (!characterId || !text) return;
+      setTypingCharacterId((current) => current ?? characterId);
+      setMessages((prev) => {
+        const existing = prev.find((m) => m.streaming && m.character_id === characterId);
+        if (existing) {
+          return prev.map((m) => (m === existing ? { ...m, text: m.text + text } : m));
+        }
+        return [
+          ...prev.filter((m) => !m.streaming),
+          {
+            id: `stream_${characterId}`,
+            role: "character" as const,
+            text,
+            character_id: characterId,
+            characterName,
+            timestamp: Date.now(),
+            streaming: true,
+          },
+        ];
       });
     },
     [],
@@ -278,6 +314,7 @@ export function useNarrativeStream(
   // `speaker-change` 是空的，从它推会闪；`chat-output` 也判不出轮末。
   const setBusy = useCallback((busy: boolean) => {
     setGenerating(busy);
+    if (!busy) setMessages((prev) => prev.filter((m) => !m.streaming));
   }, []);
 
   // ── 运行时状态行（chat-note 事件）──
@@ -488,6 +525,7 @@ export function useNarrativeStream(
     noSession,
     reload,
     appendOutput,
+    appendStream,
     appendNote,
     setSpeaker,
     setPhase,

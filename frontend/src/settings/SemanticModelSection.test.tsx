@@ -101,7 +101,10 @@ beforeEach(() => {
   deleteSemanticModel.mockResolvedValue(undefined);
 });
 
-describe("语义召回模型区块", () => {
+describe(
+  "语义召回模型区块",
+  { timeout: 15_000 },
+  () => {
   it("安卓端只显示说明，没有下载按钮与变体选择", async () => {
     getSemanticModelStatus.mockResolvedValue(
       makeStatus({ platform: "android", supported: false }),

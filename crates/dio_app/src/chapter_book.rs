@@ -456,7 +456,7 @@ pub fn with_write_chat<R>(
 ) -> Result<R, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_chat_model(&dio_llm::Role::write(), dio_llm::ThinkingPolicy::Off)
+        .http_chat_model_with(&dio_llm::Role::write(), dio_llm::ThinkingPolicy::Off, Some(settings.write_sampling.request_options()))
         .map_err(|e| e.to_string())?;
     f(&model)
 }
@@ -483,7 +483,7 @@ pub fn draft_each_with_settings(
 ) -> Result<Vec<EachDraft>, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_write_model(&dio_llm::Role::write())
+        .http_write_model_with(&dio_llm::Role::write(), Some(settings.write_sampling.request_options()))
         .map_err(|e| e.to_string())?;
     draft_each(repo, &model, session, chapter, character, card, names)
 }

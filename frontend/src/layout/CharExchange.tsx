@@ -15,6 +15,7 @@ import {
   openFileDialog,
   listCharPackages,
   importCharacterChars,
+  stageExternalCharacterImport,
   exportCharacterChars,
   type CharPackageEntry,
   type CharImportRow,
@@ -23,6 +24,7 @@ import {
 } from "../api";
 import { isAndroidPlatform } from "./windowApi";
 import { pickFileOnAndroid } from "./androidHost";
+import { toast } from "sonner";
 import { charFailureText, charImportNoteText } from "./charExchangeText";
 
 export interface CharExchangeProps {
@@ -129,6 +131,21 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
     setFolder(path);
     setImporting(true);
     setImportRows(null);
+    const lower = path.toLowerCase();
+    if (lower.endsWith(".charx") || lower.endsWith(".json") || lower.endsWith(".png") || lower.endsWith(".apng")) {
+      try {
+        const proposal = await stageExternalCharacterImport(path);
+        setImportError(null);
+        setImportRows([{ path, ok: true, character_id: null, name: proposal.name_hint ?? null, versions: null, note: "已生成待确认提案", error: null }]);
+        toast.success("外部角色卡已解析，待确认提案已生成。");
+        onCastChanged();
+      } catch (e: any) {
+        setImportError(`导入失败：${e?.reason ?? e?.message ?? String(e)}`);
+      } finally {
+        setImporting(false);
+      }
+      return;
+    }
     try {
       const rows = await importCharacterChars([path]);
       setImportRows(rows);

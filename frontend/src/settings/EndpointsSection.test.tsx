@@ -210,6 +210,7 @@ describe("连接与模型：保存", () => {
       endpoint_id: "",
       model: "",
       timeout_secs: null,
+      sampling: undefined,
     });
     expect(payload.lanes[0]).toEqual({
       lane: "chat",
@@ -223,6 +224,11 @@ describe("连接与模型：保存", () => {
       endpoint_id: "",
       model: "",
       timeout_secs: null,
+      sampling: {
+        temperature: null,
+        top_p: null,
+        max_tokens: null,
+      },
     });
     expect(payload.chat_thinking).toBe(true);
     expect(payload.clear_keys).toEqual([]);
@@ -418,6 +424,11 @@ describe("连接与模型：点开列表选已存模型", () => {
       endpoint_id: "ep1",
       model: "gpt-4.1-mini",
       timeout_secs: null,
+      sampling: {
+        temperature: null,
+        top_p: null,
+        max_tokens: null,
+      },
     });
   });
 
@@ -515,6 +526,7 @@ describe("连接与模型：端点类型与立绘一路", () => {
       endpoint_id: "ep2",
       model: "",
       timeout_secs: 300,
+      sampling: undefined,
     });
     expect(payload.endpoints.map((e: { kind: string }) => e.kind)).toEqual([
       "openai",

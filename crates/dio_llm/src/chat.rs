@@ -757,6 +757,8 @@ pub enum ChatModelError {
     /// thinking. Folding it into `EmptyReply` would hide the only diagnosable
     /// case inside the undiagnosable one.
     ReasoningOnly,
+    /// The caller cancelled this request and the HTTP stream was dropped.
+    Cancelled,
     /// The local concurrency threshold for this role is currently saturated.
     ///
     /// Nothing left this machine, no rate limit was consumed, and the condition
@@ -790,6 +792,7 @@ impl fmt::Display for ChatModelError {
                 "chat model returned only its internal reasoning and no reply \
                  (its thinking was not turned off)"
             ),
+            ChatModelError::Cancelled => write!(f, "chat model call cancelled"),
             ChatModelError::Busy { role, limit } => write!(
                 f,
                 "chat model for role `{role}` is at its local concurrency threshold ({limit})"
@@ -819,6 +822,22 @@ pub trait ChatModel {
     /// Implementations must be **total**: any transport or protocol problem is
     /// reported as [`ChatModelError`], never a panic.
     fn reply(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError>;
+
+    /// Optional additive streaming path. Implementations that cannot stream
+    /// keep the exact whole-reply semantics of [`Self::reply`].
+    ///
+    /// `on_delta` receives only newly generated answer text, never tool-call
+    /// syntax. `cancel` is polled while the response is in flight; dropping
+    /// the connection is what makes cancellation real rather than merely
+    /// ignoring a completed reply.
+    fn reply_streaming(
+        &self,
+        request: &ChatRequest<'_>,
+        _on_delta: &dyn Fn(&str),
+        _cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<ChatReply, ChatModelError> {
+        self.reply(request)
+    }
 }
 
 #[cfg(test)]

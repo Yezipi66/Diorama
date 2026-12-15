@@ -29,6 +29,7 @@ import {
   listCardDrafts,
   listCardProposals,
   rejectCardProposal,
+  refineImportProposal,
   restoreCardDraft,
   type CardProposalDto,
   cancelLlmCall,
@@ -101,6 +102,8 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
   const [notice, setNotice] = useState<string | null>(null);
   // 任一请求在途时锁住全部动作按钮，避免同一条提案被连点两次。
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** 等待弹窗文案：生成与精修共用同一套 busy 状态，标签随动作切换。 */
+  const [busyLabel, setBusyLabel] = useState("正在生成角色卡");
   /** 进行中的「生成」调用；取消时清空，迟到的结果据此丢弃。 */
   const fillCallRef = useRef<string | null>(null);
   const [viewingId, setViewingId] = useState<string | null>(null);
@@ -223,8 +226,47 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
     fillCallRef.current = null;
     setBusyId(null);
     if (callId) void cancelLlmCall(callId).catch(() => {});
-    toast("已停止等待，生成结果仍会进入角色卡提案。");
+    toast("已停止等待；结果仍会进入角色卡提案。");
   }, []);
+
+  /**
+   * #82 导入提案精修：用卡模型把机械解析的降级文本整理成结构化字段。
+   *
+   * 失败安全在后端：任何一段整体失败时 `.pending/` 里的卡不被改写，机械结果
+   * 原样保留 —— 这里只需如实报错。成功后清掉展开时的字段缓存，让新卡重填。
+   */
+  const refine = useCallback(
+    async (proposalId: string) => {
+      setBusyId(proposalId);
+      setBusyLabel("正在精修角色卡");
+      resetError();
+      setNotice(null);
+      const callId = newCallId();
+      fillCallRef.current = callId;
+      const live = () => fillCallRef.current === callId;
+      try {
+        await refineImportProposal(proposalId, callId);
+        if (!live()) return;
+        setNotice("已按源卡文本精修提案字段；源卡仍原样保留在提案里");
+        setCardValues((m) => {
+          if (!(proposalId in m)) return m;
+          const { [proposalId]: _drop, ...rest } = m;
+          return rest;
+        });
+        await refresh();
+      } catch (e) {
+        if (!live() || isCancelled(e)) return;
+        fail(e, proposalId);
+      } finally {
+        if (live()) {
+          fillCallRef.current = null;
+          setBusyId(null);
+          setBusyLabel("正在生成角色卡");
+        }
+      }
+    },
+    [fail, refresh, resetError],
+  );
 
   const toggleView = useCallback(
     async (p: CardProposalDto) => {
@@ -477,6 +519,18 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       >
                         {expanded ? "收起" : "查看"}
                       </button>
+                      {p.card?.extensions?.import_source_card != null && (
+                        //  #82 导入提案：机械解析是兜底，模型精修是可选的第二步。
+                        //  失败时后端不写盘，机械结果原样保留，可以重试也可以人工改。
+                        <button
+                          className="cm-btn"
+                          style={{ padding: "3px 10px", fontSize: 11 }}
+                          disabled={busy}
+                          onClick={() => void refine(p.proposal_id)}
+                        >
+                          AI 精修
+                        </button>
+                      )}
                       {p.caller === "director" && (
                         //  生效时机要说在前面：这条保存会连带重启对话。
                         <span style={{ fontSize: 10, color: "var(--muted-foreground)" }}>
@@ -505,7 +559,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
               </div>
               {/* 生成可能等几十秒到几分钟：进度条与已用时间贴在**这一张**下面，
                   失败原因也贴在这里，不让人去面板顶上找。 */}
-              <WaitDialog open={busyId === p.proposal_id} label="正在生成角色卡" onCancel={cancelFill} />
+              <WaitDialog open={busyId === p.proposal_id} label={busyLabel} onCancel={cancelFill} />
               {errorFor === p.proposal_id && error ? (
                 <div role="alert" style={{ padding: "0 14px 8px", fontSize: 11, color: "var(--destructive)" }}>
                   {explainGenerationError(error)}

@@ -50,7 +50,7 @@ zeroize = { version = "1.9", features = ["derive"] }
 # `block_on` internally — see `backend/http.rs`. This is what keeps `async` from
 # leaking into `dio_core`.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
-tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time"], optional = true }
 
 [dev-dependencies]
 # Scratch prompt directories for `template` tests.

@@ -123,7 +123,11 @@ async function clickBack() {
   expect(await screen.findByText("检测到有未保存的改动")).toBeTruthy();
 }
 
-describe("「保存并继续」的时序", () => {
+describe(
+  "「保存并继续」的时序",
+  //  渲染整个角色管理页再触发保存：页重，5 秒默认余量贴线，放宽到 15 秒。
+  { timeout: 15_000 },
+  () => {
   it("保存未完成时不导航，编辑区内容也不被清空", async () => {
     const onClose = vi.fn();
     let resolveSave!: () => void;

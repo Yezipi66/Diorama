@@ -968,9 +968,8 @@ fn a_retry_says_the_conversation_was_rewritten_when_the_queue_cannot_be_told() {
 
 #[test]
 fn a_retry_supersedes_the_queued_work_that_rested_on_the_round() {
-    // The owner's ruling: the work that has not happened yet is the part
-    // that can cheaply be removed, and it is removed *and re-queued* against
-    // the new version — not merely dropped.
+    // #81.3 的裁定：重跑的显示版先当「待定稿」——旧任务作废（superseded），
+    // 但**不立刻**按新版本重排；用户带着下一句继续后，由正常触发路径重新提交。
     let f = fixture();
     play(&f, "你怎么样了？\n/quit\n");
 
@@ -1020,11 +1019,15 @@ fn a_retry_supersedes_the_queued_work_that_rested_on_the_round() {
 }
 
 #[test]
-fn a_retry_never_puts_the_retracted_marker_into_a_dependency_list() {
-    // The marker is not a turn id. If it reached the dependency list, the
-    // replacement would rest on a row the store never minted — and every
-    // result computed against it would be discarded. This is the defect that
-    // was fixed once already for the "regenerated" marker.
+fn a_retry_defers_the_replacement_and_never_marks_the_queue() {
+    // #81.3：重跑的显示版先当「待定稿」。旧任务作废，但**不立刻**按新版本重排
+    // —— 用户带着下一句继续后，由正常触发路径重新提交。
+    //
+    // The marker is not a turn id. It used to reach the dependency list when
+    // the replacement was re-queued eagerly; with the deferral there is no
+    // replacement at retry time, and the loop below still guards every job
+    // the queue holds: no retraction marker may name a row the store never
+    // minted.
     let f = fixture();
     play(&f, "你怎么样了？\n/quit\n");
 
@@ -1060,22 +1063,25 @@ fn a_retry_never_puts_the_retracted_marker_into_a_dependency_list() {
     let jobs = queue
         .recent_of(dio_bg_queue::JobKind::StateLlm, 10)
         .expect("the jobs read");
-    let replacement = jobs
-        .iter()
-        .find(|job| job.status == dio_bg_queue::JobStatus::Pending)
-        .expect("the replacement is queued");
-    let depends = dio_bg_queue::dependencies_of(&replacement.payload);
     assert!(
-        !depends.contains(&dio_app::chat::RETRACTED_MARKER.to_string()),
-        "the marker reached the dependency list: {depends:?}"
+        jobs.iter().all(|job| job.status != dio_bg_queue::JobStatus::Pending),
+        "a retry must not re-queue against the new version right away: {:?}",
+        jobs.iter().map(|j| (j.id.clone(), j.status.clone())).collect::<Vec<_>>(),
     );
-    for id in &depends {
+    for job in &jobs {
+        let depends = dio_bg_queue::dependencies_of(&job.payload);
         assert!(
-            !id.starts_with("retracted")
-                && !id.starts_with("deleted")
-                && !id.starts_with("regenerated"),
-            "a marker reached the dependency list: {depends:?}"
+            !depends.contains(&dio_app::chat::RETRACTED_MARKER.to_string()),
+            "the marker reached the dependency list: {depends:?}"
         );
+        for id in &depends {
+            assert!(
+                !id.starts_with("retracted")
+                    && !id.starts_with("deleted")
+                    && !id.starts_with("regenerated"),
+                "a marker reached the dependency list: {depends:?}"
+            );
+        }
     }
 }
 

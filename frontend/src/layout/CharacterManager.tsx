@@ -58,6 +58,7 @@ import {
 } from "../character/portrait";
 import { AvatarBadge } from "../character/AvatarBadge";
 import { PortraitManagerModal } from "../character/PortraitManagerModal";
+import { ExpressionManagerModal } from "../character/ExpressionManagerModal";
 import { CardProposalPanel } from "../character/CardProposalPanel";
 import { useSquareAvatar, invalidateSquareAvatar } from "../character/useSquareAvatar";
 import { getThemeOverride, setThemeOverride } from "./themeColor";
@@ -334,6 +335,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
   const [isDraft, setIsDraft] = useState(false);
   // 立绘编辑的暂存态在齿轮弹窗里；这里只收「有没有未保存的暂存」和它的保存函数。
   const [portraitManagerOpen, setPortraitManagerOpen] = useState(false);
+  const [expressionsOpen, setExpressionsOpen] = useState(false);
   const [portraitDirty, setPortraitDirty] = useState(false);
   // 「保存并继续」要在导航之前把暂存落盘，保存函数由弹窗注册进来。
   const portraitSaveRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -1474,6 +1476,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                         portraitUrl={portraitDataUrl}
                         portraitDirty={portraitDirty}
                         onOpenPortrait={() => setPortraitManagerOpen(true)}
+                        onOpenExpressions={isDraft ? undefined : () => setExpressionsOpen(true)}
                         themeColor={themeColor}
                         onChooseTheme={chooseTheme}
                       />
@@ -1498,6 +1501,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           onChanged={() => void reloadPortrait()}
           onDirtyChange={setPortraitDirty}
           saveRef={portraitSaveRef}
+        />
+      )}
+      {view === "library" && expressionsOpen && selectedId && !isDraft && (
+        <ExpressionManagerModal
+          characterId={selectedId}
+          name={cardData?.core.name ?? selectedSummary?.name ?? ""}
+          onClose={() => setExpressionsOpen(false)}
         />
       )}
 
@@ -2295,6 +2305,7 @@ function CardTab({
   portraitUrl,
   portraitDirty,
   onOpenPortrait,
+  onOpenExpressions,
   themeColor,
   onChooseTheme,
 }: {
@@ -2313,6 +2324,8 @@ function CardTab({
   /** 齿轮弹窗里有未保存的暂存（这一行只做个提示，编辑全在弹窗里）。 */
   portraitDirty: boolean;
   onOpenPortrait: () => void;
+  /** 非草稿：打开表情管理。 */
+  onOpenExpressions?: () => void;
   themeColor: string | null;
   onChooseTheme: (hex: string | null) => void;
 }) {
@@ -2376,6 +2389,16 @@ function CardTab({
             >
               <Settings className="size-3" /> 立绘管理
             </button>
+            {onOpenExpressions ? (
+              <button
+                onClick={onOpenExpressions}
+                className="cm-btn shrink-0"
+                style={{ padding: "4px 10px", fontSize: 11 }}
+                title="按情绪切换表情图片"
+              >
+                表情管理
+              </button>
+            ) : null}
           </div>
         </div>
         <p style={{ marginTop: 4, fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>

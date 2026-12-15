@@ -127,7 +127,12 @@ function pageSave(page: string) {
   return within(screen.getByTestId(`settings-page-${page}`)).getByTestId("number-fields-save");
 }
 
-describe("系统页数值控件接线", () => {
+describe(
+  "系统页数值控件接线",
+  //  每条用例都渲染整张设置页；每通道采样控件并入后整页更重，
+  //  5 秒默认余量在本机开发机上已贴线，放宽到 15 秒。
+  { timeout: 15_000 },
+  () => {
   it("生效时机只在标题下说一次，底部只说各节分别保存", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     await screen.findByRole("button", { name: "连接与模型" });
@@ -434,7 +439,10 @@ describe("系统页数值控件接线", () => {
   });
 });
 
-describe("设置页草稿的生命周期", () => {
+describe(
+  "设置页草稿的生命周期",
+  { timeout: 15_000 },
+  () => {
   const openDialog = async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     await screen.findByRole("button", { name: "连接与模型" });

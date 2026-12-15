@@ -3,10 +3,11 @@ import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
 import { WorldCreationWizard, type WizardCharacterRequest } from "./sessions/WorldCreationWizard";
-import { useSquareAvatarMap } from "./character/useSquareAvatar";
+import { useSquareAvatarMap, useExpressionAvatarMap } from "./character/useSquareAvatar";
 import {
   getChatStatus,
   getSessionRoster,
+  getCharacterRuntimeState,
   type SessionRosterEntryDto,
   listSessions,
   type ChatStatusDto,
@@ -88,9 +89,24 @@ export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean | null>(null);
   const [roster, setRoster] = useState<Record<string, string>>({});
+  const [emotionStates, setEmotionStates] = useState<Record<string, string | null>>({});
+  const [emotionVersion, setEmotionVersion] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      if (!sessionId) { setEmotionStates({}); return; }
+      const entries = await Promise.all(Object.keys(roster).map(async (id) => {
+        try { return [id, (await getCharacterRuntimeState(sessionId, id)).emotional_state] as const; }
+        catch { return [id, null] as const; }
+      }));
+      if (alive) setEmotionStates(Object.fromEntries(entries));
+    })();
+    return () => { alive = false; };
+  }, [sessionId, roster, emotionVersion]);
+  const expressionAvatarMap = useExpressionAvatarMap(emotionStates);
   // 名册里每个角色的取景好方形头像（卡目录），聊天气泡 / 左栏共用同一份。
-  const avatarMap = useSquareAvatarMap(Object.keys(roster));
-  /** 当前世界名（「世界1」）。从会话列表里查；查不到就显示会话 id。 */
+  const baseAvatarMap = useSquareAvatarMap(Object.keys(roster));
+  const avatarMap = { ...baseAvatarMap, ...expressionAvatarMap };
   const [worldName, setWorldName] = useState<string | null>(null);
   /** 正在预览的会话（只读）。null = 没在预览。 */
   const [preview, setPreview] = useState<SessionSummaryDto | null>(null);
@@ -259,6 +275,7 @@ export default function App() {
     setLastSpeaker(event.character_id);
   });
   useTauriEvent<ChatOutputEvent>("chat-output", () => {
+    setEmotionVersion((v) => v + 1);
     setGenerating(false);
   });
 

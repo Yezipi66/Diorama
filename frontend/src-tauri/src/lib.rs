@@ -223,6 +223,19 @@ pub struct CardProposalEvent {
     pub caller: String,
 }
 
+/// 流式回复的新增文本；`reset` 表示服务端重说或中止，前端丢弃临时半句。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatStreamEvent {
+    #[serde(default)]
+    pub character_id: String,
+    #[serde(default)]
+    pub character_name: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub reset: bool,
+}
+
 /// 右下角心跳区的一条 lane：一个不直接出话的模型此刻在干什么（#71）。
 ///
 /// 三个 lane 的数据源不一样，形状必须只有一个：
@@ -942,6 +955,22 @@ pub struct AppSettings {
     pub state_retry_delay_ms: u64,
     // Thinking
     pub chat_thinking: bool,
+    #[serde(default)]
+    pub chat_streaming: bool,
+    #[serde(default)]
+    pub chat_temperature: Option<f32>,
+    #[serde(default)]
+    pub chat_top_p: Option<f32>,
+    #[serde(default)]
+    pub chat_max_tokens: Option<u32>,
+    #[serde(default)]
+    pub write_sampling: LaneSamplingDto,
+    #[serde(default)]
+    pub director_sampling: LaneSamplingDto,
+    #[serde(default)]
+    pub state_sampling: LaneSamplingDto,
+    #[serde(default)]
+    pub card_sampling: LaneSamplingDto,
     /// 角色卡一路（AI 生成角色、AI 建世界、选角）是否让模型思考。缺键 = 关。
     #[serde(default)]
     pub card_thinking: bool,
@@ -1135,6 +1164,14 @@ impl Default for AppSettings {
             director_retry_delay_ms: 500,
             state_retry_delay_ms: 500,
             chat_thinking: false,
+            chat_streaming: false,
+            chat_temperature: None,
+            chat_top_p: None,
+            chat_max_tokens: None,
+            write_sampling: LaneSamplingDto::default(),
+            director_sampling: LaneSamplingDto::default(),
+            state_sampling: LaneSamplingDto::default(),
+            card_sampling: LaneSamplingDto::default(),
             card_thinking: false,
             reply_candidates: dio_app::config::DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
@@ -1522,6 +1559,7 @@ fn take_cancelled(call_id: Option<&str>) -> bool {
 #[tauri::command]
 fn cancel_llm_call(call_id: String) {
     cancelled_calls().lock().unwrap().insert(call_id);
+    dio_app::chat::cancel_active_stream();
 }
 
 /// 把一次阻塞的模型调用放进 blocking 线程池，界面线程不再被占住；
@@ -1942,6 +1980,19 @@ fn get_settings() -> Result<AppSettings, String> {
 /// 被验证**（Hark #14 第 1 条）：测试可以在 tempdir 里造一份带假密钥的
 /// `keys.toml`，走同一条函数，断言出去的值只能是掩码 —— 而不是靠这台机器恰好
 /// 配过密钥。
+/// 读一条通道的三个 `DIORAMA_*_TEMPERATURE/TOP_P/MAX_TOKENS`。
+/// 与 `Settings::from_lookup` 同一套范围规则：非法值不显示为已配置。
+fn lane_sampling_from(get_env: &dyn Fn(&str) -> String, prefix: &str) -> LaneSamplingDto {
+    let temp = get_env(&format!("{prefix}_TEMPERATURE")).trim().to_owned();
+    let p = get_env(&format!("{prefix}_TOP_P")).trim().to_owned();
+    let tokens = get_env(&format!("{prefix}_MAX_TOKENS")).trim().to_owned();
+    LaneSamplingDto {
+        temperature: if temp.is_empty() { None } else { temp.parse::<f32>().ok().filter(|n| n.is_finite() && (0.0..=2.0).contains(n)) },
+        top_p: if p.is_empty() { None } else { p.parse::<f32>().ok().filter(|n| n.is_finite() && (0.0..=1.0).contains(n)) },
+        max_tokens: if tokens.is_empty() { None } else { tokens.parse::<u32>().ok().filter(|n| *n > 0) },
+    }
+}
+
 fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings {
     let get_env = |name: &str| -> String {
         env_vars
@@ -2049,6 +2100,14 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         state_retry_delay_ms: parse_u64(&get_env("DIORAMA_STATE_RETRY_DELAY_MS")).unwrap_or(500),
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
+        chat_streaming: get_env("DIORAMA_CHAT_STREAMING").eq_ignore_ascii_case("true"),
+        chat_temperature: get_env("DIORAMA_CHAT_TEMPERATURE").parse().ok().filter(|n: &f32| n.is_finite() && (0.0..=2.0).contains(n)),
+        chat_top_p: get_env("DIORAMA_CHAT_TOP_P").parse().ok().filter(|n: &f32| n.is_finite() && (0.0..=1.0).contains(n)),
+        chat_max_tokens: get_env("DIORAMA_CHAT_MAX_TOKENS").parse().ok().filter(|n: &u32| *n > 0),
+        write_sampling: lane_sampling_from(&get_env, "DIORAMA_WRITE"),
+        director_sampling: lane_sampling_from(&get_env, "DIORAMA_DIRECTOR"),
+        state_sampling: lane_sampling_from(&get_env, "DIORAMA_STATE"),
+        card_sampling: lane_sampling_from(&get_env, "DIORAMA_CARD"),
         card_thinking: get_env("DIORAMA_CARD_THINKING").eq_ignore_ascii_case("on"),
         // 缺键 = 出厂条数；越界收进 0..=6，与 `config.rs` 同一套口径。
         reply_candidates: parse_u64(&get_env("DIORAMA_REPLY_CANDIDATES"))
@@ -2495,6 +2554,17 @@ impl From<&dio_app::endpoints::EndpointEntry> for EndpointCard {
     }
 }
 
+/// 一条文字通道的采样参数；留空 = 不发送该字段。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaneSamplingDto {
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+}
+
 /// 界面提交的一路绑定。
 #[derive(Debug, Deserialize)]
 struct LaneBindingDto {
@@ -2504,6 +2574,8 @@ struct LaneBindingDto {
     model: String,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    sampling: Option<LaneSamplingDto>,
 }
 
 /// 「保存连接配置」的整包：端点清单 + 各路绑定（五路文字 + 立绘）+ 对话思考开关。
@@ -2524,6 +2596,14 @@ struct RoutingPayload {
     /// 把对话思考写成关。
     #[serde(default)]
     chat_thinking: Option<bool>,
+    #[serde(default)]
+    chat_streaming: Option<bool>,
+    #[serde(default)]
+    chat_temperature: Option<Option<f32>>,
+    #[serde(default)]
+    chat_top_p: Option<Option<f32>>,
+    #[serde(default)]
+    chat_max_tokens: Option<Option<u32>>,
     /// `None` = 不改角色卡思考开关，理由同上。
     #[serde(default)]
     card_thinking: Option<bool>,
@@ -2694,6 +2774,37 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
             thinking.then(|| "on".to_string()),
         ));
     }
+    if let Some(streaming) = payload.chat_streaming {
+        updates.push(("DIORAMA_CHAT_STREAMING".to_string(), streaming.then(|| "true".to_string())));
+    }
+    // 双 Option 区分「没提交」(None) 与「提交了 null」(Some(None)=清空)。
+    if let Some(value) = payload.chat_temperature {
+        updates.push(("DIORAMA_CHAT_TEMPERATURE".to_string(), value.map(|n| n.to_string())));
+    }
+    if let Some(value) = payload.chat_top_p {
+        updates.push(("DIORAMA_CHAT_TOP_P".to_string(), value.map(|n| n.to_string())));
+    }
+    if let Some(value) = payload.chat_max_tokens {
+        updates.push(("DIORAMA_CHAT_MAX_TOKENS".to_string(), value.map(|n| n.to_string())));
+    }
+    // 每条文字通道的采样参数：提交了整组才写；组内 null = 清空该键。
+    let lane_updates: Vec<(&str, &Option<LaneSamplingDto>)> = payload.lanes.iter().filter_map(|lane| {
+        // Lane::parse 给 Option：解析不了的路（立绘等）直接跳过，不报错。
+        let role = match dio_app::endpoints::Lane::parse(&lane.lane) {
+            Some(dio_app::endpoints::Lane::Write) => "DIORAMA_WRITE",
+            Some(dio_app::endpoints::Lane::Director) => "DIORAMA_DIRECTOR",
+            Some(dio_app::endpoints::Lane::State) => "DIORAMA_STATE",
+            Some(dio_app::endpoints::Lane::Card) => "DIORAMA_CARD",
+            _ => return None,
+        };
+        Some((role, &lane.sampling))
+    }).collect();
+    for (prefix, sampling) in lane_updates {
+        let Some(sampling) = sampling else { continue };
+        updates.push((format!("{prefix}_TEMPERATURE"), sampling.temperature.map(|n| n.to_string())));
+        updates.push((format!("{prefix}_TOP_P"), sampling.top_p.map(|n| n.to_string())));
+        updates.push((format!("{prefix}_MAX_TOKENS"), sampling.max_tokens.map(|n| n.to_string())));
+    }
     if let Some(thinking) = payload.card_thinking {
         updates.push((
             "DIORAMA_CARD_THINKING".to_string(),
@@ -2828,6 +2939,8 @@ fn reset_prompt_template(id: String) -> Result<(), String> {
 enum ChatLineEffect {
     /// 一条回复收齐了 —— 发 `chat-output`。
     Reply(ChatOutput),
+    /// 一条回复的增量文本。
+    Stream(ChatStreamEvent),
     /// 导演换人了 —— 发 `speaker-change`。
     SpeakerChange(SpeakerChangeEvent),
     /// 说话人回答到哪一步了 —— 发 `speaker-phase`。
@@ -2917,6 +3030,21 @@ impl ChatProtocol {
             effects.extend(self.take_pending());
         }
 
+        if line == "@stream-reset" || line.starts_with("@stream-reset ") {
+            effects.push(ChatLineEffect::Stream(ChatStreamEvent {
+                character_id: String::new(),
+                character_name: String::new(),
+                text: String::new(),
+                reset: true,
+            }));
+            return effects;
+        }
+        if let Some(rest) = line.strip_prefix("@stream ") {
+            if let Ok(event) = serde_json::from_str::<ChatStreamEvent>(rest.trim()) {
+                effects.push(ChatLineEffect::Stream(event));
+            }
+            return effects;
+        }
         if let Some(rest) = line.strip_prefix("@turn ") {
             self.last_turn_id = Some(rest.trim().to_string());
             return effects;
@@ -3236,6 +3364,9 @@ fn emit_effect(
         }
         ChatLineEffect::CardProposal(event) => {
             let _ = app_handle.emit("card-proposal", &event);
+        }
+        ChatLineEffect::Stream(event) => {
+            let _ = app_handle.emit("chat-stream", &event);
         }
         ChatLineEffect::RuntimeNote(text) => {
             let _ = app_handle.emit("chat-note", &ChatNoteEvent { text });
@@ -5932,10 +6063,11 @@ async fn save_file_dialog(app: tauri::AppHandle) -> Option<String> {
 async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     // 同 save_file_dialog：dialog 回调把结果发回来，不需要 block_on 起嵌套 runtime。
+    // `.char` 是本项目的角色包；外部角色卡用同一入口，后端按内容识别格式。
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("Character Package", &["char"])
+        .add_filter("角色包 / 外部角色卡", &["char", "charx", "json", "png", "apng"])
         .pick_file(move |path| {
             let _ = tx.send(path);
         });
@@ -6064,6 +6196,47 @@ pub struct CharImportRow {
 ///
 /// 一个一个来不是性能问题，是正确性问题：id 来自全局水位线，两个导入并行
 /// 会抢同一个号。单文件失败不影响后面的——每份回执独立，用户看得见哪份坏了。
+/// Parse an external SillyTavern/RisuAI character file and stage an approval proposal.
+/// No model is called here: the proposal is a mechanical prefill the user confirms.
+#[tauri::command]
+fn stage_external_character_import(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let _ = repo; // 卡级导入不需要会话状态；统一经由卡目录与版本链落库。
+    let user = std::env::var("DIORAMA_USER_NAME").unwrap_or_else(|_| "玩家".to_string());
+    let dto = dio_app::char_interop::import_character_file(&path, &user)
+        .map_err(|e| format!("解析外部角色卡失败：{e}"))?;
+    let proposal = dio_app::char_interop::stage_import_proposal(&cards_dir, &dto)
+        .map_err(|e| format!("暂存导入提案失败：{e}"))?;
+    serde_json::to_value(&proposal).map_err(|e| e.to_string())
+}
+
+/// #82：把一张已暂存的外部导入提案用卡模型精修成本地结构化字段。
+///
+/// 分段请求、逐段重试（含传输错误）；任何一段整体失败时不写盘 ——
+/// 机械结果原样保留，前端报错后提案照旧可以人工确认。
+#[tauri::command]
+async fn refine_import_proposal(
+    state: tauri::State<'_, AppState>,
+    proposal_id: String,
+    call_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let (_repo, cards_dir) = read_store_for(&state)?;
+    let user = std::env::var("DIORAMA_USER_NAME").unwrap_or_else(|_| "玩家".to_string());
+    blocking_call(call_id, move || {
+        let (proposal, _attempts) = dio_app::import_refine::refine_import_with_settings(
+            &chat_settings(),
+            &cards_dir,
+            &proposal_id,
+            &user,
+        )?;
+        serde_json::to_value(&proposal).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 fn import_character_chars(
     state: tauri::State<'_, AppState>,
@@ -7035,7 +7208,131 @@ async fn get_character_avatar(
 /// this one so every surface shows the same framed face instead of a first letter.
 /// Empty string when the character has no avatar ref.
 #[tauri::command]
-async fn get_character_avatar_square(
+async fn get_character_expression(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    emotional_state: Option<String>,
+) -> Result<String, String> {
+    let session = session_for(&state)?;
+    let (repo, cards_dir) = read_store_for(&state)?;
+    // 情绪来源与在场条一致：调用方给了就用给的，否则读该角色的运行时状态。
+    let emotion = match emotional_state {
+        Some(value) => value,
+        None => repo
+            .load_emotional_state(
+                &dio_core::session::SessionId::new(session),
+                &dio_core::session::CharacterId::new(&character_id),
+            )
+            .map_err(|e| format!("read emotional state: {e}"))?
+            .unwrap_or_default(),
+    };
+    // 卡体与头像同一套读法：直接读 `{cards_dir}/{id}.json`，不借仓库。
+    let path = PathBuf::from(&cards_dir).join(format!("{}.json", character_id));
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read card file {}: {}", path.display(), e))?;
+    let card: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse card JSON: {}", e))?;
+    let empty_map = serde_json::Map::new();
+    let refs = card
+        .get("extensions")
+        .and_then(|ext| ext.get("expression_refs"))
+        .and_then(|v| v.as_object())
+        .unwrap_or(&empty_map);
+    let expression_refs: dio_core::expression::EmotionImageMap = refs
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect();
+    let avatar_ref = card
+        .get("extensions")
+        .and_then(|ext| ext.get("avatar_ref"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    // 指定情绪图 → neutral 图 → 普通头像，三级回退；都没有就是空串。
+    let image_ref: String = match dio_core::expression::emotional_state_image_ref(&emotion, &expression_refs) {
+        Some(reference) => reference.to_string(),
+        None => match avatar_ref {
+            Some(reference) => reference.to_string(),
+            None => return Ok(String::new()),
+        },
+    };
+    let mime = match Path::new(&image_ref).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("apng") => "image/apng",
+        _ => "image/png",
+    };
+    let encoded = read_card_image(cards_dir.to_string_lossy().to_string(), image_ref)?;
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+#[tauri::command]
+fn get_character_expressions(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let cards_dir = match cards_dir_for(&state) {
+        Ok(dir) => dir,
+        Err(_) => default_cards_dir_str()?,
+    };
+    let card = load_library_card(&cards_dir, &character_id)?;
+    let mut images = std::collections::BTreeMap::new();
+    for (label, image_ref) in &card.extensions.expression_refs {
+        let mime = match Path::new(image_ref).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("jpg") | Some("jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            _ => "image/png",
+        };
+        if let Ok(encoded) = read_card_image(cards_dir.clone(), image_ref.clone()) {
+            images.insert(label.clone(), format!("data:{mime};base64,{encoded}"));
+        }
+    }
+    Ok(images)
+}
+
+/// 从卡目录直接读一张已入库的角色卡（与头像读取同一套路径规则）。
+fn load_library_card(
+    cards_dir: &str,
+    character_id: &str,
+) -> Result<dio_core::character_card::CharacterCard, String> {
+    let path = std::path::Path::new(cards_dir).join(format!("{character_id}.json"));
+    dio_app::cards::load_card(&path)
+        .map_err(|e| format!("无法读取角色卡 {}：{}", path.display(), e))
+}
+
+#[tauri::command]
+fn save_character_expressions(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    images: std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let (repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir = cards_dir.to_string_lossy().into_owned();
+    // 卡必须已入库：不存在就报错，不悄悄为它建文件。
+    load_library_card(&cards_dir, &character_id)?;
+    fs::create_dir_all(&cards_dir).map_err(|e| e.to_string())?;
+    let mut refs = std::collections::BTreeMap::new();
+    for (label, data_url) in images {
+        let Some(standard) = dio_core::expression::StandardExpression::parse_label(&label) else {
+            return Err(format!("未知标准情绪：{label}"));
+        };
+        if data_url.is_empty() { continue; }
+        let (extension, bytes) = decode_data_url(&data_url)
+            .ok_or_else(|| format!("表情图片无法解码（应为 base64 图片 data URL）：{label}"))?;
+        let name = format!("{character_id}_expression_{}.{}", standard.as_str(), extension);
+        fs::write(std::path::Path::new(&cards_dir).join(&name), bytes).map_err(|e| format!("无法保存表情图片：{e}"))?;
+        refs.insert(standard.as_str().to_string(), name);
+    }
+    let value = serde_json::to_string(&refs).map_err(|e| e.to_string())?;
+    let recorded_at = dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    dio_app::card_apply::apply_manual_edit(&repo, &dio_core::session::CharacterId::new(character_id), "extensions.expression_refs", &value, recorded_at)
+        .map_err(|e| format!("保存表情映射被拒绝：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_character_avatar_square(
     state: tauri::State<'_, AppState>,
     character_id: String,
 ) -> Result<String, String> {
@@ -11122,6 +11419,8 @@ pub fn run() {
             rebase_session_card_instance,
             edit_session_card_instance_field,
             import_character_chars,
+            stage_external_character_import,
+            refine_import_proposal,
             export_character_chars,
             list_char_packages,
             list_slash_commands,
@@ -11183,6 +11482,9 @@ pub fn run() {
             reset_prompt_template,
             get_character_avatar,
             get_character_avatar_square,
+            get_character_expression,
+            get_character_expressions,
+            save_character_expressions,
             get_character_portrait_raw,
             save_character_portrait,
             list_character_portrait_versions,

@@ -7,6 +7,7 @@ import {
   getCardProposalRaw,
   listCardDrafts,
   listCardProposals,
+  refineImportProposal,
   rejectCardProposal,
   restoreCardDraft,
   type CardProposalDto,
@@ -31,6 +32,7 @@ vi.mock("../api", async (importOriginal) => {
     approveAndJoin: vi.fn(async () => "char_new_1"),
     getCardProposalRaw: vi.fn(async () => ""),
     fillCardDraft: vi.fn(async () => proposal),
+    refineImportProposal: vi.fn(async () => proposal),
   };
 });
 // jsdom 没有 canvas：只 mock 两个烤图函数，其余（裁剪数学）保留真实实现。
@@ -145,6 +147,65 @@ describe("CardProposalPanel", () => {
       ),
     );
     expect(screen.queryByRole("button", { name: "生成中…" })).toBeNull();
+  });
+
+  // #82 导入提案：机械解析是兜底，模型精修是可选的第二步。
+  // 只有带 import_source_card 的提案显示「AI 精修」；失败时机械结果保留并如实报错。
+  it("只有导入提案显示 AI 精修，成功后刷新提案", async () => {
+    const imported: CardProposalDto = {
+      ...proposal,
+      card: {
+        ...proposal.card,
+        extensions: { import_source_card: { spec: "chara_card_v2" } },
+      },
+    };
+    const refined: CardProposalDto = {
+      ...imported,
+      card: {
+        ...imported.card,
+        core: { ...imported.card.core, core_personality: ["沉静"] },
+      },
+    };
+    vi.mocked(listCardProposals).mockResolvedValueOnce([imported]);
+    vi.mocked(refineImportProposal).mockResolvedValueOnce(refined);
+
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "AI 精修" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "AI 精修" }));
+
+    await waitFor(() => expect(refineImportProposal).toHaveBeenCalledWith("prop_1", expect.any(String)));
+    await waitFor(() => expect(screen.getByText(/已按源卡文本精修/)).toBeTruthy());
+    await waitFor(() => expect(listCardProposals).toHaveBeenCalledTimes(2));
+  });
+
+  it("非导入提案不显示 AI 精修；精修失败时报错贴在提案下且提案保留", async () => {
+    vi.mocked(listCardProposals).mockResolvedValueOnce([proposal]);
+    const { unmount } = render(
+      <CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />,
+    );
+    await waitFor(() => expect(screen.getByText("林晚")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "AI 精修" })).toBeNull();
+    unmount();
+
+    const imported: CardProposalDto = {
+      ...proposal,
+      card: {
+        ...proposal.card,
+        extensions: { import_source_card: { spec: "chara_card_v2" } },
+      },
+    };
+    vi.mocked(listCardProposals).mockResolvedValueOnce([imported]);
+    vi.mocked(refineImportProposal).mockRejectedValueOnce("第 1 段（性格）连续 3 次未得到合法 JSON");
+
+    render(<CardProposalPanel cardsDir={CARDS_DIR} onApproved={() => {}} onClose={() => {}} onReviewDraft={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "AI 精修" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "AI 精修" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("连续 3 次未得到合法 JSON"),
+    );
+    // 机械结果没有被破坏：提案还在列表里，可以人工确认。
+    await waitFor(() => expect(screen.getByText("林晚")).toBeTruthy());
   });
 
   it("把面板所在的世界交给后端，只列这一世界的提案", async () => {

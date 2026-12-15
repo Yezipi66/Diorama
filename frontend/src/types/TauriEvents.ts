@@ -18,6 +18,14 @@ export interface BgJobOutcomeEvent {
 }
 
 // Chat output event payload (mirrors ChatOutput from Rust)
+/** 对话 SSE 的增量文本；reset 时清掉临时半句。 */
+export interface ChatStreamEvent {
+    character_id: string;
+    character_name: string;
+    text: string;
+    reset: boolean;
+}
+
 export interface ChatOutputEvent {
     text: string;
     character_name: string | null;

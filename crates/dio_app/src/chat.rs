@@ -1331,13 +1331,14 @@ where
         let hub: Hub = settings.build_hub()?;
         let role = Role::chat();
         #[cfg(feature = "llm-http")]
-        let model = hub.http_chat_model(
+        let model = hub.http_chat_model_with(
             &role,
             if settings.chat_thinking {
                 ThinkingPolicy::ProviderDefault
             } else {
                 ThinkingPolicy::Off
             },
+            Some(settings.chat_request_options()),
         )?;
         #[cfg(not(feature = "llm-http"))]
         let model = hub.meter(&role, StubChatModel::new())?;
@@ -1360,7 +1361,7 @@ where
         }
 
         #[cfg(feature = "llm-http")]
-        let w_model = Some(hub.http_write_model(&Role::write())?);
+        let w_model = Some(hub.http_write_model_with(&Role::write(), Some(settings.write_sampling.request_options()))?);
         #[cfg(not(feature = "llm-http"))]
         let w_model = Some(hub.meter(&Role::write(), StubWriteModel::new())?);
 
@@ -1397,7 +1398,7 @@ where
                             //  选角层走角色卡那一路：判定要新人后，先由它写清来者是谁。
                             //  角色卡一路没配就不接（反正也车不了卡）。
                             if let Ok(card_model) = settings.build_hub().and_then(|hub| {
-                                hub.http_chat_model(&Role::card(), settings.card_thinking_policy())
+                                hub.http_chat_model_with(&Role::card(), settings.card_thinking_policy(), Some(settings.card_sampling.request_options()))
                             }) {
                                 director = director.with_cast_writer(Box::new(
                                     crate::director_cast::ModelCastWriter::new(card_model),
@@ -1413,7 +1414,7 @@ where
                     }
                 } else {
                 match settings.build_hub() {
-                    Ok(hub) => match hub.http_chat_model(&Role::director(), ThinkingPolicy::Off) {
+                    Ok(hub) => match hub.http_chat_model_with(&Role::director(), ThinkingPolicy::Off, Some(settings.director_sampling.request_options())) {
                         Ok(metered) => {
                             Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered)))
                         }
@@ -1447,7 +1448,7 @@ where
                 && settings.state_model.is_some()
             {
                 match settings.build_hub() {
-                    Ok(hub) => match hub.http_chat_model(&Role::state(), ThinkingPolicy::Off) {
+                    Ok(hub) => match hub.http_chat_model_with(&Role::state(), ThinkingPolicy::Off, Some(settings.state_sampling.request_options())) {
                         Ok(metered) => {
                             Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered)))
                         }
@@ -1512,13 +1513,14 @@ where
     // still taken per call, inside `Metered` — that is the split `hub::metered`
     // documents, and there is no way to opt out of it.
     #[cfg(feature = "llm-http")]
-    let model = hub.http_chat_model(
+    let model = hub.http_chat_model_with(
         &role,
         if settings.chat_thinking {
             ThinkingPolicy::ProviderDefault
         } else {
             ThinkingPolicy::Off
         },
+        Some(settings.chat_request_options()),
     )?;
     #[cfg(not(feature = "llm-http"))]
     let model = hub.meter(&role, StubChatModel::new())?;
@@ -1529,7 +1531,7 @@ where
     // the whole point of `Hub` is that "which model answers a write" is settled
     // in one place rather than by whichever object happened to be nearby.
     #[cfg(feature = "llm-http")]
-    let writer = hub.http_write_model(&Role::write())?;
+    let writer = hub.http_write_model_with(&Role::write(), Some(settings.write_sampling.request_options()))?;
     #[cfg(not(feature = "llm-http"))]
     let writer = hub.meter(&Role::write(), StubWriteModel::new())?;
 
@@ -1706,7 +1708,7 @@ where
                 && settings.state_model.is_some()
             {
             match settings.build_hub() {
-                Ok(hub) => match hub.http_chat_model(&Role::state(), ThinkingPolicy::Off) {
+                Ok(hub) => match hub.http_chat_model_with(&Role::state(), ThinkingPolicy::Off, Some(settings.state_sampling.request_options())) {
                     Ok(metered) => {
                         Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered)))
                     }
@@ -4096,7 +4098,7 @@ where
                     continue;
                 }
             };
-            match redo_round(&mut repo, &resolved.session, &round, rest) {
+            match redo_round(&mut repo, &resolved.session, &round, rest, false) {
                 Ok(outcome) => {
                     recorded += 1;
                     //  「对话变了」信号 —— 前端据此重拉历史，旧的那一轮才消失。
@@ -4175,7 +4177,7 @@ where
                 .turn(&TurnId::new(user_turn_id))
                 .map_err(|e| AppError::Memory(format!("cannot read what you said: {e}")))?
                 .body;
-            match redo_round(&mut repo, &resolved.session, &round, &body) {
+            match redo_round(&mut repo, &resolved.session, &round, &body, true) {
                 Ok(outcome) => {
                     recorded += 1;
                     //  「对话变了」信号 —— 前端据此重拉历史，旧的那一轮才消失。
@@ -6317,6 +6319,14 @@ where
                     //  重试的通知在传输层的循环里发生，那时这里正阻塞在
                     // `reply` 上；回调借 `out` 写一行进度。写失败不打断重试 ——
                     // 进度行丢了，回复还在路上。
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let _stream_guard = track_active_stream(std::sync::Arc::clone(&cancel));
+                    let stream_text = std::cell::RefCell::new(String::new());
+                    let stream_visible = std::cell::Cell::new(false);
+                    let stream_started = std::cell::Cell::new(false);
+                    let stream_suppressed = std::cell::Cell::new(false);
+                    let stream_leak = std::cell::Cell::new(false);
+                    let stream_can_retry = !forced_speech;
                     let reply_result = {
                         let sink = std::cell::RefCell::new(&mut *out);
                         let notify = |n: &dio_llm::RetryNotice| {
@@ -6330,11 +6340,60 @@ where
                             );
                         };
                         let request = request.with_retry_observer(&notify);
-                        model.reply(&request)
+                        let on_delta = |delta: &str| {
+                            let mut accumulated = stream_text.borrow_mut();
+                            accumulated.push_str(delta);
+                            if stream_suppressed.get() { return; }
+                            if !stream_visible.get() {
+                                let trimmed = accumulated.trim_start();
+                                if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                                    stream_suppressed.set(true);
+                                    return;
+                                }
+                            }
+                            if leaks_prompt(&accumulated, &leak_tool_names) {
+                                if stream_can_retry {
+                                    stream_leak.set(true);
+                                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                } else {
+                                    stream_suppressed.set(true);
+                                }
+                                return;
+                            }
+                            if delta.is_empty() { return; }
+                            stream_visible.set(true);
+                            let payload = serde_json::json!({
+                                "character_id": target_character.as_str(),
+                                "character_name": card.core.name,
+                                "text": delta,
+                                "reset": false,
+                            });
+                            if let Ok(mut writer) = sink.try_borrow_mut() {
+                                if !stream_started.get() {
+                                    let _ = writeln!(writer);
+                                    stream_started.set(true);
+                                }
+                                let _ = writeln!(writer, "@stream {}", payload);
+                            }
+                        };
+                        model.reply_streaming(&request, &on_delta, Some(cancel.as_ref()))
                     };
+                    if stream_leak.get() {
+                        if stream_visible.get() {
+                            writeln!(out).map_err(io_failed)?;
+                            writeln!(out, "@stream-reset").map_err(io_failed)?;
+                        }
+                        leak_retry = true;
+                        forced_speech = true;
+                        continue;
+                    }
                     let reply = match reply_result {
                         Ok(r) => r,
                         Err(err) => {
+                            if stream_visible.get() {
+                                writeln!(out).map_err(io_failed)?;
+                                writeln!(out, "@stream-reset").map_err(io_failed)?;
+                            }
                             writeln!(out, "{phase_head} error {}", chat_error_label(&err))
                                 .map_err(io_failed)?;
                             writeln!(out, "!! {err}").map_err(io_failed)?;
@@ -6356,6 +6415,11 @@ where
                         .collect();
                     let structured = !calls.is_empty();
                     if structured {
+                        if stream_visible.get() {
+                            writeln!(out).map_err(io_failed)?;
+                            writeln!(out, "@stream-reset").map_err(io_failed)?;
+                            stream_visible.set(false);
+                        }
                         // The wire records keep their own ids; they are what
                         // the next request replays.
                         wire_calls.extend(reply.tool_calls.iter().cloned());
@@ -8335,6 +8399,34 @@ where
 /// was replaced by another row".
 pub const DELETED_MARKER: &str = "deleted";
 
+/// Cancellation handles for model calls currently streaming. Tauri's cancel
+/// command flips these flags; the HTTP reader polls between chunks and drops
+/// the response, which actually closes the connection.
+static ACTIVE_STREAMS: std::sync::OnceLock<std::sync::Mutex<Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>>> = std::sync::OnceLock::new();
+static NEXT_STREAM_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+struct ActiveStreamGuard(u64);
+impl Drop for ActiveStreamGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = ACTIVE_STREAMS.get() {
+            if let Ok(mut active) = slot.lock() { active.retain(|(id, _)| *id != self.0); }
+        }
+    }
+}
+fn track_active_stream(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> ActiveStreamGuard {
+    let id = NEXT_STREAM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ACTIVE_STREAMS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock().unwrap_or_else(|e| e.into_inner()).push((id, flag));
+    ActiveStreamGuard(id)
+}
+/// Called by the host's cancel button; signals in-flight streams to stop reading.
+pub fn cancel_active_stream() {
+    if let Some(slot) = ACTIVE_STREAMS.get() {
+        if let Ok(active) = slot.lock() {
+            for (_, flag) in active.iter() { flag.store(true, std::sync::atomic::Ordering::Relaxed); }
+        }
+    }
+}
+
 /// The `superseded_by` marker for a turn the user asked to **regenerate**.
 ///
 /// The replacement does not exist yet: a regenerated turn is re-spoken in the
@@ -8830,6 +8922,7 @@ pub fn redo_round(
     session: &SessionId,
     round: &Round,
     new_user_text: &str,
+    defer_jobs: bool,
 ) -> Result<RedoOutcome, String> {
     let Some(user_turn_id) = round.user_turn_id.as_ref() else {
         return Err("this round has no line of yours to rewrite".to_owned());
@@ -8893,23 +8986,45 @@ pub fn redo_round(
     //  changed — so it is reported as stranded work rather than as a failed
     //  redo.
     let invalidated: Vec<String> = round.turn_ids();
-    let (invalidation, stranded) = match invalidate_jobs_depending_on(repo, session, &invalidated) {
-        Ok(outcome) => (outcome, None),
-        Err(failure) => {
-            //  The queue is another database, so this failure cannot be rolled
-            //  back into the rewrite — and it must not be reported as a failed
-            //  rewrite, because the conversation **was** rewritten. The
-            //  conversation changed; what is stranded is the queued work that
-            //  rested on the old text.
+    // #81.3：重跑的显示版先当“待定稿”。旧任务必须作废，但**不立刻按新版本重排**；
+    // 等用户带着下一句继续（或下次重启把当前显示版当定稿）后，由正常触发路径结算。
+    // 只作废不重排在这里是安全的：新回合会用同一份 store 载荷重新提交。
+    let (invalidation, stranded) = if defer_jobs {
+        let mut queue_outcome = InvalidationOutcome::default();
+        let mut queue_failure = None;
+        match open_queue_for(repo, session) {
+            Ok(Some(mut queue)) => match queue.supersede_jobs_depending_on(&invalidated) {
+                Ok(superseded) => queue_outcome.superseded = superseded.iter().map(|j| j.id.clone()).collect(),
+                Err(e) => {
+                    queue_failure = Some(QueueFailure::NotInvalidated {
+                        count: StrandedJobs::Unknown,
+                        why: format!("cannot supersede the jobs that read this turn: {e}"),
+                    });
+                }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                queue_failure = Some(QueueFailure::NotInvalidated {
+                    count: StrandedJobs::Unknown,
+                    why: e.to_string(),
+                });
+            }
+        }
+        if let Some(failure) = queue_failure {
             eprintln!("⚠ 队列作废失败：{failure}");
-            //  Keep whatever the failure carries. A failure halfway through the
-            //  re-queue loop means some replacements **did** make it into the
-            //  queue; throwing the outcome away would make the report say
-            //  "nothing was re-queued" when some of it was.
             (InvalidationOutcome::from_failure(&failure), Some(failure))
+        } else {
+            (queue_outcome, None)
+        }
+    } else {
+        match invalidate_jobs_depending_on(repo, session, &invalidated) {
+            Ok(outcome) => (outcome, None),
+            Err(failure) => {
+                eprintln!("⚠ 队列作废失败：{failure}");
+                (InvalidationOutcome::from_failure(&failure), Some(failure))
+            }
         }
     };
-
     Ok(RedoOutcome {
         user_turn_id: new_user_id.as_str().to_string(),
         invalidation,

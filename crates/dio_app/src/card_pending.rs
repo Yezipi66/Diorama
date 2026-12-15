@@ -89,7 +89,7 @@ impl PendingStore {
         &self.cards_dir
     }
 
-    fn proposal_dir(&self, proposal_id: &str) -> PathBuf {
+    pub(crate) fn proposal_dir(&self, proposal_id: &str) -> PathBuf {
         self.cards_dir.join(".pending").join(proposal_id)
     }
 
@@ -148,6 +148,23 @@ impl PendingStore {
             object.remove("raw");
         }
         write_json(&dir.join("meta.json"), &meta)
+    }
+
+    /// Rewrite `card.json` of an already-staged **non-draft** proposal in place.
+    ///
+    /// 精修（#82）只在整体成功后覆盖机械结果：`meta.json` 不携带卡体，
+    /// 所以只需重写 `card.json`，其余元数据原样不动。
+    pub fn rewrite_staged_card(&self, proposal: &CardProposal) -> Result<(), PendingError> {
+        if proposal.status == crate::card_gen::ProposalStatus::Draft {
+            return Err(PendingError::Card(
+                "a draft is rewritten via rewrite_draft".to_string(),
+            ));
+        }
+        let dir = self.proposal_dir(&proposal.proposal_id);
+        if !dir.is_dir() {
+            return Err(PendingError::NotFound(proposal.proposal_id.clone()));
+        }
+        write_json(&dir.join("card.json"), &proposal.card)
     }
 
     /// Every staged proposal, oldest first. Unreadable entries are skipped;
@@ -353,6 +370,28 @@ pub fn sniff_ext(bytes: &[u8]) -> &'static str {
 
 /// Approve a staged proposal: mint an id, land the raw/portrait/avatar images,
 /// write the card, record its v0 baseline, then delete the staging dir.
+/// Scan an import proposal's standard-expression assets staged beside `card.json`.
+///
+/// Filenames are `expression_<standard-label>.<ext>`; anything else is not
+/// guessed and stays out of the card.
+fn staged_expression_images(
+    pending: &PendingStore,
+    proposal_id: &str,
+) -> Vec<(dio_core::expression::StandardExpression, String, Vec<u8>)> {
+    let root = pending.proposal_dir(proposal_id);
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    entries.filter_map(|entry| {
+        let entry = entry.ok()?;
+        let path = entry.path();
+        let name = path.file_name()?.to_str()?.to_owned();
+        let rest = name.strip_prefix("expression_")?;
+        let (label, ext) = rest.split_once('.')?;
+        let label = dio_core::expression::StandardExpression::parse_label(label)?;
+        let bytes = std::fs::read(path).ok()?;
+        Some((label, ext.to_ascii_lowercase(), bytes))
+    }).collect()
+}
+
 pub fn approve_proposal(
     pending: &PendingStore,
     proposal_id: &str,
@@ -418,6 +457,19 @@ pub fn approve_proposal(
             &img.bytes,
         ));
         card.extensions.avatar_ref = Some(format!("{id}_avatar.{}", img.ext));
+    }
+    // Imported standard-expression assets land with the same rollback contract
+    // as portraits: the refs are written only after every file succeeded.
+    let expression_images: Vec<(String, Vec<u8>)> = staged_expression_images(pending, proposal_id)
+        .into_iter()
+        .map(|(label, ext, bytes)| {
+            let file = format!("{id}_expression_{}.{}", label.as_str(), ext);
+            card.extensions.expression_refs.insert(label.as_str().to_string(), file.clone());
+            (file, bytes)
+        })
+        .collect();
+    for (file, bytes) in &expression_images {
+        planned.push((cards_dir.join(file), bytes));
     }
     card.extensions.portrait_crop = assets.portrait_crop;
     card.extensions.avatar_crop = assets.avatar_crop;

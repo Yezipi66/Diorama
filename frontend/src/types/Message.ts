@@ -19,6 +19,10 @@ export interface Message {
    */
   scene?: string;
   timestamp: number;
+  /** 正在接收 SSE 增量，尚无落库 turn_id。 */
+  streaming?: boolean;
+  /** 该条已实时显示过增量，落库后的最终事件不再重播打字机。 */
+  alreadyStreamed?: boolean;
   /**
    * 这条消息附带的图片。**只有路径**，内容按需读（`readImageDataUrl`）。
    *

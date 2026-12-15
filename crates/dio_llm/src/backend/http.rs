@@ -55,6 +55,10 @@ pub struct HttpWriteConfig {
     pub(crate) api_key: Option<SecretKey>,
     /// Per-request timeout. A slow write model must never stall a turn.
     pub timeout: Duration,
+    /// Sampling policy; `None` keeps the provider default for each field.
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub max_tokens: Option<u32>,
 }
 
 impl HttpWriteConfig {
@@ -69,6 +73,9 @@ impl HttpWriteConfig {
             model: model.into(),
             api_key: None,
             timeout: Duration::from_secs(60),
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
         }
     }
 
@@ -83,6 +90,19 @@ impl HttpWriteConfig {
         self.timeout = timeout;
         self
     }
+
+    /// Apply optional sampling settings. Blank settings never reach the wire.
+    pub fn with_sampling(
+        mut self,
+        temperature: Option<f32>,
+        top_p: Option<f32>,
+        max_tokens: Option<u32>,
+    ) -> Self {
+        self.temperature = temperature;
+        self.top_p = top_p;
+        self.max_tokens = max_tokens;
+        self
+    }
 }
 
 // Hand-written so the key can never reach a log through `{:?}`.
@@ -93,6 +113,9 @@ impl fmt::Debug for HttpWriteConfig {
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("timeout", &self.timeout)
+            .field("temperature", &self.temperature)
+            .field("top_p", &self.top_p)
+            .field("max_tokens", &self.max_tokens)
             .finish()
     }
 }
@@ -132,7 +155,10 @@ impl HttpWriteModel {
 
     /// Create a fresh chat model (with its own runtime) for one call.
     fn chat(&self) -> Result<super::http_chat::HttpChatModel, WriteModelError> {
-        let chat_config = super::http_chat::HttpChatConfig::from(self.config.clone());
+        let mut chat_config = super::http_chat::HttpChatConfig::from(self.config.clone());
+        chat_config.temperature = self.config.temperature;
+        chat_config.top_p = self.config.top_p;
+        chat_config.max_tokens = self.config.max_tokens;
         super::http_chat::HttpChatModel::new(chat_config)
             .map_err(|_| WriteModelError::NotConfigured)
     }

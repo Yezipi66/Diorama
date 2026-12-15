@@ -183,6 +183,16 @@ impl<M: ChatModel> ChatModel for Metered<M> {
         let _lease = self.hub.acquire(&self.role).map_err(hub_error_to_chat)?;
         self.inner.reply(request)
     }
+
+    fn reply_streaming(
+        &self,
+        request: &ChatRequest<'_>,
+        on_delta: &dyn Fn(&str),
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<ChatReply, ChatModelError> {
+        let _lease = self.hub.acquire(&self.role).map_err(hub_error_to_chat)?;
+        self.inner.reply_streaming(request, on_delta, cancel)
+    }
 }
 
 /// Translate a hub failure into the conversation vocabulary.

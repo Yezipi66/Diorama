@@ -120,6 +120,35 @@ pub const ENV_IMAGE_REPLAY_ROUNDS: &str = "DIORAMA_IMAGE_REPLAY_ROUNDS";
 /// 出厂轮数：5 轮的下限式过滤。
 pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 
+pub const ENV_CHAT_STREAMING: &str = "DIORAMA_CHAT_STREAMING";
+/// 对话通道采样参数：未配置时不发送。
+pub const ENV_CHAT_TEMPERATURE: &str = "DIORAMA_CHAT_TEMPERATURE";
+pub const ENV_CHAT_TOP_P: &str = "DIORAMA_CHAT_TOP_P";
+pub const ENV_CHAT_MAX_TOKENS: &str = "DIORAMA_CHAT_MAX_TOKENS";
+pub const ENV_WRITE_TEMPERATURE: &str = "DIORAMA_WRITE_TEMPERATURE";
+pub const ENV_WRITE_TOP_P: &str = "DIORAMA_WRITE_TOP_P";
+pub const ENV_WRITE_MAX_TOKENS: &str = "DIORAMA_WRITE_MAX_TOKENS";
+pub const ENV_DIRECTOR_TEMPERATURE: &str = "DIORAMA_DIRECTOR_TEMPERATURE";
+pub const ENV_DIRECTOR_TOP_P: &str = "DIORAMA_DIRECTOR_TOP_P";
+pub const ENV_DIRECTOR_MAX_TOKENS: &str = "DIORAMA_DIRECTOR_MAX_TOKENS";
+pub const ENV_STATE_TEMPERATURE: &str = "DIORAMA_STATE_TEMPERATURE";
+pub const ENV_STATE_TOP_P: &str = "DIORAMA_STATE_TOP_P";
+pub const ENV_STATE_MAX_TOKENS: &str = "DIORAMA_STATE_MAX_TOKENS";
+pub const ENV_CARD_TEMPERATURE: &str = "DIORAMA_CARD_TEMPERATURE";
+pub const ENV_CARD_TOP_P: &str = "DIORAMA_CARD_TOP_P";
+pub const ENV_CARD_MAX_TOKENS: &str = "DIORAMA_CARD_MAX_TOKENS";
+
+/// 采样设置解析：留空/非法一律 `None`（不发字段），范围按服务端惯例约束。
+fn parse_temperature(raw: Option<String>) -> Option<f32> {
+    raw.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
+}
+fn parse_top_p(raw: Option<String>) -> Option<f32> {
+    raw.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+}
+fn parse_max_tokens(raw: Option<String>) -> Option<u32> {
+    raw.and_then(|v| v.parse::<u32>().ok()).filter(|v| *v > 0)
+}
+
 /// Environment variable overriding [`Settings::card_tool_enabled`].
 ///
 /// `true` (the default) advertises the chat LLM's `request_card_generation`
@@ -592,6 +621,37 @@ impl ImageReplayMode {
     }
 }
 
+/// One text lane's optional sampling overrides. `None` never reaches the wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LaneSampling {
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub max_tokens: Option<u32>,
+}
+
+impl LaneSampling {
+    /// Read one lane's three `DIORAMA_*` keys with the shared rules.
+    fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>, prefix: &str) -> Self {
+        let key = |suffix: &str| lookup(&format!("{prefix}_{suffix}"));
+        Self {
+            temperature: parse_temperature(key("TEMPERATURE")),
+            top_p: parse_top_p(key("TOP_P")),
+            max_tokens: parse_max_tokens(key("MAX_TOKENS")),
+        }
+    }
+
+    /// As the model-request options the hub applies.
+    #[cfg(feature = "llm-http")]
+    pub fn request_options(&self) -> dio_llm::backend::http_chat::ChatRequestOptions {
+        dio_llm::backend::http_chat::ChatRequestOptions {
+            temperature: self.temperature,
+            top_p: self.top_p,
+            max_tokens: self.max_tokens,
+            streaming: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// OpenAI-compatible base URL for the write role.
@@ -655,6 +715,17 @@ pub struct Settings {
     /// the model actually said -- so the only honest moment to decline paying
     /// for a hidden reasoning trace is before it is produced.
     pub chat_thinking: bool,
+    /// 对话回复是否使用真实 SSE 流式输出；导演、状态、记忆不受影响。
+    pub chat_streaming: bool,
+    /// 对话通道采样参数；`None` = 不发送。
+    pub chat_temperature: Option<f32>,
+    pub chat_top_p: Option<f32>,
+    pub chat_max_tokens: Option<u32>,
+    /// Per-lane sampling overrides for the non-chat text lanes.
+    pub write_sampling: LaneSampling,
+    pub director_sampling: LaneSampling,
+    pub state_sampling: LaneSampling,
+    pub card_sampling: LaneSampling,
     /// Whether the card lane may think. Off by default, like `chat_thinking`.
     pub card_thinking: bool,
     /// 「重写这条回复」一次给几条候选。
@@ -917,6 +988,14 @@ impl Default for Settings {
             queue_retry_base_delay: None,
             queue_retry_max_backoff: None,
             chat_thinking: false,
+            chat_streaming: false,
+            chat_temperature: None,
+            chat_top_p: None,
+            chat_max_tokens: None,
+            write_sampling: LaneSampling::default(),
+            director_sampling: LaneSampling::default(),
+            state_sampling: LaneSampling::default(),
+            card_sampling: LaneSampling::default(),
             card_thinking: false,
             reply_candidates: DEFAULT_REPLY_CANDIDATES,
             reply_autogen: true,
@@ -975,6 +1054,16 @@ impl Settings {
             dio_llm::ThinkingPolicy::ProviderDefault
         } else {
             dio_llm::ThinkingPolicy::Off
+        }
+    }
+
+    #[cfg(feature = "llm-http")]
+    pub fn chat_request_options(&self) -> dio_llm::backend::http_chat::ChatRequestOptions {
+        dio_llm::backend::http_chat::ChatRequestOptions {
+            temperature: self.chat_temperature,
+            top_p: self.chat_top_p,
+            max_tokens: self.chat_max_tokens,
+            streaming: self.chat_streaming,
         }
     }
 
@@ -1045,6 +1134,14 @@ impl Settings {
             queue_retry_base_delay: d.queue_retry_base_delay,
             queue_retry_max_backoff: d.queue_retry_max_backoff,
             chat_thinking: var(ENV_CHAT_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            chat_streaming: var(ENV_CHAT_STREAMING).is_some_and(|v| v.eq_ignore_ascii_case("true")),
+            chat_temperature: parse_temperature(var(ENV_CHAT_TEMPERATURE)),
+            chat_top_p: parse_top_p(var(ENV_CHAT_TOP_P)),
+            chat_max_tokens: parse_max_tokens(var(ENV_CHAT_MAX_TOKENS)),
+            write_sampling: LaneSampling::from_lookup(&var, "DIORAMA_WRITE"),
+            director_sampling: LaneSampling::from_lookup(&var, "DIORAMA_DIRECTOR"),
+            state_sampling: LaneSampling::from_lookup(&var, "DIORAMA_STATE"),
+            card_sampling: LaneSampling::from_lookup(&var, "DIORAMA_CARD"),
             card_thinking: var(ENV_CARD_THINKING).is_some_and(|v| v.eq_ignore_ascii_case("on")),
             // 越界收进 0..=6 而不是报错：这个数是用户手填的，6 以上一次请求就会
             // 长到模型开始交半句（见 `reply_rewrite::MAX_CANDIDATES`）。

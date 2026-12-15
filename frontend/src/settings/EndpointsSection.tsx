@@ -13,6 +13,7 @@ import {
   type EndpointCardDto,
   type EndpointKind,
   type LaneId,
+  type LaneSamplingDto,
   cancelLlmCall,
   isCancelled,
   newCallId,
@@ -115,6 +116,8 @@ export interface LaneMeta {
   endpoint: keyof AppSettingsDto;
   model: keyof AppSettingsDto;
   timeout: keyof AppSettingsDto;
+  /** 文字通道采样参数对象；立绘无此字段。 */
+  sampling?: keyof AppSettingsDto;
   /** 这一路有思考开关时：开关的标签。 */
   thinking?: string;
 }
@@ -127,6 +130,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "chat_endpoint",
     model: "chat_model",
     timeout: "chat_timeout_secs",
+    sampling: undefined,
     thinking: "对话思考",
   },
   {
@@ -135,6 +139,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "write_endpoint",
     model: "write_model",
     timeout: "write_timeout_secs",
+    sampling: "write_sampling",
   },
   {
     id: "director",
@@ -142,6 +147,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "director_endpoint",
     model: "director_model",
     timeout: "director_timeout_secs",
+    sampling: "director_sampling",
   },
   {
     id: "state",
@@ -149,6 +155,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "state_endpoint",
     model: "state_model",
     timeout: "state_timeout_secs",
+    sampling: "state_sampling",
   },
   {
     id: "card",
@@ -156,6 +163,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "card_endpoint",
     model: "card_model",
     timeout: "card_timeout_secs",
+    sampling: "card_sampling",
     thinking: "角色卡思考",
   },
   {
@@ -164,6 +172,7 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "portrait_endpoint",
     model: "portrait_model",
     timeout: "portrait_timeout_secs",
+    sampling: undefined,
   },
 ];
 
@@ -171,6 +180,7 @@ export interface LaneDraft {
   endpointId: string;
   model: string;
   timeout: string;
+  sampling: { temperature: string; top_p: string; max_tokens: string };
 }
 
 export const trimUrl = (url: string): string => url.trim().replace(/\/+$/, "");
@@ -218,10 +228,16 @@ export function laneFrom(
       ? undefined
       : cards.find((c) => trimUrl(c.base_url) === url && laneAccepts(lane.id, c.kind));
   const timeout = settings[lane.timeout] as number | null | undefined;
+  const sampling = lane.sampling ? (settings[lane.sampling] as LaneSamplingDto | undefined) : undefined;
   return {
     endpointId: match?.id ?? "",
     model: String(settings[lane.model] ?? ""),
     timeout: timeout === null || timeout === undefined ? "" : String(timeout),
+    sampling: {
+      temperature: sampling?.temperature == null ? "" : String(sampling.temperature),
+      top_p: sampling?.top_p == null ? "" : String(sampling.top_p),
+      max_tokens: sampling?.max_tokens == null ? "" : String(sampling.max_tokens),
+    },
   };
 }
 
@@ -249,6 +265,32 @@ export const timeoutInvalid = (raw: string): boolean => {
   const value = Number.parseInt(trimmed, 10);
   return !Number.isFinite(value) || value <= 0;
 };
+
+/** 留空 = 不发送该采样参数，沿用服务商默认。非法值由表单拦住。 */
+function parseOptionalNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+function samplingInvalid(options: { temperature: string; top_p: string; max_tokens: string }): boolean {
+  const temp = options.temperature.trim();
+  if (temp !== "") {
+    const n = Number(temp);
+    if (!Number.isFinite(n) || n < 0 || n > 2) return true;
+  }
+  const p = options.top_p.trim();
+  if (p !== "") {
+    const n = Number(p);
+    if (!Number.isFinite(n) || n < 0 || n > 1) return true;
+  }
+  const tokens = options.max_tokens.trim();
+  if (tokens !== "") {
+    const n = Number(tokens);
+    if (!Number.isInteger(n) || n <= 0) return true;
+  }
+  return false;
+}
 
 function probeSummary(draft: EndpointDraft): string {
   switch (draft.probe.kind) {
@@ -404,6 +446,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
   const [lanes, setLanes] = useState<Record<LaneId, LaneDraft> | null>(null);
   const [thinking, setThinking] = useState<{ chat: boolean; card: boolean }>({ chat: false, card: false });
   const [dirty, setDirty] = useState(false);
+  const [chatOptions, setChatOptions] = useState({ streaming: false, temperature: "", top_p: "", max_tokens: "" });
   /** 本地临时 id 的序号，只在这张表单里有意义。 */
   const newSeq = useRef(0);
   /** 上一次按哪份设置对过各路绑定；只有设置换了一份（重读）才重新对。 */
@@ -442,6 +485,12 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     setThinking((prev) =>
       dirty ? prev : { chat: settings.chat_thinking, card: settings.card_thinking ?? false },
     );
+    setChatOptions((prev) => dirty ? prev : {
+      streaming: settings.chat_streaming ?? false,
+      temperature: settings.chat_temperature == null ? "" : String(settings.chat_temperature),
+      top_p: settings.chat_top_p == null ? "" : String(settings.chat_top_p),
+      max_tokens: settings.chat_max_tokens == null ? "" : String(settings.chat_max_tokens),
+    });
   }, [settings, cards, dirty]);
 
   const change = (index: number, patch: Partial<EndpointDraft>) => {
@@ -597,8 +646,17 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           endpoint_id: lanes[lane.id].endpointId,
           model: lanes[lane.id].model,
           timeout_secs: parseTimeout(lanes[lane.id].timeout),
+          sampling: lane.sampling ? {
+            temperature: parseOptionalNumber(lanes[lane.id].sampling.temperature),
+            top_p: parseOptionalNumber(lanes[lane.id].sampling.top_p),
+            max_tokens: parseOptionalNumber(lanes[lane.id].sampling.max_tokens),
+          } : undefined,
         })),
         chat_thinking: thinking.chat,
+        chat_streaming: chatOptions.streaming,
+        chat_temperature: parseOptionalNumber(chatOptions.temperature),
+        chat_top_p: parseOptionalNumber(chatOptions.top_p),
+        chat_max_tokens: parseOptionalNumber(chatOptions.max_tokens),
         card_thinking: thinking.card,
         clear_keys: cards
           .filter((card) => card.clearKey && !isNewId(card.id))
@@ -642,7 +700,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
       return laneNeedsModel(lane.id, bound?.kind);
     });
   const timeoutBad = !!lanes && LANES.some((lane) => timeoutInvalid(lanes[lane.id].timeout));
-  const invalid = addressMissing || modelMissing || timeoutBad;
+  const chatSamplingBad = samplingInvalid(chatOptions);
+  const laneSamplingBad = !!lanes && LANES.some((lane) => lane.sampling && samplingInvalid(lanes[lane.id].sampling));
+  const invalid = addressMissing || modelMissing || timeoutBad || chatSamplingBad || laneSamplingBad;
 
   return (
     <section data-slot="settings-connections" className="space-y-5">
@@ -861,17 +921,40 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         </div>
       )}
 
-      <div className="space-y-3 border-t border-border/60 pt-4">
-        <div>
-          <h3 className="text-sm font-medium">模型分配</h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。立绘一路另可使用 ComfyUI 与 SD WebUI 端点，未绑定时不生成立绘，角色卡文字照常生成。
-          </p>
+      <div className="space-y-3 rounded-lg border border-border/60 p-3">
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" aria-label="对话流式输出" checked={chatOptions.streaming}
+            onChange={(e) => { setChatOptions((p) => ({ ...p, streaming: e.target.checked })); setDirty(true); }}
+            className="size-3.5 accent-primary" />
+          <span>对话流式输出</span>
+          <span className="text-[11px] text-muted-foreground">边生成边显示；不支持时退回完整回复</span>
+        </label>
+        <div className="grid grid-cols-3 gap-2">
+          {([["conversationTemperature", "temperature", "温度"], ["conversationTopP", "top_p", "Top P"], ["conversationMaxTokens", "max_tokens", "最大输出"]] as const).map(([id, key, label]) => (
+            <div key={id} className="min-w-0 space-y-1">
+              <Label htmlFor={id} className="text-[10px] text-muted-foreground">{label}</Label>
+              <Input id={id} aria-label={`对话${label}`} inputMode="decimal" placeholder="默认" value={chatOptions[key]}
+                onChange={(e) => { setChatOptions((p) => ({ ...p, [key]: e.target.value })); setDirty(true); }} className="h-8 text-xs" />
+            </div>
+          ))}
         </div>
+        <p className="text-[11px] text-muted-foreground">温度、Top P、最大输出留空就不发送，保留服务商默认。</p>
+      </div>
 
-        {lanes === null ? null : (
-          <div className="space-y-2">
-            {LANES.map((lane) => {
+      {lanes === null ? null : (
+        <div className="space-y-2">
+          <div>
+            <h3 className="text-sm font-medium">模型分配</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。立绘一路另可使用 ComfyUI 与 SD WebUI 端点，未绑定时不生成立绘，角色卡文字照常生成。
+            </p>
+          </div>
+        </div>
+      )}
+
+      {lanes === null ? null : (
+        <div className="space-y-2">
+          {LANES.map((lane) => {
               const draft = lanes[lane.id];
               const usable = (cards ?? []).filter((card) => laneAccepts(lane.id, card.kind));
               const bound = usable.find((card) => card.id === draft.endpointId);
@@ -949,6 +1032,23 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       className="h-8 text-xs"
                     />
                   </div>
+                  {lane.sampling ? (
+                    <div className="col-span-2 grid grid-cols-3 gap-2 sm:col-span-1">
+                      {([["temperature","温度"], ["top_p","Top P"], ["max_tokens","最大输出"]] as const).map(([key,label]) => (
+                        <div key={key} className="min-w-0 space-y-1">
+                          <Label className="whitespace-nowrap text-[10px] text-muted-foreground">{label}</Label>
+                          <Input
+                            aria-label={`${lane.label}${label}`}
+                            value={draft.sampling[key]}
+                            onChange={(e) => changeLane(lane.id, { sampling: { ...draft.sampling, [key]: e.target.value } })}
+                            inputMode="decimal"
+                            placeholder="默认"
+                            className="h-8 min-w-0 text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                   {lane.thinking ? (
                     <div className="min-w-0 space-y-1">
                       <Label htmlFor={`routing-${lane.id}-thinking`} className="whitespace-nowrap text-[10px] text-muted-foreground">
@@ -970,10 +1070,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                 </div>
               );
             })}
-          </div>
-        )}
-        <p className="text-[11px] text-muted-foreground">思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
-      </div>
+          <p className="text-[11px] text-muted-foreground">思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
+        </div>
+      )}
 
       {addressMissing ? (
         <p role="alert" className="text-xs text-destructive">
@@ -988,6 +1087,16 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
       {timeoutBad ? (
         <p role="alert" className="text-xs text-destructive">
           超时须为正整数（秒）。
+        </p>
+      ) : null}
+      {laneSamplingBad ? (
+        <p role="alert" className="text-xs text-destructive">
+          各通道温度须在 0–2，Top P 须在 0–1，最大输出须为正整数；留空表示不发送。
+        </p>
+      ) : null}
+      {chatSamplingBad ? (
+        <p role="alert" className="text-xs text-destructive">
+          温度须在 0–2，Top P 须在 0–1，最大输出须为正整数；留空表示不发送。
         </p>
       ) : null}
       {error ? (
