@@ -71,6 +71,39 @@ class MainActivity : TauriActivity() {
   /** 正在等结果的选文件请求；值是对应的 JS 回调 id。 */
   private var pendingPickId: String? = null
 
+  /** 正在等结果的「另存为」请求：JS 回调 id 与要复制的源文件。 */
+  private var pendingSaveId: String? = null
+  private var pendingSaveSrc: String? = null
+
+  /**
+   * 「另存为」：用户在系统文件选择器里选位置与文件名，这里把已导出的文件复制过去。
+   * 走 `ACTION_CREATE_DOCUMENT`，同样不需要任何存储权限。结果复用
+   * `__dioramaPickDone`：成功时 path 为所选文件的显示名，取消时为 null。
+   */
+  private val saveLauncher =
+    registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val id = pendingSaveId ?: return@registerForActivityResult
+      val src = pendingSaveSrc
+      pendingSaveId = null
+      pendingSaveSrc = null
+      val uri: Uri? = result.data?.data
+      if (result.resultCode != RESULT_OK || uri == null || src == null) {
+        resolvePick(id, null, null)
+        return@registerForActivityResult
+      }
+      try {
+        File(src).inputStream().use { input ->
+          contentResolver.openOutputStream(uri, "w").use { output ->
+            requireNotNull(output) { "无法写入所选位置" }
+            input.copyTo(output)
+          }
+        }
+        resolvePick(id, displayName(uri) ?: uri.toString(), null)
+      } catch (e: Exception) {
+        resolvePick(id, null, e.message ?: "保存文件失败")
+      }
+    }
+
   private val pickLauncher =
     registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val id = pendingPickId ?: return@registerForActivityResult
@@ -246,6 +279,26 @@ class MainActivity : TauriActivity() {
   inner class Bridge {
     @JavascriptInterface
     fun insets(): String = insetsJson
+
+    @JavascriptInterface
+    fun saveFile(srcPath: String, suggestedName: String, mime: String, callbackId: String) {
+      runOnUiThread {
+        pendingSaveId = callbackId
+        pendingSaveSrc = srcPath
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+          addCategory(Intent.CATEGORY_OPENABLE)
+          type = if (mime.isBlank()) "application/octet-stream" else mime
+          putExtra(Intent.EXTRA_TITLE, suggestedName)
+        }
+        try {
+          saveLauncher.launch(intent)
+        } catch (e: Exception) {
+          pendingSaveId = null
+          pendingSaveSrc = null
+          resolvePick(callbackId, null, e.message ?: "无法打开保存位置选择器")
+        }
+      }
+    }
 
     @JavascriptInterface
     fun pickFile(mime: String, callbackId: String) {

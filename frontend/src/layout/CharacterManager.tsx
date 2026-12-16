@@ -180,6 +180,9 @@ ${MANAGER_TOKENS_CSS}
   background: transparent;
 }
 .cm-input {
+  /* 输入框与下拉框的默认最小宽度来自字数（textarea 的 cols、select 的最长选项），
+     手机上会把整行撑出面板、让字段区可以横向滑动。一律允许收窄。 */
+  min-width: 0;
   /* 全透明，和「角色卡」tab 的透明行同一套观感：立绘直接透出来。
      边框默认不可见，只在 focus（强调色）/ 改过（未保存色）时才出现。 */
   background: transparent;
@@ -1417,7 +1420,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 </div>
 
                 {/* 字段区：立绘铺在这一块的底层，字段面板压在上面。
-                    贴右下角、整幅显示；横向遮罩让右边看得到人、左边读得清字。
+                    高度铺满、贴右边；横向遮罩让右边看得到人、左边读得清字。
                     立绘层内容为空、`aria-hidden`，它只是一张背景图。 */}
                 <div className="relative flex-1 min-h-0">
                   {detailPortraitUrl ? (
@@ -1431,8 +1434,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                         // 由外层 overflow 裁掉，立绘不随键盘上移。
                         bottom: "calc(0px - var(--ime-bottom))",
                         backgroundImage: `url("${detailPortraitUrl}")`,
-                        backgroundSize: "contain",
-                        backgroundPosition: "right bottom",
+                        // 高度铺满字段区、贴右边，宽出来的部分从左侧裁掉；左缘的渐隐交给遮罩。
+                        backgroundSize: "auto 100%",
+                        backgroundPosition: "right top",
                         backgroundRepeat: "no-repeat",
                         opacity: appearance.detailPortraitOpacity / 100,
                         maskImage: detailPortraitMask(appearance.detailPortraitFade),
@@ -1441,7 +1445,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     />
                   ) : null}
                   <div
-                    className="absolute inset-0 overflow-y-auto"
+                    className="absolute inset-0 overflow-y-auto overflow-x-hidden"
                     style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}
                   >
                     {activeTab === "state" && readOnlyState ? (

@@ -42,6 +42,8 @@ declare global {
     DioramaHost?: {
       insets(): string;
       pickFile(mime: string, callbackId: string): void;
+      /** 旧版安装包没有这个方法。 */
+      saveFile?(srcPath: string, suggestedName: string, mime: string, callbackId: string): void;
     };
     /** 原生推送的 inset 变化。 */
     __dioramaHostInsets?: (v: HostInsets) => void;
@@ -155,6 +157,40 @@ export function pickFileOnAndroid(mime = "*/*"): Promise<string | null> {
     });
     try {
       host.pickFile(mime, id);
+    } catch (e) {
+      pendingPicks.delete(id);
+      reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  });
+}
+
+/** 当前安卓宿主是否支持「另存为」（旧安装包不支持）。 */
+export function canSaveFileOnAndroid(): boolean {
+  return typeof window.DioramaHost?.saveFile === "function";
+}
+
+/**
+ * 打开系统「另存为」，把应用内已导出的文件复制到用户选的位置。
+ *
+ * 返回所选文件的显示名；用户取消时给 `null`；写失败时 reject。
+ */
+export function saveFileOnAndroid(
+  srcPath: string,
+  suggestedName: string,
+  mime = "application/octet-stream",
+): Promise<string | null> {
+  const host = window.DioramaHost;
+  if (!host?.saveFile) return Promise.reject(new Error("当前安装包不支持选择保存位置"));
+  const save = host.saveFile.bind(host);
+
+  return new Promise((resolve, reject) => {
+    const id = `save-${Date.now()}-${++pickSeq}`;
+    pendingPicks.set(id, ({ path, error }) => {
+      if (error) reject(new Error(error));
+      else resolve(path);
+    });
+    try {
+      save(srcPath, suggestedName, mime, id);
     } catch (e) {
       pendingPicks.delete(id);
       reject(e instanceof Error ? e : new Error(String(e)));

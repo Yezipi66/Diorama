@@ -161,8 +161,8 @@ describe("角色管理的立绘展示", () => {
     expect(layer).not.toBeNull();
     // 整幅显示、贴右下角：人物站在详情区底边。
     expect(layer!.style.backgroundImage).toContain("data:image/png;base64,photor");
-    expect(layer!.style.backgroundSize).toBe("contain");
-    expect(layer!.style.backgroundPosition).toBe("right bottom");
+    expect(layer!.style.backgroundSize).toBe("auto 100%");
+    expect(layer!.style.backgroundPosition).toBe("right top");
 
     // 左栏只放列表，不放立绘。
     expect(document.querySelector('[data-slot="list-portrait"]')).toBeNull();

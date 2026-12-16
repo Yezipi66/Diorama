@@ -7,6 +7,7 @@ import { useTauriEvent } from "../hooks/useTauriEvent";
 import { TurnGroup } from "./TurnGroup";
 import { Composer } from "./Composer";
 import { TypingIndicator } from "./TypingIndicator";
+import { DirectorIndicator } from "./DirectorIndicator";
 import { useNarrativeStream, WORLD_CHANGED_PREFIX, WORLD_CHANGING_NOTE } from "./useNarrativeStream";
 import { formatElapsed, useElapsedSeconds } from "../components/wait/useElapsed";
 import { useWorldNotes } from "./useWorldNotes";
@@ -463,6 +464,9 @@ export function NarrativeStream({
               </span>
             </div>
           ))}
+
+          {/* 导演 LLM 在决定下一位发言：与待处理栏同一盏呼吸灯。 */}
+          <DirectorIndicator hidden={Boolean(stream.typingCharacterName)} />
 
           {/* 正在输入：只对 speaker-change 选中的那一个角色。 */}
           {stream.typingCharacterName ? (

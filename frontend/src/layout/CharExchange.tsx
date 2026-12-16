@@ -23,7 +23,7 @@ import {
   type CharacterSummaryDto,
 } from "../api";
 import { isAndroidPlatform } from "./windowApi";
-import { pickFileOnAndroid } from "./androidHost";
+import { canSaveFileOnAndroid, pickFileOnAndroid, saveFileOnAndroid } from "./androidHost";
 import { toast } from "sonner";
 import { charFailureText, charImportNoteText } from "./charExchangeText";
 
@@ -216,7 +216,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
   const [allExportSelected, setAllExportSelected] = useState(false);
   const [outDir, setOutDir] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [exportRows, setExportRows] = useState<CharExportRow[] | null>(null);
+  const [exportRows, setExportRows] = useState<ExportRowView[] | null>(null);
 
   const toggleExport = useCallback((id: string) => {
     setSelectedExport((prev) => {
@@ -265,6 +265,22 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
     try {
       const rows = await exportCharacterChars(Array.from(selectedExport), exportDir!);
       setExportRows(rows);
+      // 安卓：逐个弹出系统「另存为」，用户选位置；取消则文件留在应用下载目录。
+      if (isAndroidPlatform() && canSaveFileOnAndroid()) {
+        const next: ExportRowView[] = [...rows];
+        for (let i = 0; i < next.length; i += 1) {
+          const row = next[i];
+          if (!row.ok || !row.path) continue;
+          const name = row.path.split("/").pop() || `${row.name}.char`;
+          try {
+            const saved = await saveFileOnAndroid(row.path, name);
+            if (saved) next[i] = { ...row, savedAs: saved };
+          } catch (e: any) {
+            next[i] = { ...row, saveError: e?.message ?? String(e) };
+          }
+          setExportRows([...next]);
+        }
+      }
     } catch (e: any) {
       setExportError(`导出失败：${e?.reason ?? e?.message ?? String(e)}`);
     } finally {
@@ -470,8 +486,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {importRows && (
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
                 <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 4 }}>
-                  导入回执（{importRows.filter((r) => r.ok).length} 成 /{" "}
-                  {importRows.length} 试）：
+                  导入结果：成功 {importRows.filter((r) => r.ok).length} 个，共 {importRows.length} 个
                 </div>
                 {importRows.map((r) => (
                   <div
@@ -633,7 +648,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               )}
               {!folderMode && (
                 <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
-                  导出到系统下载目录
+                  {canSaveFileOnAndroid() ? "导出后选择保存位置；取消则留在应用下载目录" : "导出到应用下载目录"}
                 </div>
               )}
               {exportError && (
@@ -647,7 +662,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {exportRows && (
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
                 <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 4 }}>
-                  导出回执（{exportRows.filter((r) => r.ok).length} 成 / {exportRows.length} 试）：
+                  导出结果：成功 {exportRows.filter((r) => r.ok).length} 个，共 {exportRows.length} 个
                 </div>
                 {exportRows.map((r) => (
                   <div
@@ -663,12 +678,14 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                     }}
                   >
                     {r.ok ? "✓" : "✗"} {r.name}
-                    {r.ok && r.path && (
-                      <span style={{ color: "var(--muted-foreground)" }}>
-                        {" "}
-                        → {r.path}
-                        {r.versions != null && `（${r.versions} 个版本）`}
-                      </span>
+                    {r.ok && r.versions != null && `（${r.versions} 个版本）`}
+                    {r.ok && (r.savedAs || r.path) && (
+                      <div style={{ color: "var(--muted-foreground)", overflowWrap: "anywhere", wordBreak: "break-all" }}>
+                        {r.savedAs ? `已保存为 ${r.savedAs}` : r.path}
+                      </div>
+                    )}
+                    {r.saveError && (
+                      <div style={{ color: "var(--destructive)" }}>保存到所选位置失败：{r.saveError}，文件仍在上面的路径</div>
                     )}
                     {r.error && <span> · {charFailureText(r.error)}</span>}
                   </div>
@@ -681,6 +698,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
     </div>
   );
 }
+
+/** 导出回执的一行：后端结果，加上安卓「另存为」的去向。 */
+type ExportRowView = CharExportRow & { savedAs?: string; saveError?: string };
 
 const hintStyle: CSSProperties = {
   fontSize: 11,

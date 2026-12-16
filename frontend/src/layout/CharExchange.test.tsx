@@ -149,7 +149,7 @@ describe("导入链", () => {
     vi.mocked(importCharacterChars).mockResolvedValueOnce(rows);
 
     fireEvent.click(screen.getByRole("button", { name: /导入选中/ }));
-    await waitFor(() => expect(document.body.textContent).toContain("1 成 / 2 试"));
+    await waitFor(() => expect(document.body.textContent).toContain("成功 1 个，共 2 个"));
 
     const okLine = receiptLine("✓", "苏晚", "char_00000008", "3 个版本");
     expect(okLine.textContent).toContain("同名");
@@ -171,7 +171,7 @@ describe("导入链", () => {
     ]);
 
     fireEvent.click(screen.getByRole("button", { name: /导入选中/ }));
-    await waitFor(() => expect(document.body.textContent).toContain("0 成 / 1 试"));
+    await waitFor(() => expect(document.body.textContent).toContain("成功 0 个，共 1 个"));
 
     expect(onCastChanged).not.toHaveBeenCalled();
   });
@@ -197,7 +197,7 @@ describe("导入链", () => {
       { path: `${inbox}/苏晚.char`, ok: true, character_id: "char_00000008", name: "苏晚", versions: 3, note: "clean", error: null },
     ]);
     fireEvent.click(screen.getByRole("button", { name: /导入选中/ }));
-    await waitFor(() => expect(document.body.textContent).toContain("1 成 / 1 试"));
+    await waitFor(() => expect(document.body.textContent).toContain("成功 1 个，共 1 个"));
 
     // 再点一次目录按钮，用户在系统对话框里点了取消。
     vi.mocked(openCharFolderDialog).mockResolvedValueOnce(null);
@@ -206,7 +206,7 @@ describe("导入链", () => {
     await waitFor(() => expect(vi.mocked(openCharFolderDialog)).toHaveBeenCalledTimes(2));
     expect(vi.mocked(listCharPackages)).toHaveBeenCalledTimes(1);
     expect(checkboxNamed(/苏晚/).checked).toBe(true);
-    expect(document.body.textContent).toContain("1 成 / 1 试");
+    expect(document.body.textContent).toContain("成功 1 个，共 1 个");
   });
 });
 
@@ -263,7 +263,7 @@ describe("导出链", () => {
     await waitFor(() =>
       expect(vi.mocked(exportCharacterChars)).toHaveBeenCalledWith(["char_00000001"], "/tmp/out"),
     );
-    await waitFor(() => expect(document.body.textContent).toContain("1 成 / 2 试"));
+    await waitFor(() => expect(document.body.textContent).toContain("成功 1 个，共 2 个"));
 
     expect(receiptLine("✓", "苏晚", "/tmp/out/苏晚.char").textContent).toContain("3 个版本");
     const failLine = receiptLine("✗", "鬼差", "鬼差.char");
