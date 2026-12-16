@@ -45,6 +45,7 @@ type SettingsPage =
   | "write"
   | "card"
   | "session"
+  | "general"
   | "appearance"
   | "experimental"
   | "semantic-model"
@@ -74,6 +75,7 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   // 「角色与立绘」：角色卡生成开关与立绘一路（图像生成）在同一页，因为立绘只为
   // 生成的角色卡服务。页 id 仍是 `card`，跳转锚点不受改名影响。
   { id: "card", label: "角色与立绘", child: true },
+  { id: "general", label: "通用" },
   { id: "session", label: "世界与数据" },
   // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
   // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
@@ -672,6 +674,20 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 onSaved={reload}
                 onManageEndpoints={goToConnections}
               />
+            </div>
+
+            <div data-testid={`settings-page-general`} hidden={activePage !== "general"} className="space-y-5">
+              {settings ? (
+                <LaneSwitch
+                  settings={settings}
+                  field="as_triggers_reply"
+                  title="代演"
+                  label="代演后立即让角色接话"
+                  defaultOn={false}
+                  description="开启时，用 /as 替角色写下一句后，导演立即安排下一位接话；关闭时只记下这句台词，等玩家下一句再继续。"
+                  onSaved={reload}
+                />
+              ) : null}
             </div>
 
             <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>

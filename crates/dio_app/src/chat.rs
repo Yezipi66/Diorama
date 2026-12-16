@@ -4413,10 +4413,11 @@ where
         }
 
         if said == "/as" || said.starts_with("/as ") {
+            //  出错写成 `@note`：宿主只画协议行，裸文字行在界面上看不见。
             let as_args = match slash::AsArgs::parse(said) {
                 Ok(a) => a,
                 Err(e) => {
-                    writeln!(out, "{}", e.message()).map_err(io_failed)?;
+                    writeln!(out, "@note {}", e.message()).map_err(io_failed)?;
                     continue;
                 }
             };
@@ -4430,8 +4431,7 @@ where
                 .iter()
                 .find(|(id, _, _, _)| id.as_str() == wanted)
             else {
-                writeln!(out, "没有这个角色：{wanted}").map_err(io_failed)?;
-                writeln!(out, "用法: /as <角色ID> <台词>").map_err(io_failed)?;
+                writeln!(out, "@note 没有这个角色：{wanted}。用法：/as <角色> <台词>").map_err(io_failed)?;
                 continue;
             };
 
@@ -4488,8 +4488,32 @@ where
             kernel
                 .record_turn_for(actor)
                 .map_err(|e| AppError::Turn(format!("无法推进会话时钟: {e}")))?;
-            writeln!(out, "（由你代演）[{}] {}", card.core.name, line).map_err(io_failed)?;
-            continue;
+            //  和模型台词同一套协议行：前端按 `@turn` / `@speaker` 把这句画成
+            //  这个角色的发言（以前写「（由你代演）[名字]」，宿主认不出，屏幕上
+            //  只剩用户那条 `/as …` 原文）。
+            writeln!(out).map_err(io_failed)?;
+            writeln!(out, "@turn {}", as_turn_id.as_str()).map_err(io_failed)?;
+            writeln!(out, "@speaker {}", actor.as_str()).map_err(io_failed)?;
+            writeln!(out, "[{}] {}", card.core.name, line).map_err(io_failed)?;
+
+            //  代演之后要不要立刻让角色们接话（设置 · 通用，默认不接）。接的话
+            //  走 `/continue` 同一条路：以最近一句用户的话为本轮，代演那句已在
+            //  历史里，导演照常选下一位。还没有用户说过话时没有可接的一轮。
+            if !settings.as_triggers_reply {
+                continue;
+            }
+            let Ok(RoundLookup::Found(round)) = latest_round(&repo, &resolved.session) else {
+                continue;
+            };
+            let Some(user_turn_id) = round.user_turn_id.as_ref() else {
+                continue;
+            };
+            let Ok(user_turn) = repo.turn(&TurnId::new(user_turn_id)) else {
+                continue;
+            };
+            writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
+            redone = Some((user_turn.body, TurnId::new(user_turn_id)));
+            rejudge_now = true;
         }
 
         //  The text this turn is about.

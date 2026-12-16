@@ -239,6 +239,12 @@ pub const ENV_DIRECTOR_NEW_CHAR_COOLDOWN: &str = "DIORAMA_DIRECTOR_NEW_CHAR_COOL
 /// still need to be *specified* (owner's call, 2026-12-09).
 pub const ENV_DIRECTOR_ECONOMY_MODE: &str = "DIORAMA_DIRECTOR_ECONOMY_MODE";
 
+/// Environment variable overriding [`Settings::as_triggers_reply`].
+///
+/// `true`：`/as` 代演一句之后立刻让角色们接话（同 `/continue`）。缺省 / 其他值
+/// = 不接，代演只是写下一句台词（作者 2026-12-17：两种用法都有，做成选项）。
+pub const ENV_AS_TRIGGERS_REPLY: &str = "DIORAMA_AS_TRIGGERS_REPLY";
+
 /// Environment variable overriding [`Settings::divergence_threshold`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the value a user
@@ -762,6 +768,8 @@ pub struct Settings {
     /// 默认 `false`（每次选人都问 LLM）：所有者 2026-12-09 裁决 —— 第一轮
     /// 说完话后，后续角色仍可能需要被导演指定，此模式只做成可选。
     pub director_economy_mode: bool,
+    /// `/as` 代演之后是否立刻触发下一轮角色回复。默认 `false`。
+    pub as_triggers_reply: bool,
     /// Model name for the director role, as the provider spells it.
     pub director_model: Option<String>,
     /// 导演走哪种接口：对话模型（默认）还是决策模型。
@@ -1005,6 +1013,7 @@ impl Default for Settings {
             state_enabled: true,
             director_enabled: true,
             director_economy_mode: false,
+            as_triggers_reply: false,
             director_endpoint: None,
             director_model: None,
             director_api_kind: DirectorApiKind::Chat,
@@ -1173,6 +1182,8 @@ impl Settings {
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
             director_economy_mode: var(ENV_DIRECTOR_ECONOMY_MODE)
                 .map_or(false, |v| v.eq_ignore_ascii_case("true")),
+            as_triggers_reply: var(ENV_AS_TRIGGERS_REPLY)
+                .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
             director_model: var(ENV_DIRECTOR_MODEL),
             director_api_kind: var(ENV_DIRECTOR_API_KIND)
                 .map_or(DirectorApiKind::Chat, |v| DirectorApiKind::parse(&v)),

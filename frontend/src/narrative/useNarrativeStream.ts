@@ -371,6 +371,9 @@ export function useNarrativeStream(
           await sendMessage(attachmentLine(image));
         }
         await sendMessage(text);
+        //  `/as` 代演不是玩家的话：后端按角色台词的协议行回显，画成那个角色的
+        //  发言。这里再画一条玩家气泡，屏幕上就会多出一行 `/as …` 原文。
+        if (/^\/as(\s|$)/.test(text.trim())) return;
         nextIdRef.current += 1;
         setMessages((prev) => [
           ...prev,

@@ -1189,6 +1189,8 @@ export interface AppSettingsDto {
   state_enabled?: boolean;
   /** 「导演」一路是否启用。缺省视为开；关掉后按名单顺序发言，连接配置保留。 */
   director_enabled?: boolean;
+  /** `/as` 代演之后是否立刻让角色们接话。缺省视为不接。 */
+  as_triggers_reply?: boolean;
   /** 导演接口：`chat` 对话模型 / `decision` 决策模型。 */
   director_api_kind?: string;
   /** 决策模型：第一名对第二名的概率倍数门槛。 */

@@ -15,23 +15,35 @@ export function LaneSwitch({
   title,
   description,
   onSaved,
+  label,
+  defaultOn = true,
 }: {
   settings: AppSettingsDto;
-  field: "state_enabled" | "director_enabled";
+  field: "state_enabled" | "director_enabled" | "as_triggers_reply";
   title: string;
   description: string;
   onSaved: () => void;
+  /** 勾选框旁的字；缺省为「启用{title}」。 */
+  label?: string;
+  /** 缺键时算开还是关；一路模型的启用开关缺键为开。 */
+  defaultOn?: boolean;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const checked = settings[field] !== false;
+  const checked = defaultOn ? settings[field] !== false : settings[field] === true;
 
   const toggle = async (next: boolean) => {
     setSaving(true);
     setError(null);
     try {
       await saveSettings({ ...settings, [field]: next });
-      toast.success(next ? `已启用${title}。下次开始对话起生效。` : `已停用${title}。下次开始对话起生效。`);
+      toast.success(
+        label
+          ? `${next ? "已开启" : "已关闭"}「${label}」。下次开始对话起生效。`
+          : next
+            ? `已启用${title}。下次开始对话起生效。`
+            : `已停用${title}。下次开始对话起生效。`,
+      );
       onSaved();
     } catch (e) {
       setError(String(e));
@@ -45,14 +57,14 @@ export function LaneSwitch({
       <label className="flex items-start gap-2.5 rounded-md border p-3">
         <input
           type="checkbox"
-          data-testid={`field-${field.replace("_", "-")}`}
+          data-testid={`field-${field.replace(/_/g, "-")}`}
           className="mt-0.5 size-4 shrink-0"
           checked={checked}
           disabled={saving}
           onChange={(event) => void toggle(event.target.checked)}
         />
         <span className="min-w-0">
-          <span className="block text-sm">启用{title}</span>
+          <span className="block text-sm">{label ?? `启用${title}`}</span>
           <span className="mt-0.5 block text-xs text-muted-foreground">{description}</span>
         </span>
       </label>
