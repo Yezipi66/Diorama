@@ -24,7 +24,7 @@
 //! 不会因为缺一行而泄漏。
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::memory::SourceType;
 use crate::session::CharacterId;
@@ -126,6 +126,9 @@ pub struct PrivacyRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TurnPrivacy {
     rows: BTreeMap<String, PrivacyRow>,
+    /// 说话人「不知道自己说过」的发言：用户手改时把这句话改记到一个当时不在场的
+    /// 角色名下。簇与场景不变，说话人不因此获得这句话 —— 听不听得见照场景规则判。
+    unowned: BTreeSet<String>,
 }
 
 impl TurnPrivacy {
@@ -134,7 +137,21 @@ impl TurnPrivacy {
     pub fn new(rows: impl IntoIterator<Item = (String, PrivacyRow)>) -> Self {
         Self {
             rows: rows.into_iter().collect(),
+            unowned: BTreeSet::new(),
         }
+    }
+
+    /// 附上「说话人不知情」的发言 id（见 [`Self::speaker_owns`]）。
+    #[must_use]
+    pub fn with_unowned(mut self, turns: impl IntoIterator<Item = String>) -> Self {
+        self.unowned.extend(turns);
+        self
+    }
+
+    /// 说话人是否「知道自己说过」这句。手改改记到不在场角色名下的发言为 `false`。
+    #[must_use]
+    pub fn speaker_owns(&self, turn: &TurnRecord) -> bool {
+        !self.unowned.contains(turn.id.as_str())
     }
 
     /// 一条发言的记录，没有就是 `None`（公开、无心声读者）。
@@ -146,7 +163,7 @@ impl TurnPrivacy {
     /// `who` 听不听得见这条（场景规则另判；这里只管私语名单）。
     #[must_use]
     pub fn may_hear(&self, turn: &TurnRecord, who: &CharacterId) -> bool {
-        if &turn.speaker == who {
+        if &turn.speaker == who && self.speaker_owns(turn) {
             return true;
         }
         match self

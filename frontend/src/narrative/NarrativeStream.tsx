@@ -24,10 +24,22 @@ import {
   WORLD_BACKGROUND_CHANGED,
 } from "../api";
 import { CreateChapterDialog, SummaryDialog } from "../world/ChapterDialogs";
-import type { ChapterDto } from "../api";
+import type { ChapterDto, SessionRosterEntryDto } from "../api";
+import { deleteTurns } from "../api";
+import { speakerChoices } from "./speakerChoices";
 import { rosterName } from "../utils/roster";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../components/ui/alert-dialog";
 import type { CardProposalEvent, ChatBusyEvent, ChatExitEvent, ChatNoteEvent, ChatOutputEvent, ChatStreamEvent, SpeakerChangeEvent, SpeakerPhaseEvent, WorldStateEvent } from "../types/TauriEvents";
 
 /**
@@ -53,6 +65,8 @@ export interface NarrativeStreamProps {
   onOpenProposals?: () => void;
   /** 点头像：打开这个角色（或用户）的角色页。 */
   onOpenCharacter?: (id: string) => void;
+  /** 本世界的全部角色与位置。编辑台词时换说话人用（在场的排前面）。 */
+  placements?: SessionRosterEntryDto[];
 }
 
 export function NarrativeStream({
@@ -64,6 +78,7 @@ export function NarrativeStream({
   onSessionLost,
   onOpenProposals,
   onOpenCharacter,
+  placements,
 }: NarrativeStreamProps) {
   // 名册里的用户：用户头像和角色头像没有本质区别，有就画（作者 2026-12-11）。
   const userEntry = Object.entries(roster).find(([id]) => id.startsWith("user_")) ?? null;
@@ -80,6 +95,9 @@ export function NarrativeStream({
   // 多选后「建章节」：所选发言 → 建章节对话框 → 建好后直接预填摘要。
   const [chapterTurns, setChapterTurns] = useState<string[] | null>(null);
   const [summaryChapter, setSummaryChapter] = useState<ChapterDto | null>(null);
+  // 多选后「删除」：先确认（说明会不会回滚状态），再删。
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (!sessionId) {
       setBackground("");
@@ -274,6 +292,36 @@ export function NarrativeStream({
   const selectedMessages = selected
     ? stream.messages.filter((m) => m.turn_id && selected.has(m.turn_id))
     : [];
+  //  与后端 `delete_turns` 同一判断：只看用户与角色发言，所选的是不是最后 N 条。
+  const deleteIsTail = (() => {
+    const isLine = (m: Message) => Boolean(m.turn_id) && (m.role === "user" || m.role === "character");
+    const lines = stream.messages.filter(isLine);
+    const picked = selectedMessages.filter(isLine);
+    if (picked.length === 0 || picked.length > lines.length) return false;
+    return lines.slice(lines.length - picked.length).every((m) => selected?.has(m.turn_id!));
+  })();
+  const runDelete = async () => {
+    if (!sessionId || selectedMessages.length === 0) return;
+    setDeleting(true);
+    try {
+      const ids = selectedMessages.map((m) => m.turn_id).filter((id): id is string => Boolean(id));
+      const report = await deleteTurns(sessionId, ids);
+      setSelected(null);
+      toast.success(
+        report.state_restored
+          ? `已删除 ${report.deleted} 条，角色状态已回到这段消息之前`
+          : report.tail
+            ? `已删除 ${report.deleted} 条；这段消息没有状态快照，角色状态保持现在的样子`
+            : `已删除 ${report.deleted} 条，角色状态保持现在的样子`,
+      );
+      void stream.reload();
+    } catch (e) {
+      toast.error(`删除失败：${String(e)}`);
+    } finally {
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
 
   const actions: MessageActionHooks | undefined = sessionId
     ? {
@@ -523,6 +571,7 @@ export function NarrativeStream({
         <RetryPanel
           sessionId={sessionId}
           target={retryTarget}
+          speakers={speakerChoices(placements ?? [])}
           onClose={() => setRetryTarget(null)}
           onReplaced={() => {
             // 历史变了：旧的那一行不再是当前版本，界面必须重读，否则屏幕上还是
@@ -541,7 +590,13 @@ export function NarrativeStream({
             const m = menu.message;
             if (!m.turn_id) return;
             //  编辑与重新生成合成一个入口，复用「重写最后一句」那个面板。
-            setRetryTarget({ turnId: m.turn_id, speaker: speakerLabel(m), text: m.text, role: m.role === "user" ? "user" : "character" });
+            setRetryTarget({
+              turnId: m.turn_id,
+              speaker: speakerLabel(m),
+              speakerId: m.character_id ?? undefined,
+              text: m.text,
+              role: m.role === "user" ? "user" : "character",
+            });
           }}
           onSelect={() => {
             setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []));
@@ -580,10 +635,39 @@ export function NarrativeStream({
               建章节
             </Button>
           ) : null}
+          {sessionId ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={selectedMessages.length === 0 || stream.generating || deleting}
+              onClick={() => setConfirmDelete(true)}
+            >
+              删除
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
             退出多选
           </Button>
         </div>
+      ) : null}
+
+      {confirmDelete && selected && sessionId ? (
+        <AlertDialog open onOpenChange={(open) => (!open ? setConfirmDelete(false) : undefined)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>删除所选的 {selectedMessages.length} 条消息</AlertDialogTitle>
+              <AlertDialogDescription>
+                {deleteIsTail
+                  ? "所选消息一直连到最后一条：删除后角色状态回到这段消息之前的样子。"
+                  : "所选消息中间有跳过、或没选到最后一条：只删除消息，角色状态保持现在的样子。"}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>取消</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void runDelete()}>删除</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       ) : null}
 
       {chapterTurns && sessionId ? (

@@ -8715,14 +8715,46 @@ fn edit_line_text(
     session_id: String,
     turn_id: String,
     text: String,
+    speaker: Option<String>,
 ) -> Result<ReplaceReplyDto, String> {
     let (mut repo, _cards_dir) = read_store_for(&state)?;
     let session = dio_core::session::SessionId::new(session_id);
     dio_app::reply_rewrite::assert_in_session(&repo, &turn_id, &session)?;
-    let report = dio_app::reply_rewrite::edit_line(&mut repo, &turn_id, &text)?;
+    let report =
+        dio_app::reply_rewrite::edit_line_as(&mut repo, &turn_id, &text, speaker.as_deref())?;
     Ok(ReplaceReplyDto {
         cancelled: report.cancelled,
         kept: report.kept,
+    })
+}
+
+/// 多选删除的结果（见 `dio_app::chat::delete_turns`）。
+#[derive(Debug, Clone, Serialize)]
+struct DeleteTurnsDto {
+    deleted: usize,
+    tail: bool,
+    state_restored: bool,
+    deferred_cleared: bool,
+}
+
+/// 多选「删除」：连续到末尾的删除回滚状态快照，跳跃式只删消息。
+#[tauri::command]
+fn delete_turns(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    turn_ids: Vec<String>,
+) -> Result<DeleteTurnsDto, String> {
+    let (mut repo, _cards_dir) = read_store_for(&state)?;
+    let session = dio_core::session::SessionId::new(session_id);
+    for id in &turn_ids {
+        dio_app::reply_rewrite::assert_in_session(&repo, id, &session)?;
+    }
+    let report = dio_app::chat::delete_turns(&mut repo, &turn_ids)?;
+    Ok(DeleteTurnsDto {
+        deleted: report.deleted,
+        tail: report.tail,
+        state_restored: report.state_restored,
+        deferred_cleared: report.deferred_cleared,
     })
 }
 
@@ -11599,6 +11631,7 @@ pub fn run() {
             regenerate_turn,
             edit_turn,
             delete_turn,
+            delete_turns,
             create_character,
             list_characters,
             delete_character,

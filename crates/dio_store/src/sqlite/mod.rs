@@ -22,6 +22,10 @@ pub mod repo;
 mod role_world;
 mod schema;
 mod session_removal;
+mod state_snapshots;
+
+/// 手改改记到不在场角色名下的发言（说话人不知情）。按需建表。
+const TURN_UNOWNED_DDL: &str = "CREATE TABLE IF NOT EXISTS turn_unowned_speakers (\n    turn    TEXT NOT NULL PRIMARY KEY,\n    session TEXT NOT NULL\n) STRICT;";
 /// v5: SQLite implementation of the frozen `TranscriptStore`.
 ///
 /// Private for the same reason as `mapping`: it exposes no new public type,
@@ -839,7 +843,35 @@ impl SqliteCharacterMemoryRepository {
                 },
             ));
         }
-        Ok(dio_core::memory::TurnPrivacy::new(out))
+        conn.execute_batch(TURN_UNOWNED_DDL)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT turn FROM turn_unowned_speakers WHERE session = ?1")
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let unowned = stmt
+            .query_map(params![session.as_str()], |r| r.get::<_, String>(0))
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(dio_core::memory::TurnPrivacy::new(out).with_unowned(unowned))
+    }
+
+    /// 记下「说话人不知道自己说过」这句（手改改记到不在场角色名下）。
+    /// 见 `TurnPrivacy::speaker_owns`。表按需建，不占 schema 版本号。
+    pub fn mark_turn_speaker_unowned(
+        &self,
+        session: &dio_core::session::SessionId,
+        turn: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute_batch(TURN_UNOWNED_DDL)
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT OR IGNORE INTO turn_unowned_speakers (turn, session) VALUES (?1, ?2)",
+            params![turn, session.as_str()],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
     }
 
     /// Read back one character's own emotional state, or `None` if it has never

@@ -259,7 +259,7 @@ pub fn judge_turns<'a>(
     turns
         .iter()
         .map(|t| {
-            if &t.speaker == character {
+            if &t.speaker == character && trail.privacy.speaker_owns(t) {
                 // Its own words, always. A character knows what it said even
                 // when nothing can say where it was standing, and filtering
                 // those out would make it forget its own lines — a worse lie

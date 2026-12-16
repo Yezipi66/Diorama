@@ -450,8 +450,31 @@ export async function editLineText(
   sessionId: string,
   turnId: string,
   text: string,
+  /** 改记到这个角色名下；不传或与原说话人相同 = 不换。只对角色台词有效。 */
+  speaker?: string,
 ): Promise<ReplaceReplyReportDto> {
-  return invoke<ReplaceReplyReportDto>("edit_line_text", { sessionId, turnId, text });
+  return invoke<ReplaceReplyReportDto>("edit_line_text", {
+    sessionId,
+    turnId,
+    text,
+    speaker: speaker ?? null,
+  });
+}
+
+/** 多选删除的结果。 */
+export interface DeleteTurnsReportDto {
+  deleted: number;
+  /** 删除区段连续到最后一条、中间没有跳过。 */
+  tail: boolean;
+  /** 状态回到了删除区段第一条之前的快照。 */
+  state_restored: boolean;
+  /** 撤掉了这一轮重跑留下的待定稿结算。 */
+  deferred_cleared: boolean;
+}
+
+/** 多选「删除」：连续到末尾回滚状态快照，跳跃式只删消息。 */
+export async function deleteTurns(sessionId: string, turnIds: string[]): Promise<DeleteTurnsReportDto> {
+  return invoke<DeleteTurnsReportDto>("delete_turns", { sessionId, turnIds });
 }
 
 /** 一句话的一个版本。 */

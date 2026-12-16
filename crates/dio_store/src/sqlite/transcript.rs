@@ -553,6 +553,8 @@ impl SqliteCharacterMemoryRepository {
         // counter, so append order and id order can never disagree.
         let (id, seq) = ids::next_turn(tx, &self.prefix).map_err(bk)?;
         Self::insert_turn(tx, turn, &id, seq)?;
+        // 删除回滚用：拍下这条发言落库之前的状态（见 `state_snapshots`）。
+        super::state_snapshots::take(tx, turn.session.as_str(), id.as_str()).map_err(bk)?;
         // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
         //
         // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
@@ -615,7 +617,7 @@ impl SqliteCharacterMemoryRepository {
         new_text: &str,
         replaces: &TurnId,
     ) -> TranscriptResult<TurnId> {
-        self.replace_turn_text_inner(new_text, replaces, false)
+        self.replace_turn_text_inner(new_text, replaces, false, None)
     }
 
     /// 手改一句话的文字：同 [`Self::replace_turn_text_in_place`]，但旧文字留作
@@ -627,7 +629,21 @@ impl SqliteCharacterMemoryRepository {
         new_text: &str,
         replaces: &TurnId,
     ) -> TranscriptResult<TurnId> {
-        self.replace_turn_text_inner(new_text, replaces, true)
+        self.replace_turn_text_inner(new_text, replaces, true, None)
+    }
+
+    /// 手改一句话，并可改记到另一个说话人名下（留版本，坐标与簇不变）。
+    ///
+    /// `speaker = None` 等同 [`Self::edit_turn_text_in_place`]。换说话人时新行
+    /// 不继承旧行的「说话人不知情」记录 —— 新说话人知不知情由调用方另记
+    /// （`mark_turn_speaker_unowned`）。
+    pub fn edit_turn_in_place(
+        &mut self,
+        new_text: &str,
+        replaces: &TurnId,
+        speaker: Option<&CharacterId>,
+    ) -> TranscriptResult<TurnId> {
+        self.replace_turn_text_inner(new_text, replaces, true, speaker)
     }
 
     fn replace_turn_text_inner(
@@ -635,6 +651,7 @@ impl SqliteCharacterMemoryRepository {
         new_text: &str,
         replaces: &TurnId,
         keep_version: bool,
+        new_speaker: Option<&CharacterId>,
     ) -> TranscriptResult<TurnId> {
         let mut conn = self.conn().map_err(bk)?;
         let tx = conn
@@ -685,9 +702,10 @@ impl SqliteCharacterMemoryRepository {
         }
         let kind = SourceType::from_token(&kind_token)
             .ok_or_else(|| bk(format!("unknown turn kind: {kind_token}")))?;
+        let speaker_changed = new_speaker.is_some_and(|c| c.as_str() != speaker);
         let turn = NewTurn::new(
             SessionId::new(session),
-            CharacterId::new(speaker),
+            new_speaker.cloned().unwrap_or_else(|| CharacterId::new(speaker)),
             kind,
             new_text,
         )
@@ -716,6 +734,17 @@ impl SqliteCharacterMemoryRepository {
 
         // 3. 换的是文案，不是那句话：图跟着走到新行上。
         super::attachments::copy_rows(&tx, replaces, &id).map_err(bk)?;
+
+        // 3b. 说话人没换：「说话人不知情」的记录跟着这句话走到新行上。
+        if !speaker_changed {
+            tx.execute_batch(super::TURN_UNOWNED_DDL).map_err(bk)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO turn_unowned_speakers (turn, session) \
+                 SELECT ?2, session FROM turn_unowned_speakers WHERE turn = ?1",
+                params![replaces.as_str(), id.as_str()],
+            )
+            .map_err(bk)?;
+        }
 
         // 4. 旧行指向新行 —— 位置交接在这一步。
         tx.execute(
@@ -1224,6 +1253,23 @@ impl SqliteCharacterMemoryRepository {
     /// 不然 `/retry` 会找不到这一轮。
     ///
     /// 返回退下去的那一版的 id，调用方据此处理依赖它的后台任务。
+    /// 把这一场的运行时状态恢复到 `turn` 落库之前的快照。
+    ///
+    /// 返回 `Ok(false)` 表示没有快照（快照机制上线前的发言）—— 状态保持不变。
+    /// 删除一段连续到末尾的消息时由 `dio_app` 调用；见 `state_snapshots`。
+    pub fn restore_state_before_turn(&mut self, turn: &TurnId, reason: &str) -> TranscriptResult<bool> {
+        let mut conn = self.conn().map_err(bk)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(bk)?;
+        let Some((session, payload)) = super::state_snapshots::snapshot_for(&tx, turn.as_str()).map_err(bk)? else {
+            return Ok(false);
+        };
+        super::state_snapshots::restore(&tx, &session, &payload, reason).map_err(bk)?;
+        tx.commit().map_err(bk)?;
+        Ok(true)
+    }
+
     pub fn activate_turn_version(&mut self, target: &TurnId) -> TranscriptResult<TurnId> {
         let mut conn = self.conn().map_err(bk)?;
         let tx = conn

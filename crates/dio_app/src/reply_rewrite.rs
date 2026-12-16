@@ -111,6 +111,25 @@ pub fn edit_line(
     turn_id: &str,
     new_text: &str,
 ) -> Result<ReplaceReport, String> {
+    edit_line_as(repo, turn_id, new_text, None)
+}
+
+/// 手改一句角色台词，并可改记到这个世界的另一个角色名下。
+///
+/// 作者 2026-12-17：编辑时可以换说话人，换成此世界任意角色。坐标（场景、回合、
+/// 簇）不变 —— 换的是「这句话记在谁名下」，不是「这件事发生在哪」。
+///
+/// 新说话人在那句话的那一刻**在场**（按场景轨迹判，与记忆的可闻规则同一套）
+/// 时，这句话就是他的；**不在场**时记一笔「说话人不知情」：他不会因此知道
+/// 自己说过这句（`TurnPrivacy::speaker_owns`），簇也不因此更新。
+///
+/// 用户的发言只能改文字，不能换说话人。
+pub fn edit_line_as(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+    new_text: &str,
+    speaker: Option<&str>,
+) -> Result<ReplaceReport, String> {
     let text = new_text.trim();
     if text.is_empty() {
         return Err("内容不能为空".to_string());
@@ -125,12 +144,47 @@ pub fn edit_line(
     if !old.superseded_by.is_empty() {
         return Err("这句话已经换过版本；刷新之后再改".to_string());
     }
-    if old.body == text {
+    let new_speaker = match speaker.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw != old.speaker.as_str() => {
+            if old.kind != SourceType::CharacterMessage {
+                return Err("用户的发言只改文字，说话人不变".to_string());
+            }
+            let who = dio_core::session::CharacterId::try_new(raw)
+                .map_err(|e| format!("角色 id 无效：{e}"))?;
+            if who.is_user() {
+                return Err("只能改记到角色名下".to_string());
+            }
+            let in_world = repo
+                .all_character_states(&old.session)
+                .map_err(|e| format!("cannot read the roster: {e}"))?
+                .into_iter()
+                .any(|(id, _, _)| id == who);
+            if !in_world {
+                return Err(format!("{raw} 不在这个世界里"));
+            }
+            Some(who)
+        }
+        _ => None,
+    };
+    if old.body == text && new_speaker.is_none() {
         return Ok(ReplaceReport::default());
     }
     let session = old.session.clone();
-    repo.edit_turn_text_in_place(text, &id)
+    let new_id = repo
+        .edit_turn_in_place(text, &id, new_speaker.as_ref())
         .map_err(|e| format!("cannot edit the line: {e}"))?;
+    if let Some(who) = new_speaker.as_ref() {
+        //  那一刻在不在场：拿原说话人的这句话，问新说话人听不听得见。
+        let trail = crate::chapter_book::trail_for(repo, &session, who);
+        let probe = old.clone();
+        let present = dio_core::memory::judge_turns(who, std::slice::from_ref(&probe), &trail)
+            .first()
+            .is_some_and(|(_, v)| v.is_visible());
+        if !present {
+            repo.mark_turn_speaker_unowned(&session, new_id.as_str())
+                .map_err(|e| format!("已改好，但没能记下「说话人不知情」：{e}"))?;
+        }
+    }
     let outcome = crate::chat::cancel_unstarted_jobs(repo, &session, &[turn_id.to_string()])
         .map_err(|why| format!("已改好，但后台任务没能取消：{why}"))?;
     Ok(ReplaceReport {

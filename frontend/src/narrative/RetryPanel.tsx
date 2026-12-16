@@ -1,3 +1,4 @@
+import type { SpeakerChoice } from "./speakerChoices";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -56,22 +57,33 @@ export interface RetryTarget {
    * 谁说的。玩家的话只能手改（模型候选是替角色写的）；缺省按角色算。
    */
   role?: "user" | "character";
+  /** 现在的说话人 id（角色台词才有）。 */
+  speakerId?: string;
 }
 
 export interface RetryPanelProps {
   sessionId: string;
   target: RetryTarget;
+  /** 可换成的说话人，在场的在前（`speakerChoices`）。不给就不显示换人。 */
+  speakers?: SpeakerChoice[];
   onClose: () => void;
   /** 替换成功之后调用；父层据此重读历史（旧的那一行不再是当前版本）。 */
   onReplaced: (report: ReplaceReplyReportDto) => void;
 }
 
-export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPanelProps) {
+export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplaced }: RetryPanelProps) {
   const [candidates, setCandidates] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   //  手改的文字，打开时就是现在这一句 —— 改两个字不用从头打。
   const [custom, setCustom] = useState(target.text);
   const isCharacter = target.role !== "user";
+  //  换说话人：只有角色台词能换，换成这个世界的任意角色。
+  const [speakerId, setSpeakerId] = useState(target.speakerId ?? "");
+  const canSwitchSpeaker = isCharacter && Boolean(target.speakerId) && speakers.length > 0;
+  const speakerChanged = canSwitchSpeaker && speakerId !== "" && speakerId !== target.speakerId;
+  const presentSpeakers = speakers.filter((c) => c.present);
+  const absentSpeakers = speakers.filter((c) => !c.present);
+  const chosenAbsent = speakerChanged && absentSpeakers.some((c) => c.id === speakerId);
   const [busy, setBusy] = useState<"idle" | "loading" | "replacing">("idle");
   const [refreshing, setRefreshing] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -169,18 +181,21 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
    * - 手改文字 = 编辑：原文字留作上一版，‹ n/m › 能切回去。
    */
   const apply = async () => {
-    if (!picked && !edited) {
+    if (!picked && !edited && !speakerChanged) {
       setError("没有改动：挑一句候选，或者改一改文字。");
       return;
     }
     setBusy("replacing");
     setError(null);
     try {
-      const report = picked
-        ? await replaceReplyText(sessionId, target.turnId, picked)
-        : await editLineText(sessionId, target.turnId, custom.trim());
+      //  换了说话人就走编辑（留版本）：文字取挑中的候选，没挑就取手改的。
+      const report = speakerChanged
+        ? await editLineText(sessionId, target.turnId, (picked ?? custom).trim(), speakerId)
+        : picked
+          ? await replaceReplyText(sessionId, target.turnId, picked)
+          : await editLineText(sessionId, target.turnId, custom.trim());
       onReplaced(report);
-      toast.success(picked ? describeReport(report) : `${describeReport(report).replace("已替换台词。", "已修改，原文字留作上一版。")}`);
+      toast.success(picked && !speakerChanged ? describeReport(report) : `${describeReport(report).replace("已替换台词。", "已修改，原文字留作上一版。")}`);
       onClose();
     } catch (e) {
       setError(`保存失败：${String(e)}`);
@@ -189,7 +204,7 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
     }
   };
 
-  const canApply = busy === "idle" && (Boolean(picked) || edited);
+  const canApply = busy === "idle" && (Boolean(picked) || edited || speakerChanged);
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -204,6 +219,39 @@ export function RetryPanel({ sessionId, target, onClose, onReplaced }: RetryPane
         </DialogHeader>
 
         <div data-slot="rewrite-body" className="min-h-0 space-y-3 overflow-y-auto pr-1">
+          {canSwitchSpeaker ? (
+            <div>
+              <p className="text-[11px] text-muted-foreground">说话人</p>
+              <select
+                aria-label="说话人"
+                data-slot="rewrite-speaker"
+                value={speakerId}
+                onChange={(e) => setSpeakerId(e.target.value)}
+                className="mt-1 w-full min-w-0 rounded-md border border-border bg-transparent px-2 py-1.5 text-sm"
+              >
+                {presentSpeakers.length > 0 ? (
+                  <optgroup label="在场">
+                    {presentSpeakers.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {absentSpeakers.length > 0 ? (
+                  <optgroup label="不在场">
+                    {absentSpeakers.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+              {chosenAbsent ? (
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  所选角色当时不在场：台词记在其名下，但本人不知道说过，在场的人照旧听得见。
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           <div>
             <p className="text-[11px] text-muted-foreground">文字</p>
             <Textarea

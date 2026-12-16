@@ -9682,6 +9682,115 @@ pub fn delete_turn(
     Ok(())
 }
 
+/// 多选删除的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteReport {
+    /// 删掉的条数。
+    pub deleted: usize,
+    /// 删除区段是不是「一路连到最后一条、中间没有跳过」。
+    pub tail: bool,
+    /// 状态是否回滚到了删除区段第一条之前的快照。
+    pub state_restored: bool,
+    /// 是否撤掉了这一轮重跑留下的「待定稿」结算（#81.3）。
+    pub deferred_cleared: bool,
+}
+
+/// 多选删除（作者 2026-12-17）。删除本身是软删除，后台任务照 [`delete_turn`]
+/// 作废；状态按删除区段的形状分两类处理：
+///
+/// * **连续到末尾**（选中的就是最后 N 条消息，中间没有跳过）：状态回到区段
+///   第一条消息落库之前的快照（`state_snapshots`）。区段包含最近一轮的用户
+///   发言时，那一轮重跑留下的「待定稿」结算一并撤掉 —— 那一轮已经不在了。
+///   没有快照（快照上线前的旧消息）时状态不动。
+/// * **跳跃式**（中间夹着没删的消息，或没删到最后一条）：只删消息，状态不动，
+///   待定稿照旧 —— 剩下的显示版仍会在用户继续时结算。
+///
+/// 只认「用户发言 / 角色发言」两类做末尾判断：夹在末尾的系统行不算没删的消息。
+pub fn delete_turns(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_ids: &[String],
+) -> Result<DeleteReport, String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in turn_ids {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    if ids.is_empty() {
+        return Ok(DeleteReport::default());
+    }
+    let mut records = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let turn = repo
+            .turn(&TurnId::new(id.as_str()))
+            .map_err(|e| format!("cannot read turn {id}: {e}"))?;
+        if !turn.superseded_by.is_empty() {
+            return Err(format!("{id} 已经不是当前版本；刷新之后再删"));
+        }
+        records.push(turn);
+    }
+    let session = records[0].session.clone();
+    if records.iter().any(|t| t.session != session) {
+        return Err("只能删除同一个世界里的消息".to_string());
+    }
+    records.sort_by_key(|t| t.seq);
+    let earliest = records[0].id.clone();
+
+    let is_message = |k: &SourceType| matches!(k, SourceType::UserMessage | SourceType::CharacterMessage);
+    let selected_messages: Vec<&str> = records
+        .iter()
+        .filter(|t| is_message(&t.kind))
+        .map(|t| t.id.as_str())
+        .collect();
+    let recent = repo
+        .recent_turns(&session, ids.len() + 256)
+        .map_err(|e| format!("cannot read the conversation: {e}"))?;
+    let recent_messages: Vec<&dio_core::transcript::TurnRecord> =
+        recent.iter().filter(|t| is_message(&t.kind)).collect();
+    let tail = !selected_messages.is_empty()
+        && recent_messages.len() >= selected_messages.len()
+        && recent_messages[recent_messages.len() - selected_messages.len()..]
+            .iter()
+            .all(|t| selected_messages.contains(&t.id.as_str()));
+    let last_user_line = recent_messages
+        .iter()
+        .rev()
+        .find(|t| t.kind == SourceType::UserMessage)
+        .map(|t| t.id.as_str().to_string());
+
+    let marker = TurnId::new(DELETED_MARKER);
+    for turn in &records {
+        repo.supersede_turn(&turn.id, &marker)
+            .map_err(|e| format!("cannot mark turn as deleted: {e}"))?;
+    }
+    if let Ok(Some(unanswered)) = repo.unanswered_user_turn(&session) {
+        if ids.iter().any(|id| id == unanswered.as_str()) {
+            let _ = repo.clear_unanswered_user_turn(&session);
+        }
+    }
+    invalidate_jobs_depending_on(repo, &session, &ids)?;
+
+    let mut report = DeleteReport {
+        deleted: records.len(),
+        tail,
+        ..DeleteReport::default()
+    };
+    if tail {
+        report.state_restored = repo
+            .restore_state_before_turn(&earliest, "删除消息：状态回到删除前")
+            .map_err(|e| format!("已删除，但状态没能回滚：{e}"))?;
+        let removed_last_round = last_user_line
+            .as_deref()
+            .is_some_and(|id| ids.iter().any(|d| d == id));
+        if removed_last_round {
+            if let Some(path) = deferred_settlement_marker_path(repo, &session).filter(|p| p.exists()) {
+                report.deferred_cleared = std::fs::remove_file(&path).is_ok();
+            }
+        }
+    }
+    Ok(report)
+}
+
 // ---------------------------------------------------------------------------
 // 落库前的占位符校验
 //

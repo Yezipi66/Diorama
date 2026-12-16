@@ -498,6 +498,7 @@ export default function App() {
               running={running}
               roster={roster}
               avatars={avatarMap}
+              placements={placements}
               onSessionLost={refresh}
               onOpenCharacter={(id) => openCharacterManager(id)}
               onOpenProposals={() => {
