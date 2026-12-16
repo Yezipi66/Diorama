@@ -246,6 +246,12 @@ pub fn refine(
         let mut tries = 0usize;
         while tries < MAX_TRIES_PER_SEGMENT {
             tries += 1;
+            //  实测（SenseNova）连续段请求会触发限流：一次 5 段的导入里
+            //  出现三组传输层重试，隔 75 秒重跑即全绿。重试前按次数退避，
+            //  段间小停顿在循环外统一做。
+            if tries > 1 {
+                std::thread::sleep(std::time::Duration::from_secs(2 * (tries as u64 - 1)));
+            }
             let input = build_input(segment, section_total);
             // 传输失败与解析失败同样重试：网络抖动不该直接判死精修。
             match model.reply(&ChatRequest::new(&input)) {
@@ -270,6 +276,11 @@ pub fn refine(
         };
         attempts.push(tries);
         parts.push(fields);
+        //  段间停顿：导入一张长卡就是一串连续请求，限流窗口打满后
+        //  后面每一段都在重试里烧时间 —— 段间 1.5 秒换整链一次通过。
+        if !parts.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(1_500));
+        }
     }
     Ok((capped(merge(parts)), attempts))
 }
