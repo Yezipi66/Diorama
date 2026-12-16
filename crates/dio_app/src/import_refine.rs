@@ -20,19 +20,36 @@ use crate::char_interop::CharacterImportDto;
 /// 单段输入的字符预算：超出按行边界切开，分多次请求。
 const SEGMENT_CHAR_BUDGET: usize = 6_000;
 /// 每段的总尝试次数（首试 + 重试）。
-const MAX_TRIES_PER_SEGMENT: usize = 3;
+///
+/// 实测（SenseNova 免费端点）：attempts 在 [1,1,1,1,1] 到 [3,3,1,1,1] 之间
+/// 波动 —— 3 次上限偶发不够。5 次 + 指数退避（2/4/6/8s）在不稳定端点上
+/// 明显更稳，最坏情况一条链多等约 20 秒，比整链失败让用户从头再来便宜。
+const MAX_TRIES_PER_SEGMENT: usize = 5;
 /// 分段上限：超过说明卡文本过长，直接报错而不是无限烧钱。
 const MAX_SEGMENTS: usize = 12;
 /// 与 Minor 档位无关的列表统一上限（源卡长短不一，截断保护校验器）。
 const MAX_OTHER_LIST_ITEMS: usize = 8;
 
-/// 每段系统提示：只整理、不发明；输出一个 JSON 对象。
+/// 每段系统提示：只整理主角自身、不发明；输出一个 JSON 对象。
+///
+/// 边界裁决（owner）：**角色卡只影响角色卡，不影响设定集**。所以这里没有
+/// 「设定集」这个去处 —— 世界规则、场景机制、他人的行为模式一律**不提取**
+/// （留在 `import_source_card` 原文里，数据不丢）。实测教训：不写这条边界，
+/// 模型会把台词里的世界法则（「圣光会灼伤人类」）塞进主角的 core_principles，
+/// 世界设定从此以主角信条的权重进入提示词。
 const SYSTEM_PROMPT: &str = "你在把一张外部角色卡的原材料整理成本软件的角色卡字段。规则：\n\
-1. 只使用原材料里出现的信息，不编造、不扩写、不补写背景故事；保留原材料的语言。\n\
-2. 列表每项是一个短语（不超过 24 字）；core_identity 是一段连贯的身份概述。\n\
-3. 输出且只输出一个 JSON 对象，键为：core_identity（字符串）、core_personality（3-5 项）、\n\
-core_principles（0-8 项）、role_anchors（1-2 项）、long_term_goals（0-8 项）。\n\
-4. 某个键没有材料可填时给空字符串或空数组。不要输出解释，不要包代码围栏。";
+1. 只整理**主角自己**：身份概述、主角的性格、主角奉行的准则、主角的定位与长期目标。\n\
+只使用原材料里出现的信息，不编造、不扩写、不补写背景故事；保留原材料的语言。\n\
+2. 这些内容**不要提取**（留在源卡里即可）：世界与场景的规则或机制（某地如何运作、\
+某种力量对谁有害、某种存在有什么属性）、其他角色的性格与行为模式、只在开场那一幕\
+成立的情境、状态栏模板与格式指令。
+3. scenario 常用「你 / 你是幸存者之一」称呼**玩家**：那些句子描写的是玩家的处境，\
+不是主角的身份 —— 不提取。主角的处境以原材料里对主角本人的陈述为准（如「他受伤了」\
+「他的六翼折断了两翼」）。\n\
+3. 列表每项是一个短语（不超过 24 字）；core_identity 是一段连贯的身份概述。\n\
+4. 输出且只输出一个 JSON 对象，键为：core_identity（字符串）、core_personality（3-5 项）、\n\
+core_principles（0-5 项）、role_anchors（1-2 项）、long_term_goals（0-8 项）。\n\
+5. 某个键没有材料可填时给空字符串或空数组。不要输出解释，不要包代码围栏。";
 
 /// 一段待精修的源文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,7 +533,7 @@ mod tests {
     fn a_segment_that_never_parses_fails_the_whole_refinement() {
         let model = ScriptedModel::new(vec!["仍是垃圾".to_string(); 3]);
         let error = refine(&model, &dto("设定", "")).unwrap_err();
-        assert!(error.contains("连续 3 次"), "报错要说明重试已用尽：{error}");
+        assert!(error.contains("连续 5 次"), "报错要说明重试已用尽：{error}");
     }
 
     #[test]
