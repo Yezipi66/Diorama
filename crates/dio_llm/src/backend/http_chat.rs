@@ -159,6 +159,9 @@ pub struct HttpChatConfig {
     pub max_tokens: Option<u32>,
     /// Whether this lane requests server-sent deltas.
     pub streaming: bool,
+    /// Which lane (hub role) this model serves. Only used to label the
+    /// optional usage log (`crate::usage`); never sent on the wire.
+    pub lane: Option<String>,
 }
 
 /// Default per-request timeout: generous, because the caller is a human waiting
@@ -178,6 +181,7 @@ impl HttpChatConfig {
             top_p: None,
             max_tokens: None,
             streaming: false,
+            lane: None,
         }
     }
 
@@ -212,6 +216,7 @@ impl From<super::http::HttpWriteConfig> for HttpChatConfig {
             top_p: None,
             max_tokens: None,
             streaming: false,
+            lane: config.lane,
         }
     }
 }
@@ -510,6 +515,7 @@ impl HttpChatModel {
             .json()
             .await
             .map_err(|e| ChatModelError::MalformedReply(sanitize(&e.to_string())))?;
+        self.record_usage(false, crate::usage::parse_usage(&value));
 
         // `Ok(..?)` rather than returning `extract_reply`'s Result directly:
         // `?` performs the `From<ChatModelError>` conversion into `ChatFault`,
@@ -558,6 +564,7 @@ impl HttpChatModel {
             // a complete reply, not a protocol failure.
             let value: Value = response.json().await
                 .map_err(|e| ChatModelError::MalformedReply(sanitize(&e.to_string())))?;
+            self.record_usage(false, crate::usage::parse_usage(&value));
             return Ok(extract_message(&value, with_tools)?);
         }
         let mut pending: Vec<u8> = Vec::new();
@@ -579,6 +586,7 @@ impl HttpChatModel {
                 Err(_) => continue,
             }
         }
+        self.record_usage(true, acc.usage);
         let mut tool_calls = Vec::new();
         for (id, name, arguments) in acc.calls.into_values() {
             if id.is_empty() || name.is_empty() { continue; }
@@ -590,6 +598,11 @@ impl HttpChatModel {
             return Err(ChatModelError::EmptyReply.into());
         }
         Ok(ChatReply { text: acc.text, tool_calls })
+    }
+
+    /// Append this call's usage to the optional usage log (`crate::usage`).
+    fn record_usage(&self, streamed: bool, usage: Option<crate::usage::Usage>) {
+        crate::usage::record(self.config.lane.as_deref(), &self.config.model, streamed, usage);
     }
 
     /// Call with raw system/user strings (used by write backend).
@@ -817,6 +830,9 @@ struct StreamAccumulator {
     text: String,
     /// index -> (id, function name, argument fragments)
     calls: std::collections::BTreeMap<u64, (String, String, String)>,
+    /// The last `usage` any event carried (providers send it on the final
+    /// chunk, sometimes with empty `choices`).
+    usage: Option<crate::usage::Usage>,
 }
 
 /// Decode one SSE event block. Returns true when the stream sent `[DONE]`.
@@ -840,6 +856,9 @@ fn process_sse_block(
         .map_err(|e| ChatModelError::MalformedReply(format!("invalid SSE JSON: {e}")))?;
     if value.get("error").is_some() && value.pointer("/choices/0").is_none() {
         return Err(ChatModelError::MalformedReply("SSE error event".to_string()));
+    }
+    if let Some(usage) = crate::usage::parse_usage(&value) {
+        acc.usage = Some(usage);
     }
     let choice = &value["choices"][0];
     let delta = choice.get("delta").or_else(|| choice.get("message"));

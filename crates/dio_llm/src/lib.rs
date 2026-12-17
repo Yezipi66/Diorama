@@ -71,6 +71,7 @@ pub mod hub;
 pub mod parse;
 pub mod prompt;
 pub mod template;
+pub mod usage;
 pub mod vocab;
 pub mod writer;
 

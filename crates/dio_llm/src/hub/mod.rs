@@ -783,6 +783,7 @@ impl Hub {
         options: Option<crate::backend::http_chat::ChatRequestOptions>,
     ) -> Result<Metered<crate::backend::http::HttpWriteModel>, HubError> {
         let mut config = self.resolve(role)?.to_http_write_config();
+        config.lane = Some(role.to_string());
         if let Some(options) = options {
             config = config.with_sampling(options.temperature, options.top_p, options.max_tokens);
         }
@@ -819,6 +820,7 @@ impl Hub {
         request_options: Option<crate::backend::http_chat::ChatRequestOptions>,
     ) -> Result<Metered<crate::backend::http_chat::HttpChatModel>, HubError> {
         let mut config = self.resolve(role)?.to_http_chat_config(thinking);
+        config.lane = Some(role.to_string());
         if let Some(options) = request_options {
             config.temperature = options.temperature;
             config.top_p = options.top_p;

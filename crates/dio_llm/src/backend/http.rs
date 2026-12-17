@@ -59,6 +59,8 @@ pub struct HttpWriteConfig {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub max_tokens: Option<u32>,
+    /// Which lane (hub role) this model serves; labels the optional usage log.
+    pub lane: Option<String>,
 }
 
 impl HttpWriteConfig {
@@ -76,6 +78,7 @@ impl HttpWriteConfig {
             temperature: None,
             top_p: None,
             max_tokens: None,
+            lane: None,
         }
     }
 
