@@ -2190,6 +2190,15 @@ fn no_reply_notice(
     (pool_was_empty && !somebody_spoke && !text.is_empty()).then_some(text)
 }
 
+/// `/as` 代演后让角色接话时的当前输入。
+///
+/// 代演的台词已经作为那个角色的发言在上下文的最后；这句只告诉导演和接话的人
+/// 「接着它往下」，不让他们回头去答更早的用户话。台词照抄一遍，是为了只读
+/// 「当前输入」的模型也知道刚发生了什么。
+pub(crate) fn as_reply_cue(name: &str, line: &str) -> String {
+    format!("（{name}刚说：「{}」。顺着眼下的情形接下去，不必回头去答更早的话。）", line.trim())
+}
+
 /// 从窗口里去掉「本轮正在回答的用户话」：按**行**、不按位置。
 ///
 /// 它已经以 `user.current_user_input` 进提示，留在 `recent_context` 会重复。
@@ -4056,6 +4065,14 @@ where
         //  是的话，谁听得见按此刻的站位判，见 [`can_answer_line`]。提案恢复行
         //  不算：它接的是同一刻还没答完的那一轮。
         let mut rejudge_now = false;
+        //  `/as` 代演之后接话（设置 · 通用）：刚被代演的角色与那句台词。
+        //
+        //  有值时这一轮仍挂在上一句用户话上（计数、未答标记照旧），但**不重答
+        //  那句话**：它留在上下文里原来的位置，本轮的「当前输入」换成代演那句
+        //  的接话提示。以前走 `/continue` 同一条路，把旧的用户话从上下文里拿出来
+        //  放到最后当输入 —— 代演之后的角色于是去回答一句已经答过的话（加百列
+        //  用米迦勒的口气回「我可以摸摸吗」）。
+        let mut after_as: Option<CharacterId> = None;
 
         //  提案恢复后的两个调度指令。都只活这一回合：
         //  `forced_speaker` 用于保存导演提案后由新角色答这一回合；
@@ -4512,7 +4529,8 @@ where
                 continue;
             };
             writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
-            redone = Some((user_turn.body, TurnId::new(user_turn_id)));
+            after_as = Some(actor.clone());
+            redone = Some((as_reply_cue(&card.core.name, line), TurnId::new(user_turn_id)));
             rejudge_now = true;
         }
 
@@ -4844,7 +4862,7 @@ where
 
         //  心声：这句话里 `#…#` 的部分谁读得到（此刻的寄宿者），整句都是心声
         //  时谁听得见这句话。冻结在写入这一刻 —— 之后才寄宿的人读不到它。
-        if let Some(turn_id) = answering.as_ref() {
+        if let Some(turn_id) = answering.as_ref().filter(|_| after_as.is_none()) {
             let row = crate::companion::user_line_privacy(&companion_book, &args.user, said);
             if let Err(e) = repo.save_turn_privacy(&resolved.session, turn_id.as_str(), &row) {
                 eprintln!("⚠ 心声记录写入失败：{e}");
@@ -4886,6 +4904,15 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
+        //  代演那句就是这个角色本回合说的话：一次说完，接话的是别人。台上只有
+        //  他一个人时不拦 —— 否则「代演后接话」在单角色故事里永远没人接。
+        if let Some(actor) = after_as.as_ref().filter(|_| characters.len() > 1) {
+            spoken_this_turn.push(actor.clone());
+        }
+        //  上下文里要拿掉的那一行：重答时是被重答的用户话；代演后接话时什么都
+        //  不拿 —— 旧的用户话留在原处，当前输入是接话提示。
+        let context_answering: Option<TurnId> =
+            if after_as.is_some() { None } else { answering.clone() };
         //  The line this round is answering, and where each candidate stood
         //  **when it was said**. Both are read once per user turn, not once per
         //  selection: the trail is a history query, and repeating it inside the
@@ -5727,7 +5754,7 @@ where
             //  Removing by id leaves a window that never contained the line
             //  untouched.
             let past: WindowedHistory = WindowedHistory {
-                turns: without_answering_turn(&history.turns, &visible, answering.as_ref()),
+                turns: without_answering_turn(&history.turns, &visible, context_answering.as_ref()),
                 ..history.clone()
             };
 
@@ -6197,7 +6224,7 @@ where
             let image_root = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
             let index_turns: Vec<dio_core::transcript::TurnRecord> = visible
                 .iter()
-                .filter(|t| answering.as_ref() != Some(&t.id))
+                .filter(|t| context_answering.as_ref() != Some(&t.id))
                 .cloned()
                 .collect();
             let index_ids: Vec<dio_core::transcript::TurnId> =
@@ -6223,7 +6250,7 @@ where
                 }
             }
             //  本轮贴的图挂在最后一条 user 消息上（当前输入就是最后一条）。
-            let current_images = answering
+            let current_images = context_answering
                 .as_ref()
                 .and_then(|id| repo.attachments_for_turn(id).ok())
                 .map(|items| crate::image_input::read_images(&image_root, &items).0)
