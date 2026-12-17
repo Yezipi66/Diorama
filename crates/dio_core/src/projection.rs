@@ -426,7 +426,7 @@ fn project_character_full(
         // Compressibility are the Composer's to resolve, and carrying them from
         // outside is exactly what `push_annotated` refuses to trust.
         character_state: state
-            .map(|s| Annotated::new(s.clone(), Priority::HeadP2, Compressibility::Low)),
+            .map(|s| Annotated::new(s.clone(), Priority::Middle, Compressibility::Low)),
         perception: None,
         character_memory_candidates: Vec::new(),
         cold_start_projection,
@@ -778,7 +778,7 @@ mod tests {
             .as_ref()
             .expect("state is projected");
         assert_eq!(carried.node, state);
-        assert_eq!(carried.priority, Priority::HeadP2);
+        assert_eq!(carried.priority, Priority::Middle);
         assert_eq!(carried.compressibility, Compressibility::Low);
         // Cold start is opening material, not the standing self-description:
         // it keeps its own slot and its own lifecycle.

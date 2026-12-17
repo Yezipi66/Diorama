@@ -128,15 +128,15 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         55 => (Priority::HeadP1, Compressibility::Compressible), // world.world_rules
         60 => (Priority::HeadP2, Compressibility::Low),       // character.character_core
         65 => (Priority::HeadP2, Compressibility::Low),       // character.cold_start (DP3)
-        70 => (Priority::HeadP2, Compressibility::Low),       // character.character_state
         // feat/worldview slice 5: the character's own reading of the world.
-        // Head P2 like the other character facts, and **after** character_state
-        // (70) so the world is settled before the character's interpretation of
-        // it. `Compressible`, not `Low`: this is the one character node that
-        // grows with the story, and it is the right thing to summarise first
-        // when a prompt is tight — a position in one line beats a whole room
-        // description. Slot 75 is between state and memory on purpose: it is a
-        // standing fact, not a remembered one.
+        // Head P2 like the other character facts. It used to sit right after
+        // character_state (then 70, now 115 behind the history); it still
+        // follows the world (50/55), so the world is settled before the
+        // character's interpretation of it. `Compressible`, not `Low`: this is
+        // the one character node that grows with the story, and it is the right
+        // thing to summarise first when a prompt is tight — a position in one
+        // line beats a whole room description. Slot 75 is before memory on
+        // purpose: it is a standing fact, not a remembered one.
         75 => (Priority::HeadP2, Compressibility::Compressible), // character.role_world
         //  Memory candidates 挪到对话历史**之后**（#缓存 2026-12-09）：前缀缓存
         //  是逐 token 前缀匹配，检索结果每轮都不同——只要它排在历史前面，
@@ -147,6 +147,12 @@ fn static_annotation(slot: u16) -> (Priority, Compressibility) {
         //  是「之前发生的事」，与 120 的滚动摘要同区——近史在 108-110，语义
         //  回忆在 118，远史摘要在 120，最后才是 150 的当前输入。
         118 => (Priority::Middle, Compressibility::Summarizable), // memory_candidates[i]
+        //  角色状态从 70 挪到 115（#缓存 2026-12-17）：健康、位置、情绪、关系
+        //  每次结算都可能变，排在历史前面时，状态一改，后面整段历史的前缀缓存
+        //  全部失效。115 让它落在对话历史（108-110）之后、检索记忆（118）之前：
+        //  「身体事实先于回忆」这条原顺序不变，只是不再挡在历史前面。
+        //  Middle：位置已在历史之后；Low：仍是要照着行动的事实，不压缩。
+        115 => (Priority::Middle, Compressibility::Low), // character.character_state
         //  #45 B: the conversation window is two blocks, not one flat list.
         //  108 = the "these are your own lines" header, 109 = those lines.
         //  110 carries the "these are other people's lines" header and the
@@ -456,15 +462,17 @@ pub fn flatten_with_positions(
         }
     }
 
-    // Character state (the current projection). Slot 70: head arm, after the
-    // long-term model and the cold-start material, before memory — a body fact
-    // the character is supposed to act on outranks a remembered one. An
+    // Character state (the current projection). Slot 115: after the
+    // conversation window and before retrieved memory — a body fact the
+    // character is supposed to act on still comes before a remembered one,
+    // but it no longer sits in front of the history, where every settlement
+    // that changed it would invalidate the history's prefix cache. An
     // all-default state lowers to nothing and is skipped, so a state region
     // never appears empty.
     if let Some(state) = &input.character.character_state {
         let text = render_character_state(&state.node);
         if !text.is_empty() {
-            push_annotated(&mut nodes, 70, 0, "character.character_state", text, state)?;
+            push_annotated(&mut nodes, 115, 0, "character.character_state", text, state)?;
         }
     }
 

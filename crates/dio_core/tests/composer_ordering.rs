@@ -113,7 +113,7 @@ fn a_real_character_state_renders_its_own_slot() {
                 "r", "z", "s",
             )),
         ),
-        dio_core::Priority::HeadP2,
+        dio_core::Priority::Middle,
         dio_core::Compressibility::Low,
     ));
     let nodes = ordered(&ri).expect("no conflict");
@@ -121,16 +121,22 @@ fn a_real_character_state_renders_its_own_slot() {
         .iter()
         .find(|n| n.path == "character.character_state")
         .expect("the state renders");
-    assert_eq!(state.sort_key.slot, 70);
+    assert_eq!(state.sort_key.slot, 115);
     assert!(state.text.contains("受伤"), "{}", state.text);
     assert!(state.text.contains("r/z/s"), "{}", state.text);
 
-    // The state sits between the long-term model and memory: a body fact the
-    // character must act on outranks a remembered one.
+    // The state sits after the conversation window and before memory: a body
+    // fact the character must act on still outranks a remembered one, but a
+    // state change no longer invalidates the history's prefix cache.
     let slots: Vec<u16> = nodes.iter().map(|n| n.sort_key.slot).collect();
     let core_at = slots.iter().position(|s| *s == 60).expect("core");
-    let state_at = slots.iter().position(|s| *s == 70).expect("state");
+    let state_at = slots.iter().position(|s| *s == 115).expect("state");
     assert!(core_at < state_at, "{slots:?}");
+    assert!(
+        slots[..state_at].iter().all(|s| *s < 115)
+            && slots[state_at + 1..].iter().all(|s| *s > 115),
+        "{slots:?}"
+    );
 }
 
 /// An all-default state lowers to nothing, so the region is skipped rather than
@@ -141,7 +147,7 @@ fn an_all_default_character_state_is_skipped() {
     let mut ri = parse(MINIMAL);
     ri.character.character_state = Some(dio_core::axes::Annotated::new(
         dio_core::CharacterState::default(),
-        dio_core::Priority::HeadP2,
+        dio_core::Priority::Middle,
         dio_core::Compressibility::Low,
     ));
     let paths: Vec<String> = ordered(&ri)
@@ -177,7 +183,7 @@ fn the_state_region_renders_only_the_readers_own_rows() {
     let mut ri = parse(MINIMAL);
     ri.character.character_state = Some(dio_core::axes::Annotated::new(
         state,
-        dio_core::Priority::HeadP2,
+        dio_core::Priority::Middle,
         dio_core::Compressibility::Low,
     ));
     let nodes = ordered(&ri).expect("no conflict");
