@@ -5200,6 +5200,17 @@ where
             {
                 // Decay says stop → hand the mic back to the user
                 None
+            } else if director_llm.is_some()
+                && able_ids.len() == 1
+                && (!card_request_available || first_director_pick_done)
+            {
+                //  只剩一个能开口的人：「谁接话」没有可问的。还要问导演的只有
+                //  「要不要加新人」，而那只在本回合第一次选人、且建角色的工具还
+                //  在时才有意义 —— 回应玩家这句话时要不要有人登场。之后的接棒
+                //  （前面的人都说过了）再问一遍，对话模型导演就是白发一次请求、
+                //  解析出这唯一的 id。
+                //  不算「导演该决定却没决定」，所以不动 director_should_have_decided。
+                able_ids.first().cloned()
             } else if let Some(llm) = director_llm
                 .as_ref()
                 .filter(|_| !director_degraded_this_turn)

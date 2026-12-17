@@ -262,6 +262,28 @@ fn play_with_model<M: dio_llm::ChatModel>(
     session: &str,
     economy: bool,
 ) -> String {
+    let settings = dio_app::Settings {
+        // 重试不要真的睡：被验的是「谁被选中」，不是退避曲线。
+        director_max_retries: 3,
+        director_retry_base_delay: Duration::from_millis(1),
+        director_economy_mode: economy,
+        reply_strategy: strategy,
+        // 见 `play` 的说明：q=1.0 关掉概率收尾，让回合只由「还能说话的人」结束。
+        decay_factor: 1.0,
+        ..dio_app::Settings::default()
+    };
+    play_with_settings(f, model, director, healths, script, session, &settings)
+}
+
+fn play_with_settings<M: dio_llm::ChatModel>(
+    f: &Fixture,
+    model: &M,
+    director: Option<Box<dyn DirectorLlm>>,
+    healths: [HealthStatus; 3],
+    script: &str,
+    session: &str,
+    settings: &dio_app::Settings,
+) -> String {
     let library = dio_app::cards::CardLibrary::load_dir(&f.cards).expect("library loads");
     let members: Vec<_> = f
         .ids()
@@ -278,17 +300,6 @@ fn play_with_model<M: dio_llm::ChatModel>(
             )
         })
         .collect();
-
-    let settings = dio_app::Settings {
-        // 重试不要真的睡：被验的是「谁被选中」，不是退避曲线。
-        director_max_retries: 3,
-        director_retry_base_delay: Duration::from_millis(1),
-        director_economy_mode: economy,
-        reply_strategy: strategy,
-        // 见 `play` 的说明：q=1.0 关掉概率收尾，让回合只由「还能说话的人」结束。
-        decay_factor: 1.0,
-        ..dio_app::Settings::default()
-    };
     let args = ChatArgs::parse(&[
         "--cards".to_owned(),
         f.cards.display().to_string(),
@@ -309,7 +320,7 @@ fn play_with_model<M: dio_llm::ChatModel>(
     let mut out: Vec<u8> = Vec::new();
     let _turns = run_chat_multi_char(
         &args,
-        &settings,
+        settings,
         &mut PipedLines::new(script.as_bytes()),
         &mut out,
         model,
@@ -590,14 +601,15 @@ fn the_next_question_does_not_offer_the_one_who_spoke() {
     );
 
     let seen = seen.lock().unwrap();
+    //  第三次选人只剩最后一个人：单候选短路（2026-12-17）不再问导演，
+    //  直接让他开口。
     assert_eq!(
         seen.len(),
-        3,
-        "三个角色各说一次，然后回合结束（不再问第四次）：{seen:?}"
+        2,
+        "有得选时才问：三个角色各说一次，第三次只剩一人不问：{seen:?}"
     );
     assert_eq!(seen[0].len(), 3, "第一轮三个候选都在：{seen:?}");
     assert_eq!(seen[1].len(), 2, "第二轮少一个：{seen:?}");
-    assert_eq!(seen[2].len(), 1, "第三轮只剩最后一个：{seen:?}");
     assert!(!seen[1].contains(&f.a), "说过话的人不再进候选：{seen:?}");
 
     assert_eq!(speakers(&out, &f.ids()), vec![1, 1, 1], "{out}");
@@ -702,10 +714,12 @@ fn director_economy_mode_asks_the_llm_once_per_turn() {
         "economy_off",
         false,
     );
+    //  第三次选人只剩一个候选、且本回合第一次选人已问过：不再问（单候选短路，
+    //  2026-12-17）。前两次照旧问。
     assert_eq!(
         seen_off.lock().unwrap().len(),
-        3,
-        "默认路径每次选人都问 director LLM：{seen:?}",
+        2,
+        "默认路径每次有得选时都问 director LLM，只剩一人时不问：{seen:?}",
         seen = seen_off.lock().unwrap()
     );
     assert_eq!(
@@ -713,4 +727,65 @@ fn director_economy_mode_asks_the_llm_once_per_turn() {
         vec![1, 1, 1],
         "{out_off}"
     );
+}
+
+fn single_candidate_settings(card_tool: bool) -> dio_app::Settings {
+    dio_app::Settings {
+        director_max_retries: 3,
+        director_retry_base_delay: Duration::from_millis(1),
+        reply_strategy: ReplyStrategy::Natural,
+        decay_factor: 1.0,
+        card_tool_enabled: card_tool,
+        ..dio_app::Settings::default()
+    }
+}
+
+/// 单候选短路（2026-12-17）：只剩一个能开口的人时，「谁接话」没有可问的。
+///
+/// - 建角色的工具关着：一次都不问导演，那个人照样开口；
+/// - 工具开着：本回合第一次选人仍要问（导演可能要加新人），之后不再问。
+#[test]
+fn a_single_candidate_skips_the_director_unless_a_newcomer_could_be_asked_for() {
+    let f = fixture();
+    // 只有 a 能开口：b、c 都昏迷。
+    let healths = [
+        HealthStatus::Normal,
+        HealthStatus::Unconscious,
+        HealthStatus::Unconscious,
+    ];
+
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let out = play_with_settings(
+        &f,
+        &PlainChat,
+        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        healths,
+        "这是哪？\n/quit\n",
+        "single_no_tool",
+        &single_candidate_settings(false),
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "没有建角色的工具、只有一个候选：不该问导演：{seen:?}",
+        seen = seen.lock().unwrap()
+    );
+    assert_eq!(speakers(&out, &f.ids()), vec![1, 0, 0], "{out}");
+
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let out = play_with_settings(
+        &f,
+        &PlainChat,
+        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        healths,
+        "这是哪？\n/quit\n",
+        "single_with_tool",
+        &single_candidate_settings(true),
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "工具开着：第一次选人仍问导演（可能要加新人）：{seen:?}",
+        seen = seen.lock().unwrap()
+    );
+    assert_eq!(speakers(&out, &f.ids()), vec![1, 0, 0], "{out}");
 }
