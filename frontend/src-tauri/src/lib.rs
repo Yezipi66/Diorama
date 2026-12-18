@@ -3003,6 +3003,9 @@ struct ChatProtocol {
     last_scene: Option<String>,
     /// 攒着还没发的那条回复。
     pending: Option<ChatOutput>,
+    /// 这一回合是通知类命令（后端写了 `@cmd <名字>`）：其余的裸文字行是命令的
+    /// 回执，画成通知小字，不当续行、不进世界状态缓冲。`@busy 0` 清掉。
+    notice: bool,
 }
 
 impl ChatProtocol {
@@ -3058,6 +3061,12 @@ impl ChatProtocol {
             return effects;
         }
 
+        //  `@cmd <名字>` —— 接下来是一条通知类命令的回执（`/move` `/heal` …）。
+        if line.starts_with("@cmd ") {
+            self.notice = true;
+            return effects;
+        }
+
         //  `@card-proposal <id> <caller>` —— 这一回合停在半空，等提案的结论。
         //  只认后端会写的三种来源；认不出的行不猜，免得前端把普通提案当成
         //  导演提案去暂停对话。
@@ -3099,6 +3108,8 @@ impl ChatProtocol {
                     return effects;
                 }
                 "0" => {
+                    //  回到等待输入：命令（如果有）已经处理完了。
+                    self.notice = false;
                     effects.push(ChatLineEffect::Busy(false));
                     return effects;
                 }
@@ -3203,6 +3214,15 @@ impl ChatProtocol {
                 serde_json::from_str::<dio_app::bg_jobs::BgJobOutcomeDto>(rest.trim())
             {
                 effects.push(ChatLineEffect::BgJob(event));
+            }
+            return effects;
+        }
+
+        //  通知类命令的回执：每一行一条通知。剥掉粘在行首的输入提示符。
+        if self.notice {
+            let text = line.strip_prefix("> ").unwrap_or(line).trim();
+            if !text.is_empty() {
+                effects.push(ChatLineEffect::RuntimeNote(text.to_string()));
             }
             return effects;
         }
@@ -8657,12 +8677,16 @@ async fn draft_user_replies(
 ///
 /// 只读：不写库、不动轮次。`count` 为空时用设置里那个数（`DIORAMA_REPLY_CANDIDATES`，
 /// `0` 表示不自动生成 —— 那时返回空数组，一次请求都不发）。
+///
+/// `speaker`：编辑框里选中的说话人。换了人，候选按新说话人的名字与视角生成；
+/// 为空 = 原说话人。
 #[tauri::command]
 async fn reply_candidates(
     state: tauri::State<'_, AppState>,
     session_id: String,
     turn_id: String,
     count: Option<usize>,
+    speaker: Option<String>,
     call_id: Option<String>,
 ) -> Result<Vec<String>, String> {
     let (repo, cards_dir) = read_store_for(&state)?;
@@ -8677,7 +8701,7 @@ async fn reply_candidates(
     }
 
     let name_of = |id: &str| character_name(&cards_dir, id);
-    let context = dio_app::reply_rewrite::context_for(&repo, &turn_id, &name_of)?;
+    let context = dio_app::reply_rewrite::context_for(&repo, &turn_id, speaker.as_deref(), &name_of)?;
     blocking_call(call_id, move || {
         dio_app::reply_rewrite::generate_with_settings(&settings, &context, want)
     })
@@ -9700,6 +9724,7 @@ async fn update_character_position(
     realm: String,
     zone: String,
     scene: String,
+    detail: Option<String>,
 ) -> Result<(), String> {
     // Check for active state jobs
     if has_active_state_jobs(&state)? {
@@ -9708,31 +9733,82 @@ async fn update_character_position(
 
     let repo = store_for(&state)?;
     let character = dio_core::session::CharacterId::new(character_id.clone());
-    let position =
+    //  「处」以前被前端传过来、这里却没收，静默丢掉了。
+    let mut position =
         dio_core::session::CharacterPosition::new(realm.clone(), zone.clone(), scene.clone());
-
-    // Save to store
-    repo.save_character_state(
-        &dio_core::session::SessionId::new(session_for(&state)?),
-        &character,
-        Some(&position),
-        None,
-    )
-    .map_err(|e| format!("Failed to update position: {}", e))?;
-
-    // Append state history
-    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
-    if let Ok(Some((health, _))) = repo.load_character_state(&session_id, &character) {
-        let _ =
-            repo.append_state_history(&session_id, &character, health, &position, "手动修改位置");
+    if let Some(detail) = detail.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
+        position = position.with_detail(detail);
     }
-    let _ = repo.note_state_change(&session_id);
+    let session_id = dio_core::session::SessionId::new(session_for(&state)?);
+    move_character_in_store(&repo, &session_id, &character, &position, "手动修改位置")
+}
+
+/// 场景页「移动」：把一个角色挪到场景树上的一个场或处（`path` = 节点路径，
+/// `界/域/场[/处]`）。
+///
+/// 前端对**正在跑**的世界走对话进程的 `/move`（进程里有一份内存中的位置，只写
+/// 库会被下一轮盖回去）；这条命令给没有进程在跑的世界用，所以按 `session_id`
+/// 落到那个世界，而不是「当前会话」。
+#[tauri::command]
+async fn move_character_to(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    character_id: String,
+    path: String,
+) -> Result<(), String> {
+    let segments: Vec<&str> = path
+        .split(SCENE_PATH_SEPARATOR)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut position = match segments.as_slice() {
+        [realm, zone, scene] | [realm, zone, scene, _] => {
+            dio_core::session::CharacterPosition::new(*realm, *zone, *scene)
+        }
+        _ => return Err("只能移到「场」或「处」（界/域/场[/处]）。".to_string()),
+    };
+    if let [_, _, _, detail] = segments.as_slice() {
+        position = position.with_detail(*detail);
+    }
+    let session = dio_core::session::SessionId::new(session_id);
+    let character =
+        dio_core::session::CharacterId::try_new(&character_id).map_err(|e| e.to_string())?;
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    let known = repo
+        .all_character_states(&session)
+        .map_err(|e| format!("cannot read the roster: {e}"))?
+        .into_iter()
+        .any(|(id, _, _)| id == character);
+    if !known {
+        return Err(format!("{character_id} 不在这个世界里"));
+    }
+    move_character_in_store(&repo, &session, &character, &position, "场景页移动")
+}
+
+/// 只写库的一次移动：位置、带回合号的状态历史、变更标记、追随者对齐。
+///
+/// 状态历史要带 `at_seq`（与 `/move` 一样）：不带的话这一行是 `at_seq = 0`，
+/// 和「从第一句起就在这儿」的角色一样，视角过滤分不清「第 12 轮才走进来」
+/// 和「一直在」。
+fn move_character_in_store(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    session_id: &dio_core::session::SessionId,
+    character: &dio_core::session::CharacterId,
+    position: &dio_core::session::CharacterPosition,
+    reason: &str,
+) -> Result<(), String> {
+    repo.save_character_state(session_id, character, Some(position), None)
+        .map_err(|e| format!("Failed to update position: {}", e))?;
+    if let Ok(Some((health, _))) = repo.load_character_state(session_id, character) {
+        let at_seq = repo.latest_turn_seq(session_id).unwrap_or(0);
+        let _ = repo.append_state_history_at(session_id, character, health, position, reason, at_seq);
+    }
+    let _ = repo.note_state_change(session_id);
     //  挪的是玩家：追随者 / 寄宿者跟上。聊天进程下一轮开口前也会再对齐一次，
     //  这里先对齐是为了让名册立刻显示他们在哪。
-    if let Err(e) = dio_app::companion::reconcile_from_store(&repo, &session_id) {
+    if let Err(e) = dio_app::companion::reconcile_from_store(repo, session_id) {
         eprintln!("⚠ 追随者没能跟上：{e}");
     }
-
     Ok(())
 }
 
@@ -11629,6 +11705,7 @@ pub fn run() {
             get_world_background,
             set_world_background,
             update_character_position,
+            move_character_to,
             update_character_health,
             update_character_companion,
             get_character_runtime_state,
@@ -12137,6 +12214,28 @@ mod chat_protocol_tests {
             "第二条必须是那条运行时行本身，实际是 {:?}",
             effects[1]
         );
+    }
+
+    /// `@cmd move` 之后的裸文字行是命令回执：每行一条通知，直到 `@busy 0`。
+    #[test]
+    fn a_notice_command_receipt_becomes_notes_until_the_round_ends() {
+        let mut protocol = ChatProtocol::new();
+        let effects = feed(
+            &mut protocol,
+            &["> @cmd move", "→ user_00000002 移动成功", "→ char_001 跟到了 天堂/天界大门/安检处", "@busy 0"],
+        );
+        let notes: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                ChatLineEffect::RuntimeNote(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, ["→ user_00000002 移动成功", "→ char_001 跟到了 天堂/天界大门/安检处"]);
+        assert!(replies(&effects).is_empty());
+        //  回合结束后裸文字行回到老规矩（续行 / 世界状态缓冲），不再是通知。
+        let after = feed(&mut protocol, &["随便一行"]);
+        assert!(!after.iter().any(|e| matches!(e, ChatLineEffect::RuntimeNote(_))), "{after:?}");
     }
 
     #[test]

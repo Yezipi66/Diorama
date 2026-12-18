@@ -15,6 +15,7 @@ import { joinTurnGroups, type TurnGroupData, type TurnGroupDto } from "./joinTur
 import type { Message } from "../types/Message";
 import type { SpeakerPhaseEvent } from "../types/TauriEvents";
 import { phaseView, type PhaseView } from "./phase";
+import { isNoticeCommand } from "./slash/notice";
 
 /**
  * 问题 3：结算落地的「结束」信号后缀。
@@ -374,6 +375,8 @@ export function useNarrativeStream(
         //  `/as` 代演不是玩家的话：后端按角色台词的协议行回显，画成那个角色的
         //  发言。这里再画一条玩家气泡，屏幕上就会多出一行 `/as …` 原文。
         if (/^\/as(\s|$)/.test(text.trim())) return;
+        //  通知类命令（`/move` `/heal` …）也不是玩家的话：回执由后端写成通知小字。
+        if (isNoticeCommand(text)) return;
         nextIdRef.current += 1;
         setMessages((prev) => [
           ...prev,

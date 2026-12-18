@@ -382,9 +382,21 @@ pub fn generate(model: &dyn ChatModel, ctx: &ReplyContext, want: usize) -> Resul
 ///
 /// 只读当前版本：被替换过的旧版本留在库里当历史，但生成候选时看它没有意义
 /// （用户要重写的是"现在这一句"）。
+///
+/// # 视角
+///
+/// 历史按**说话人自己的视角**过一遍，与平时发言同一套判据：私语名单与心声
+/// 读者（[`dio_core::memory::TurnPrivacy::perceive`]），再加场景判定
+/// （[`dio_core::memory::judge_turns`]，不在场、昏迷时说的话不给）。候选是替
+/// 这个角色写的台词，他没听见的话不能出现在他的提示词里 —— 否则模型会让他
+/// 接一句别人的悄悄话，或者回应玩家的心声。
+///
+/// `speaker` 是编辑框里选中的说话人；`None` 或与原说话人相同 = 原说话人。
+/// 换了人，名字和视角都按新的人来，候选因此是新说话人的口吻。
 pub fn context_for(
     repo: &SqliteCharacterMemoryRepository,
     turn_id: &str,
+    speaker: Option<&str>,
     name_of: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ReplyContext, String> {
     let id = TurnId::new(turn_id);
@@ -398,18 +410,37 @@ pub fn context_for(
         return Err("这句话已经被替换过一次；请刷新候选后重新选".to_string());
     }
 
+    let who = match speaker.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if raw != target.speaker.as_str() => {
+            let who = dio_core::session::CharacterId::try_new(raw)
+                .map_err(|e| format!("角色 id 无效：{e}"))?;
+            if who.is_user() {
+                return Err("候选只能替角色生成".to_string());
+            }
+            who
+        }
+        _ => target.speaker.clone(),
+    };
+
     // 名字由调用方解析：turns 里只有 id，卡在另一个目录里。解析不出来就退回 id ——
     // 提示词里出现 `char_00000002` 难看，但比把它写成「玩家」好：那会让模型以为
     // 上一句是玩家说的。
-    let speaker = name_of(target.speaker.as_str()).unwrap_or_else(|| target.speaker.as_str().to_string());
+    let speaker_name = name_of(who.as_str()).unwrap_or_else(|| who.as_str().to_string());
 
+    // 多读几页再筛：一个常不在场的角色，最近 14 条里可能只听见两三句。
     let earlier = repo
-        .turns_before(&target.session, target.seq, CONTEXT_TURNS)
+        .turns_before(&target.session, target.seq, CONTEXT_TURNS.saturating_mul(4))
         .map_err(|e| format!("cannot read the recent conversation: {e}"))?;
-    let history: Vec<DraftTurn> = earlier
+    let trail = crate::chapter_book::trail_for(repo, &target.session, &who);
+    let current: Vec<_> = earlier
         .into_iter()
         .filter(|t| t.superseded_by.is_empty())
-        .map(|t| DraftTurn {
+        .collect();
+    let perceived = trail.perceive(&who, current);
+    let mut heard: Vec<DraftTurn> = dio_core::memory::judge_turns(&who, &perceived, &trail)
+        .into_iter()
+        .filter(|(_, verdict)| verdict.is_visible())
+        .map(|(t, _)| DraftTurn {
             speaker: if t.speaker.is_user() {
                 None
             } else {
@@ -418,14 +449,18 @@ pub fn context_for(
                         .unwrap_or_else(|| t.speaker.as_str().to_string()),
                 )
             },
-            text: t.body,
+            text: t.body.clone(),
         })
         .collect();
+    if heard.len() > CONTEXT_TURNS {
+        heard.drain(..heard.len() - CONTEXT_TURNS);
+    }
+    let history = heard;
 
     let user_line = history.iter().rev().find(|t| t.speaker.is_none()).map(|t| t.text.clone());
 
     Ok(ReplyContext {
-        speaker,
+        speaker: speaker_name,
         history,
         user_line,
         current: target.body,

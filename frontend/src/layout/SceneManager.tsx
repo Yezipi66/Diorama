@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Plus, Save, X } from "lucide-react";
 import { toast } from "sonner";
 import { MANAGER_TOKENS_CSS } from "./managerTokens";
@@ -7,7 +7,9 @@ import {
   deleteSceneNode,
   getSceneTree,
   listSessions,
+  moveCharacterTo,
   renamePlace,
+  sendMessage,
   type SessionSummaryDto,
 } from "../api";
 import { SessionListColumn } from "./SessionListColumn";
@@ -63,6 +65,15 @@ ${MANAGER_TOKENS_CSS}
 `;
 
 const LEVEL_LABEL: Record<number, string> = { 1: "界", 2: "域", 3: "场", 4: "处" };
+
+/** 树上的一枝：已保存的节点，或待新建的节点（`pending`，虚线）。 */
+type TreeItem = SceneTreeNodeDto & { pending?: boolean };
+
+/** 父路径（顶层为空串）+ 名字 → 节点路径。 */
+const pathOf = (parent: string, name: string) => (parent === "" ? name : `${parent}/${name}`);
+
+/** 路径的层数；顶层的父路径（空串）为 0。 */
+const depthOf = (path: string) => (path === "" ? 0 : path.split("/").length);
 
 export interface SceneManagerProps {
   /** 角色 id → 名字；到场角色的显示名从这里取，缺了显示 id。 */
@@ -144,6 +155,9 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
   }, [selectedId]);
 
   const node = tree?.nodes.find((item) => item.node_id === selection) ?? null;
+  //  换选中节点时，改名草稿不丢、也不拦：先记进 `pendingRenames`，保存时一起
+  //  落盘 —— 一次改好几个节点的名字不用每个都点一次保存。
+  const [pendingRenames, setPendingRenames] = useState<ReadonlyMap<string, string>>(new Map());
   const renameDirty = node !== null && draftName.trim() !== node.name;
 
   // 未保存改动守卫（与角色管理页同一套做法）：脏的时候换世界 / 换节点 /
@@ -157,11 +171,29 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
   const [pendingAdds, setPendingAdds] = useState<{ parent: string; name: string }[]>([]);
   const [pendingDeletes, setPendingDeletes] = useState<ReadonlySet<string>>(new Set());
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
+  //  移动角色：选中节点里勾选的人，和要去的地方（一个场或处的路径）。
+  const [moving, setMoving] = useState<ReadonlySet<string>>(new Set());
+  const [moveTarget, setMoveTarget] = useState("");
 
   // 表单里已经敲了名字、还没点「创建」：那也是没保存的改动 —— 直接返回会
   // 把这句话静默丢掉，所以它必须算进脏状态（保存时一并落盘）。
   const formDirty = addingUnder !== null && addDraft.trim().length > 0;
-  const dirty = renameDirty || pendingAdds.length > 0 || pendingDeletes.size > 0 || formDirty;
+  //  把选中节点的草稿并进待改名表：草稿等于原名 = 撤销这个节点的改名。
+  const allRenames = (): Map<string, string> => {
+    const next = new Map(pendingRenames);
+    if (node) {
+      const draft = draftName.trim();
+      if (draft && draft !== node.name) next.set(node.node_id, draft);
+      else next.delete(node.node_id);
+    }
+    return next;
+  };
+  const dirty =
+    renameDirty ||
+    pendingRenames.size > 0 ||
+    pendingAdds.length > 0 ||
+    pendingDeletes.size > 0 ||
+    formDirty;
   const canSave =
     dirty && (!renameDirty || draftName.trim().length > 0) && !busy && !loading;
 
@@ -192,15 +224,29 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
     guard(onClose);
   });
 
-  /** 保存：删除 → 改名 → 新建，逐条落盘；任何一步失败就停下并说明。 */
+  /**
+   * 保存：删除 → 新建 → 改名，逐条落盘；任何一步失败就停下并说明。
+   *
+   * - 删除由深到浅；
+   * - 新建由浅到深 —— 待新建节点下面还能接着建（父路径是它将来的路径），
+   *   先有父才有子；
+   * - 改名最后做、由深到浅：新建用的是**旧**路径，改名再把整枝带过去；深的
+   *   先改，浅的后改，每一步用到的路径在那一刻都还成立。
+   */
   const commitEdits = async (): Promise<boolean> => {
     if (!selectedId || !dirty) return false;
     setBusy(true);
     setError(null);
-    const renamedId =
-      renameDirty && node
-        ? [...node.node_id.split("/").slice(0, -1), draftName.trim()].filter(Boolean).join("/")
-        : null;
+    const renames = allRenames();
+    const doomed = (path: string) =>
+      [...pendingDeletes].some((d) => path === d || path.startsWith(`${d}/`));
+    //  保存后选中的节点换成它改名之后的路径（祖先改了名也跟着换）。
+    const renamedPath = (path: string) => {
+      const parts = path.split("/");
+      return parts
+        .map((part, i) => renames.get(parts.slice(0, i + 1).join("/")) ?? part)
+        .join("/");
+    };
     try {
       // 1) 删除：由深到浅（先子后父），父节点删除会连带整枝。
       const deletes = [...pendingDeletes].sort(
@@ -209,27 +255,37 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
       for (const path of deletes) {
         await deleteSceneNode(path, selectedId);
       }
-      // 2) 改名：当前选中节点的草稿。
-      if (renameDirty && node) {
-        await renamePlace(node.level, node.node_id, draftName.trim(), selectedId);
-        toast(`已改名：${node.name} → ${draftName.trim()}`);
-      }
-      // 3) 新建：父路径由浅到深，先有父才有子。表单里还没点「创建」的
+      // 2) 新建：父路径由浅到深，先有父才有子。表单里还没点「创建」的
       //    名字也在这时候一起落盘 —— 点保存就不该丢掉刚敲的字。
       const adds = [
         ...pendingAdds,
         ...(formDirty && addingUnder !== null
           ? [{ parent: addingUnder, name: addDraft.trim() }]
           : []),
-      ].sort((a, b) => a.parent.split("/").length - b.parent.split("/").length);
+      ].sort((a, b) => depthOf(a.parent) - depthOf(b.parent));
       for (const add of adds) {
         await createSceneNode(add.parent, add.name, selectedId);
       }
+      // 3) 改名：由深到浅。
+      const renameList = [...renames.entries()]
+        .filter(([path]) => !doomed(path))
+        .sort(([a], [b]) => b.split("/").length - a.split("/").length);
+      for (const [path, newName] of renameList) {
+        const level = path.split("/").length;
+        await renamePlace(level, path, newName, selectedId);
+      }
+      if (renameList.length === 1) {
+        const [path, newName] = renameList[0];
+        toast(`已改名：${path.split("/").pop()} → ${newName}`);
+      } else if (renameList.length > 1) {
+        toast(`已改名 ${renameList.length} 个节点`);
+      }
       setPendingDeletes(new Set());
       setPendingAdds([]);
+      setPendingRenames(new Map());
       setAddingUnder(null);
       setAddDraft("");
-      load(selectedId, renamedId ?? undefined);
+      load(selectedId, selection ? renamedPath(selection) : undefined);
       return true;
     } catch (e) {
       setError(String(e));
@@ -241,6 +297,50 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
 
   const save = () => {
     void commitEdits();
+  };
+
+  //  能去的地方：已保存的场与处（`/move` 至少要 界:域:场）。
+  const moveTargets = useMemo(
+    () => (tree?.nodes ?? []).filter((item) => item.level >= 3),
+    [tree],
+  );
+
+  /**
+   * 把勾选的角色移到 `moveTarget`。
+   *
+   * 正在跑的世界走对话进程的 `/move`：进程里有一份内存中的位置（kernel），只写
+   * 库的话下一轮会被它盖回去；`/move` 同时写库、记带回合号的状态历史（视角
+   * 过滤靠它判断「第几轮走进来」）、让追随者跟上，回执显示成通知。别的世界
+   * 没有进程在跑，直接写库（同样记回合号、对齐追随者）。
+   */
+  const moveCharacters = async () => {
+    if (!selectedId || moving.size === 0 || !moveTarget || dirty) return;
+    setBusy(true);
+    setError(null);
+    const ids = [...moving];
+    const where = moveTarget.split("/").join(":");
+    try {
+      let viaChat = selectedId === sessionId;
+      if (viaChat) {
+        try {
+          for (const id of ids) await sendMessage(`/move ${id} ${where}`);
+          //  进程按行读，处理完才写库；稍等再重读树。
+          await new Promise((resolve) => setTimeout(resolve, 800));
+        } catch {
+          viaChat = false;
+        }
+      }
+      if (!viaChat) {
+        for (const id of ids) await moveCharacterTo(selectedId, id, moveTarget);
+      }
+      toast(`已移动 ${ids.length} 人到 ${moveTarget.split("/").join(" / ")}`);
+      setMoving(new Set());
+      load(selectedId);
+    } catch (e) {
+      setError(`移动失败：${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   /** 「保存并继续」：先落盘，再执行被守卫拦下的那一步。 */
@@ -255,6 +355,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
   /** 放弃修改：丢掉内存里的草稿（改名 / 待新建 / 待删除），重读树。 */
   const discardEdits = () => {
     setPendingAdds([]);
+    setPendingRenames(new Map());
     setPendingDeletes(new Set());
     setAddingUnder(null);
     setAddDraft("");
@@ -304,8 +405,43 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
     });
   };
 
-  const childrenOf = (parent: string | null): SceneTreeNodeDto[] =>
-    tree?.nodes.filter((item) => item.parent_id === parent) ?? [];
+  //  待新建的节点也是树上的一枝（虚线），路径就是它保存后的路径：下面能
+  //  接着建，不必先保存。
+  const pendingNodes: TreeItem[] = pendingAdds.map((add) => ({
+    node_id: pathOf(add.parent, add.name),
+    level: depthOf(add.parent) + 1,
+    name: add.name,
+    parent_id: add.parent === "" ? null : add.parent,
+    character_ids: [],
+    pending_long_term: [],
+    pending: true,
+  }));
+  const childrenOf = (parent: string | null): TreeItem[] => [
+    ...(tree?.nodes.filter((item) => item.parent_id === parent) ?? []),
+    ...pendingNodes.filter((item) => item.parent_id === parent),
+  ];
+
+  /** 放弃一个待新建节点，连同它下面待新建的子孙。 */
+  const discardPending = (path: string) => {
+    setPendingAdds((prev) =>
+      prev.filter((add) => {
+        const own = pathOf(add.parent, add.name);
+        return own !== path && !own.startsWith(`${path}/`);
+      }),
+    );
+    if (addingUnder !== null && (addingUnder === path || addingUnder.startsWith(`${path}/`))) {
+      setAddingUnder(null);
+    }
+  };
+
+  /** 选中一个节点：手上的改名草稿记进待改名表，不拦。 */
+  const selectNode = (item: SceneTreeNodeDto) => {
+    if (item.node_id === selection) return;
+    setPendingRenames(allRenames());
+    setSelection(item.node_id);
+    setDraftName(pendingRenames.get(item.node_id) ?? item.name);
+    setMoving(new Set());
+  };
 
   /**
    * 一根枝：节点 + 向右展开的子节点 + 末尾的新建支线。
@@ -314,13 +450,37 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
    * - 支线：一条暗色短线接在子节点方向，hover 亮起来，末端一个加号 ——
    *   点了在**这个节点下**开新建表单。第 4 层（处）之下不再长枝。
    */
-  const Branch = ({ item }: { item: SceneTreeNodeDto }) => {
+  const Branch = ({ item }: { item: TreeItem }) => {
     const kids = childrenOf(item.node_id);
     const active = selection === item.node_id;
     const canAddChild = item.level < 4;
     const markedDelete = pendingDeletes.has(item.node_id);
+    const renamedTo = item.node_id === selection ? null : pendingRenames.get(item.node_id);
     return (
       <div className="flex items-center">
+        {item.pending ? (
+          <div className="sc-row flex items-center">
+            <span
+              className="sc-node"
+              data-testid="scene-pending-add"
+              data-id={item.node_id}
+              style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
+            >
+              {item.name}
+              <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>待保存</span>
+            </span>
+            <button
+              type="button"
+              className="sc-del"
+              style={{ opacity: 1 }}
+              aria-label={`放弃新建${item.name}`}
+              title={`放弃新建${item.name}`}
+              onClick={() => discardPending(item.node_id)}
+            >
+              <X className="size-3" />
+            </button>
+          </div>
+        ) : (
         <div className="sc-row flex items-center">
           <button
             type="button"
@@ -330,12 +490,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             data-testid="scene-tree-node"
             data-id={item.node_id}
             title={LEVEL_LABEL[item.level] ?? ""}
-            onClick={() =>
-              guard(() => {
-                setSelection(item.node_id);
-                setDraftName(item.name);
-              })
-            }
+            onClick={() => selectNode(item)}
           >
             <span
               style={
@@ -344,7 +499,15 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                   : undefined
               }
             >
-              {item.name}
+              {renamedTo ? (
+                <>
+                  <span style={{ textDecoration: "line-through", opacity: 0.5 }}>{item.name}</span>
+                  {" → "}
+                  {renamedTo}
+                </>
+              ) : (
+                item.name
+              )}
             </span>
             {item.level < 4 && kids.length > 0 ? (
               <ChevronRight className="size-3" style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
@@ -372,6 +535,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             <X className="size-3" />
           </button>
         </div>
+        )}
         {kids.length > 0 || canAddChild ? (
           <div
             className="ml-3 flex flex-col"
@@ -390,40 +554,6 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 <Branch item={kid} />
               </div>
             ))}
-            {pendingAdds
-              .filter((add) => add.parent === item.node_id)
-              .map((add) => (
-                <div key={`pending-${add.name}`} className="flex items-center py-1.5 pr-2">
-                  <span
-                    style={{
-                      display: "block",
-                      width: 12,
-                      height: 1,
-                      background: "color-mix(in srgb, var(--border) 50%, transparent)",
-                    }}
-                  />
-                  <span
-                    className="sc-node"
-                    data-testid="scene-pending-add"
-                    style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
-                  >
-                    {add.name}
-                    <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>待保存</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="sc-del"
-                    style={{ opacity: 1 }}
-                    aria-label={`放弃新建${add.name}`}
-                    title={`放弃新建${add.name}`}
-                    onClick={() =>
-                      setPendingAdds((prev) => prev.filter((candidate) => candidate !== add))
-                    }
-                  >
-                    <X className="size-3" />
-                  </button>
-                </div>
-              ))}
             {canAddChild ? (
               addingUnder === item.node_id ? (
                 <div className="flex items-center gap-2 py-1.5 pr-2">
@@ -607,9 +737,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                     重新读取
                   </button>
                 </div>
-              ) : roots.length === 0 &&
-                addingUnder === null &&
-                !pendingAdds.some((add) => add.parent === "") ? (
+              ) : roots.length === 0 && addingUnder === null ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3">
                   <p style={{ color: "var(--muted-foreground)", textAlign: "center", lineHeight: 1.7 }}>
                     该世界还没有场景节点。
@@ -631,35 +759,6 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                   {roots.map((root) => (
                     <Branch key={root.node_id} item={root} />
                   ))}
-                  {/* 顶层待新建的界：跟节点下的幽灵行同一个样子。 */}
-                  {pendingAdds
-                    .filter((add) => add.parent === "")
-                    .map((add) => (
-                      <div key={`pending-realm-${add.name}`} className="flex items-center gap-2">
-                        <span
-                          className="sc-node"
-                          data-testid="scene-pending-add"
-                          style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
-                        >
-                          {add.name}
-                          <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>待保存</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="sc-del"
-                          style={{ opacity: 1 }}
-                          aria-label={`放弃新建${add.name}`}
-                          title={`放弃新建${add.name}`}
-                          onClick={() =>
-                            setPendingAdds((prev) =>
-                              prev.filter((candidate) => candidate !== add),
-                            )
-                          }
-                        >
-                          <X className="size-3" />
-                        </button>
-                      </div>
-                    ))}
                   {addingUnder === ""
                     ? (
                         <div className="flex items-center gap-2">
@@ -712,13 +811,66 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                       onChange={(event) => setDraftName(event.target.value)}
                     />
                   </label>
-                  <span style={{ color: "var(--muted-foreground)", fontSize: 11, whiteSpace: "nowrap" }}>
-                    在场角色：
-                    {node.character_ids.length === 0
-                      ? "无"
-                      : node.character_ids.map((id) => names?.[id] ?? "未知角色").join("、")}
-                  </span>
                 </div>
+                {node.character_ids.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2" data-testid="scene-move">
+                    <span style={{ color: "var(--muted-foreground)", fontSize: 11, whiteSpace: "nowrap" }}>
+                      在场角色
+                    </span>
+                    {node.character_ids.map((id) => {
+                      const on = moving.has(id);
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          className="sc-node"
+                          data-active={on}
+                          data-testid="scene-move-character"
+                          data-id={id}
+                          aria-pressed={on}
+                          disabled={busy}
+                          onClick={() =>
+                            setMoving((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(id)) next.delete(id);
+                              else next.add(id);
+                              return next;
+                            })
+                          }
+                        >
+                          {names?.[id] ?? id}
+                        </button>
+                      );
+                    })}
+                    <select
+                      aria-label="移到"
+                      data-testid="scene-move-target"
+                      className="cm-form-input"
+                      style={{ width: "auto", minWidth: 120, padding: "3px 8px", fontSize: 12 }}
+                      value={moveTarget}
+                      disabled={busy}
+                      onChange={(event) => setMoveTarget(event.target.value)}
+                    >
+                      <option value="">移到…</option>
+                      {moveTargets.map((item) => (
+                        <option key={item.node_id} value={item.node_id}>
+                          {item.node_id.split("/").join(" / ")}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="cm-btn-page"
+                      data-testid="scene-move-confirm"
+                      disabled={busy || dirty || moving.size === 0 || !moveTarget}
+                      title={dirty ? "先保存或放弃场景的修改" : undefined}
+                      onClick={() => void moveCharacters()}
+                    >
+                      移动{moving.size > 0 ? ` ${moving.size} 人` : ""}
+                    </button>
+                  </div>
+                ) : (
+                  <span style={{ color: "var(--muted-foreground)", fontSize: 11 }}>在场角色：无</span>
+                )}
                 <p style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 11 }}>
                   改名会同步角色当前所在地点、历史记录与消息中的地点。
                 </p>
@@ -770,6 +922,12 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                   onClick={() => {
                     const nav = pendingNav;
                     setPendingNav(null);
+                    //  不保存 = 丢掉草稿：留着的话，换到别的世界后它们会挂在那棵树上。
+                    setPendingAdds([]);
+                    setPendingRenames(new Map());
+                    setPendingDeletes(new Set());
+                    setAddingUnder(null);
+                    setAddDraft("");
                     nav?.();
                   }}
                 >

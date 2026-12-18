@@ -84,6 +84,12 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
   const presentSpeakers = speakers.filter((c) => c.present);
   const absentSpeakers = speakers.filter((c) => !c.present);
   const chosenAbsent = speakerChanged && absentSpeakers.some((c) => c.id === speakerId);
+  //  候选按「此刻选中的说话人」生成。用 ref 而不是放进 `generate` 的依赖：
+  //  依赖一变，打开时那次自动生成会重跑一遍 —— 换个人不该悄悄花一次钱。
+  const speakerForCandidates = useRef<string | undefined>(undefined);
+  speakerForCandidates.current = speakerChanged ? speakerId : undefined;
+  //  候选是为哪个说话人生成的；与当前选中的人对不上就作废，不拿甲的口吻给乙。
+  const [candidatesFor, setCandidatesFor] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState<"idle" | "loading" | "replacing">("idle");
   const [refreshing, setRefreshing] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -106,8 +112,10 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
       const callId = newCallId();
       liveCall.current = callId;
       try {
-        const next = await replyCandidates(sessionId, target.turnId, count, callId);
+        const who = speakerForCandidates.current;
+        const next = await replyCandidates(sessionId, target.turnId, count, callId, who);
         setCandidates(next);
+        setCandidatesFor(who);
         //  不预选：打开时「保存」对应的是手改，挑候选要玩家自己点。
         setSelected(null);
       } catch (e) {
@@ -152,7 +160,13 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
       // 一次只要一条：刷新是「这一条不满意，换一条」，不是「整组重来」。
       const callId = newCallId();
       liveCall.current = callId;
-      const [one] = await replyCandidates(sessionId, target.turnId, 1, callId);
+      const [one] = await replyCandidates(
+        sessionId,
+        target.turnId,
+        1,
+        callId,
+        speakerForCandidates.current,
+      );
       if (!one) {
         setError("未取得新的候选。");
         return;
@@ -226,7 +240,16 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
                 aria-label="说话人"
                 data-slot="rewrite-speaker"
                 value={speakerId}
-                onChange={(e) => setSpeakerId(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSpeakerId(next);
+                  //  换了人，手上的候选是上一个人的口吻：清掉，让玩家按新的人再生成。
+                  const nextFor = next !== target.speakerId ? next : undefined;
+                  if (nextFor !== candidatesFor) {
+                    setCandidates((prev) => ((prev ?? []).length > 0 ? [] : prev));
+                    setSelected(null);
+                  }
+                }}
                 className="mt-1 w-full min-w-0 rounded-md border border-border bg-transparent px-2 py-1.5 text-sm"
               >
                 {presentSpeakers.length > 0 ? (
@@ -292,7 +315,9 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
               </div>
             ) : (candidates ?? []).length === 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">
-                暂无候选。点「生成候选」发起一次模型调用。
+                {speakerChanged
+                  ? "已换说话人。点「生成候选」按新说话人的口吻与视角生成。"
+                  : "暂无候选。点「生成候选」发起一次模型调用。"}
               </p>
             ) : (
               <ul className="mt-2 space-y-1">

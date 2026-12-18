@@ -7,7 +7,9 @@ import {
   deleteSceneNode,
   getSceneTree,
   listSessions,
+  moveCharacterTo,
   renamePlace,
+  sendMessage,
   type SessionSummaryDto,
 } from "../api";
 import type { SceneTreeDto } from "../types/SceneTreeDto";
@@ -22,6 +24,8 @@ vi.mock("../api", async (importOriginal) => {
     getSceneTree: vi.fn(),
     listSessions: vi.fn(),
     renamePlace: vi.fn(),
+    moveCharacterTo: vi.fn(),
+    sendMessage: vi.fn(),
   };
 });
 
@@ -417,5 +421,77 @@ describe("场景管理页", () => {
     expect(
       document.querySelectorAll('[data-testid="scene-tree-node"][data-id="人界"]').length,
     ).toBe(1);
+  });
+
+  it("待新建节点下面还能接着建，不必先保存；保存时先父后子", async () => {
+    vi.mocked(createSceneNode).mockReset().mockResolvedValue("ok");
+    const { container } = render(<SceneManager names={{}} onClose={() => {}} />);
+    await waitFor(() => {
+      expect(container.querySelector('[data-id="城"]')).not.toBeNull();
+    });
+    fireEvent.click(container.querySelector('[data-testid="scene-add-child"][data-id="城"]')!);
+    fireEvent.change(screen.getByTestId("scene-add-input"), { target: { value: "港口" } });
+    fireEvent.click(screen.getByTestId("scene-add-confirm"));
+    //  幽灵节点自己也有加号：路径就是它保存后的路径。
+    fireEvent.click(container.querySelector('[data-testid="scene-add-child"][data-id="城/港口"]')!);
+    fireEvent.change(screen.getByTestId("scene-add-input"), { target: { value: "码头" } });
+    fireEvent.click(screen.getByTestId("scene-add-confirm"));
+    expect(screen.getAllByTestId("scene-pending-add")).toHaveLength(2);
+    expect(createSceneNode).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(createSceneNode).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(createSceneNode).mock.calls).toEqual([
+      ["城", "港口", "world_a"],
+      ["城/港口", "码头", "world_a"],
+    ]);
+  });
+
+  it("改了名再选别的节点不拦，几处改名一次保存、由深到浅落盘", async () => {
+    vi.mocked(renamePlace).mockResolvedValue("ok");
+    const { container } = render(<SceneManager names={{}} onClose={() => {}} />);
+    const pick = async (id: string) => {
+      const row = await waitFor(() => {
+        const found = container.querySelector(`[data-testid="scene-tree-node"][data-id="${id}"]`);
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      fireEvent.click(row);
+    };
+    await pick("城/钟楼");
+    fireEvent.change(screen.getByTestId("scene-name-input"), { target: { value: "钟塔" } });
+    await pick("城/钟楼/夜");
+    //  没有弹「未保存」确认框，草稿记在一边。
+    expect(screen.queryByText("检测到有未保存的改动")).toBeNull();
+    fireEvent.change(screen.getByTestId("scene-name-input"), { target: { value: "黄昏" } });
+
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(renamePlace).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(renamePlace).mock.calls).toEqual([
+      [3, "城/钟楼/夜", "黄昏", "world_a"],
+      [2, "城/钟楼", "钟塔", "world_a"],
+    ]);
+  });
+
+  it("移动角色：正在跑的世界走 /move，别的世界直接写库", async () => {
+    vi.mocked(sendMessage).mockReset().mockResolvedValue("");
+    vi.mocked(moveCharacterTo).mockReset().mockResolvedValue();
+    const { container } = render(
+      <SceneManager names={{ char_00000001: "米迦勒" }} sessionId="world_a" onClose={() => {}} />,
+    );
+    const row = await waitFor(() => {
+      const found = container.querySelector('[data-testid="scene-tree-node"][data-id="城/钟楼/夜/顶层"]');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.click(row);
+    expect(screen.getByTestId("scene-move-confirm")).toBeDisabled();
+    fireEvent.click(screen.getByText("米迦勒"));
+    fireEvent.change(screen.getByTestId("scene-move-target"), { target: { value: "城/钟楼/夜" } });
+    fireEvent.click(screen.getByTestId("scene-move-confirm"));
+    await waitFor(() => {
+      expect(sendMessage).toHaveBeenCalledWith("/move char_00000001 城:钟楼:夜");
+    });
+    expect(moveCharacterTo).not.toHaveBeenCalled();
   });
 });

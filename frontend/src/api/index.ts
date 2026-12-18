@@ -273,6 +273,18 @@ export async function listCharacters(cardsDir: string): Promise<CharacterSummary
   return invoke<CharacterSummaryDto[]>("list_characters", { cardsDir });
 }
 
+/**
+ * 场景页「移动」：把角色挪到 `path`（`界/域/场[/处]`）。按 `sessionId` 落到那个
+ * 世界 —— 给没有对话进程在跑的世界用；正在跑的世界走 `/move`。
+ */
+export async function moveCharacterTo(
+  sessionId: string,
+  characterId: string,
+  path: string,
+): Promise<void> {
+  return invoke<void>("move_character_to", { sessionId, characterId, path });
+}
+
 export async function updateCharacterPosition(
   characterId: string,
   realm: string,
@@ -415,14 +427,24 @@ export function attachmentLine(image: StagedImageDto): string {
  *
  * `count` 为空时用设置里的条数（设置页「修改候选」）；后端拿到 `0` 会**直接返回
  * 空数组**，一次请求都不发 —— 「不自动生成」是后端的判断，不是前端少调一次。
+ *
+ * `speaker`：编辑框里换了说话人时传新说话人的 id，候选按他的名字与视角生成；
+ * 不传 = 原说话人。
  */
 export async function replyCandidates(
   sessionId: string,
   turnId: string,
   count?: number,
   callId?: string,
+  speaker?: string,
 ): Promise<string[]> {
-  return invoke<string[]>("reply_candidates", { sessionId, turnId, count: count ?? null, callId: callId ?? null });
+  return invoke<string[]>("reply_candidates", {
+    sessionId,
+    turnId,
+    count: count ?? null,
+    speaker: speaker ?? null,
+    callId: callId ?? null,
+  });
 }
 
 /** 替换之后后台任务的下场：取消了几个还没开始的，几个已经开始所以没动。 */

@@ -3090,7 +3090,8 @@ where
                     said_owned.as_str()
                 }
                 Err(why) => {
-                    writeln!(out, "{why}").map_err(io_failed)?;
+                    //  `@note`：宿主只画协议行，裸文字行在界面上看不见。
+                    writeln!(out, "@note {why}").map_err(io_failed)?;
                     continue;
                 }
             }
@@ -3133,6 +3134,13 @@ where
 
         if said == QUIT_COMMAND {
             break Leaving::Quit;
+        }
+
+        //  通知类命令（`/move` `/heal` …）：先告诉宿主「这一回合是命令」。它的
+        //  回执是通知不是台词 —— 宿主据此把下面那些裸文字行画成通知小字，直到
+        //  下一次 `@busy 0`（回到等待输入）为止。
+        if let Some(name) = slash::notice_command(said) {
+            writeln!(out, "@cmd {name}").map_err(io_failed)?;
         }
 
         // Command handling — single-character is a special case of multi-character, commands are uniformly available

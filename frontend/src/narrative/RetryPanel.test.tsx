@@ -4,13 +4,16 @@ import { RetryPanel } from "./RetryPanel";
 
 const getSettings = vi.fn();
 const replyCandidates = vi.fn();
+const candidatesFor = vi.fn();
 const replaceReplyText = vi.fn();
 const editLineText = vi.fn();
 
 vi.mock("../api", () => ({
   getSettings: () => getSettings(),
-  replyCandidates: (sessionId: string, turnId: string, count?: number) =>
-    replyCandidates(sessionId, turnId, count),
+  replyCandidates: (sessionId: string, turnId: string, count?: number, _callId?: string, speaker?: string) => {
+    candidatesFor(speaker);
+    return replyCandidates(sessionId, turnId, count);
+  },
   replaceReplyText: (sessionId: string, turnId: string, text: string) =>
     replaceReplyText(sessionId, turnId, text),
   editLineText: (sessionId: string, turnId: string, text: string) => editLineText(sessionId, turnId, text),
@@ -37,6 +40,7 @@ beforeEach(() => {
   getSettings.mockReset();
   getSettings.mockResolvedValue(baseSettings());
   replyCandidates.mockReset();
+  candidatesFor.mockReset();
   replyCandidates.mockResolvedValue(["我没事，真的。", "只是有点累。", "先走吧。"]);
   replaceReplyText.mockReset();
   replaceReplyText.mockResolvedValue({ cancelled: 1, kept: 1 });
@@ -167,5 +171,30 @@ describe("修改这句台词的面板", () => {
     fireEvent.click(button);
     expect(replaceReplyText).not.toHaveBeenCalled();
     expect(editLineText).not.toHaveBeenCalled();
+  });
+
+  it("换了说话人：旧候选作废，再生成按新说话人", async () => {
+    render(
+      <RetryPanel
+        sessionId="s1"
+        target={{ ...TARGET, role: "character", speakerId: "char_1" }}
+        speakers={[
+          { id: "char_1", name: "苏晚", present: true },
+          { id: "char_2", name: "林夏", present: true },
+        ]}
+        onClose={vi.fn()}
+        onReplaced={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("只是有点累。")).toBeTruthy());
+    expect(candidatesFor).toHaveBeenLastCalledWith(undefined);
+
+    fireEvent.change(screen.getByLabelText("说话人"), { target: { value: "char_2" } });
+    expect(screen.queryByText("只是有点累。")).toBeNull();
+    //  换人本身不花钱：不自动再请求一次。
+    expect(replyCandidates).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText("生成候选"));
+    await waitFor(() => expect(candidatesFor).toHaveBeenLastCalledWith("char_2"));
   });
 });

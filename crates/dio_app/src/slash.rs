@@ -858,6 +858,25 @@ pub struct SlashMeta {
     pub args: &'static [ArgSpec],
 }
 
+/// 只改世界状态、不产生台词的命令：它们的回执是**通知**，不是谁说的话。
+///
+/// 宿主据此不画玩家气泡，后端在处理前写一行 `@cmd <名字>`，宿主把这一回合
+/// 里其余的裸文字行（「→ 某某 移动成功」、用法提示、待审批列表）画成通知小字。
+/// 不在名单里的：`/retry` `/continue` `/edit` `/as`（会产生台词，有自己的回显）、
+/// `/status`（输出是世界状态块，宿主另有解析，喂给侧栏）。
+pub const NOTICE_COMMANDS: &[&str] = &[
+    "move", "heal", "set", "allow", "follow", "unfollow", "reside", "unreside", "manifest", "hide",
+    "map", "pending", "approve", "reject", "state", "lore",
+];
+
+/// 这一行是不是通知类命令；是就返回命令名（不带斜杠）。
+#[must_use]
+pub fn notice_command(said: &str) -> Option<&'static str> {
+    let rest = said.trim().strip_prefix('/')?;
+    let name = rest.split_whitespace().next()?;
+    NOTICE_COMMANDS.iter().copied().find(|c| *c == name)
+}
+
 /// 全部命令的注册表：补全菜单 / 帮助 / 报错文案的单一事实源。
 /// 按 [`SlashGroup::ALL`] 的顺序排，菜单直接按表序分段。
 pub fn all() -> Vec<SlashMeta> {
@@ -1042,6 +1061,21 @@ pub fn resolve_names(line: &str, index: &[NameEntry]) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_commands_are_notices_and_dialogue_commands_are_not() {
+        assert_eq!(
+            notice_command("/move user_00000002 天堂:天界大门:安检处"),
+            Some("move")
+        );
+        assert_eq!(notice_command("/heal char_1 正常"), Some("heal"));
+        assert_eq!(notice_command("/map"), Some("map"));
+        assert_eq!(notice_command("/as char_1 你好"), None);
+        assert_eq!(notice_command("/retry"), None);
+        assert_eq!(notice_command("/status"), None);
+        assert_eq!(notice_command("/mover 不是命令"), None);
+        assert_eq!(notice_command("move 没有斜杠"), None);
+    }
 
     #[test]
     fn parse_move_splits_target_and_position() {
