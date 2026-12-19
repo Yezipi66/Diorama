@@ -91,13 +91,13 @@ export function closeTopOverlay(): boolean {
  * 没反应；而同样盖在页面上的设置、角色卡副本是 Radix 对话框，Esc 能关。
  * 同类东西两种关法，这里补齐。
  *
- * 不接 `dispatchEscape` 派的那颗：它是给 Radix 的，再被这里接住就会一次关两层。Radix 对话框或弹层开着时不抢，让它自己关。
+ * 不接 `dispatchEscape` 派的那颗：它是给 Radix 的，再被这里接住就会一次关两层。Radix 对话框开着时不抢，让它自己关。
  */
 export function installEscapeClose(): () => void {
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || SYNTHETIC.has(e) || e.defaultPrevented) return;
     const radixOpen = document.querySelector(
-      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-radix-popper-content-wrapper]',
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
     );
     if (radixOpen) return;
     const top = stack[stack.length - 1];
