@@ -393,6 +393,10 @@ pub fn generate(model: &dyn ChatModel, ctx: &ReplyContext, want: usize) -> Resul
 ///
 /// `speaker` 是编辑框里选中的说话人；`None` 或与原说话人相同 = 原说话人。
 /// 换了人，名字和视角都按新的人来，候选因此是新说话人的口吻。
+/// 换了说话人、而新说话人当时听不到原句时，提示词里「现在这一句」放这段。
+pub const HIDDEN_CURRENT: &str =
+    "（原句出自别人之口，这位说话人当时听不到，这里不给出；按前文直接写他/她此刻会说的话。）";
+
 pub fn context_for(
     repo: &SqliteCharacterMemoryRepository,
     turn_id: &str,
@@ -459,11 +463,25 @@ pub fn context_for(
 
     let user_line = history.iter().rev().find(|t| t.speaker.is_none()).map(|t| t.text.clone());
 
+    // 要换掉的那句也是上下文：换了说话人，它就成了「别人说过的话」，新说话人
+    // 当时听不到就不能给 —— 否则模型照着原句去接，台词里会冒出他不该知道的事。
+    // 听得到也只给他听到的版本（心声剥掉）。
+    let current = if who == target.speaker {
+        target.body.clone()
+    } else {
+        let seen = trail.perceive(&who, vec![target.clone()]);
+        dio_core::memory::judge_turns(&who, &seen, &trail)
+            .into_iter()
+            .find(|(_, verdict)| verdict.is_visible())
+            .map(|(t, _)| t.body.clone())
+            .unwrap_or_else(|| HIDDEN_CURRENT.to_string())
+    };
+
     Ok(ReplyContext {
         speaker: speaker_name,
         history,
         user_line,
-        current: target.body,
+        current,
     })
 }
 

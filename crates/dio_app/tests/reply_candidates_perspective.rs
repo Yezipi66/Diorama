@@ -139,3 +139,33 @@ fn the_player_cannot_be_chosen_as_the_candidate_speaker() {
     let line = scene(&mut r);
     assert!(context_for(&r, &line, Some(USER), &name_of).is_err());
 }
+
+#[test]
+fn the_line_being_replaced_is_shown_only_if_the_new_speaker_could_hear_it() {
+    // 2026-12-19 主机实测：换成当时不在场的米迦勒，候选还在回应他没听到的夸奖 ——
+    // 原句被原样放进了提示词的「现在这一句」。
+    let (mut r, _dir) = repo();
+    let line = scene(&mut r);
+
+    // 原说话人：原句照给。
+    let own = context_for(&r, &line, None, &name_of).expect("context");
+    assert_eq!(own.current, "连姐姐我都想看看你藏着什么。");
+
+    // 公开说的，米迦勒在场听得到：给。
+    let heard = context_for(&r, &line, Some(CHAR_A), &name_of).expect("context");
+    assert_eq!(heard.current, "连姐姐我都想看看你藏着什么。");
+
+    // 加百列这句只说给玩家：米迦勒听不到，原句不能进提示词。
+    r.save_turn_privacy(
+        &SessionId::new(SESSION),
+        &line,
+        &PrivacyRow {
+            audience: Some(vec![CharacterId::new(USER)]),
+            inner_readers: Vec::new(),
+        },
+    )
+    .expect("privacy");
+    let hidden = context_for(&r, &line, Some(CHAR_A), &name_of).expect("context");
+    assert_eq!(hidden.current, dio_app::reply_rewrite::HIDDEN_CURRENT);
+    assert!(!hidden.current.contains("藏着"));
+}
