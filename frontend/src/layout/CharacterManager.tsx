@@ -1290,10 +1290,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               </div>
             </div>
 
-            <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
+            <div className="mt-auto flex flex-col gap-2 border-t" style={{ padding: "10px 14px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
               {/* 导入角色：点进去进入「角色包管理」的统一导入页，而不是直接弹文件框 */}
               <button
-                className="cm-btn-page w-full mb-2"
+                className="cm-btn-page w-full"
                 onClick={() => requestView("exchange", "import")}
                 title="导入 .char 角色卡（永不覆盖，同名自动新号并存）"
               >
@@ -1307,7 +1307,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               </button>
               {/* 自动车卡：和「新建角色」并排的两步 —— 填意图生成提案，提案进审批面板。 */}
               <button
-                className="cm-btn-page w-full mt-2"
+                className="cm-btn-page w-full"
                 onClick={() => {
                   setGenError(null);
                   setGenFormOpen(true);
@@ -1317,7 +1317,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 <Sparkles style={{ width: 12, height: 12 }} /> 生成角色
               </button>
               <button
-                className="cm-btn-page w-full mt-2"
+                className="cm-btn-page w-full"
                 onClick={() => setProposalPanelOpen(true)}
                 title="查看待审批的角色卡提案（保存后写入角色卡，拒绝后退出审批）"
               >

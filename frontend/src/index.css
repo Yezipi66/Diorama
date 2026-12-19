@@ -190,10 +190,12 @@
       background: var(--background);
       transform: translateX(-100%);
       transition: transform 180ms ease-out;
-      box-shadow: 0 12px 48px rgb(0 0 0 / 0.5);
     }
+    /* 阴影只给打开的抽屉：收起时抽屉挪在屏幕左外，48px 的模糊仍会渗进来，
+       在详情区左缘留一道灰边。 */
     .mgr-split > [data-slot="manager-list"][data-open="true"] {
       transform: none;
+      box-shadow: 0 12px 48px rgb(0 0 0 / 0.5);
     }
     .mgr-split > [data-slot="manager-detail"] {
       flex: 1 1 auto;
