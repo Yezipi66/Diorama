@@ -82,7 +82,12 @@ export function RightPanel({
             </p>
           )
         ) : (
-          inbox
+          // 每个审批面板空着时都会自己说一句「当前没有待处理事项」，
+          // 两个都空就会重复两行。空态行带 data-inbox-empty：有任一面板
+          // 有内容时全部隐藏，全空时只留第一句。
+          <div className="[&>[data-inbox-empty]~[data-inbox-empty]]:hidden [&:has(>:not([data-inbox-empty]))>[data-inbox-empty]]:hidden">
+            {inbox}
+          </div>
         )}
       </div>
 

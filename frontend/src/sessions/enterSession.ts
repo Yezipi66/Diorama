@@ -191,14 +191,14 @@ export async function enterSession(
   if (castSource === "speakers") {
     return {
       ok: true,
-      message: `已进入「${session.title}」，同场角色：${who}。（名册读取失败，名单来自发言记录，可能不完整。）`,
+      message: `已进入「${session.title}」，世界里的角色：${who}。（名册读取失败，名单来自发言记录，可能不完整。）`,
       castNames: names,
       castSource,
     };
   }
   return {
     ok: true,
-    message: `已进入「${session.title}」，同场角色：${who}。`,
+    message: `已进入「${session.title}」，世界里的角色：${who}。`,
     castNames: names,
     castSource,
   };

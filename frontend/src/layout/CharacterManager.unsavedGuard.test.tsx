@@ -100,8 +100,8 @@ async function editName(onClose: () => void) {
     expect(screen.getAllByText("苏晚").length).toBeGreaterThanOrEqual(1);
   });
 
-  // tab 是 div（不是按钮），按文本点。
-  const tab = Array.from(document.querySelectorAll("div")).find(
+  // tab 是 role="tab" 的切换按钮，按文本点。
+  const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(
     (el) => el.textContent === "角色卡",
   ) as HTMLElement;
   fireEvent.click(tab);

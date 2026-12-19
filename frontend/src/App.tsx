@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./index.css";
 import { Toaster } from "./components/ui/sonner";
 import { NarrativeStream } from "./narrative/NarrativeStream";
@@ -26,6 +26,7 @@ import { CharacterManager, type CharacterManagerInitialAction } from "./layout/C
 import { applyTheme, useAppearancePrefs } from "./layout/appearancePrefs";
 import { LorebookManager } from "./layout/LorebookManager";
 import { SceneManager } from "./layout/SceneManager";
+import { ManagerShell } from "./layout/ManagerShell";
 import { WorldManager } from "./world/WorldManager";
 import { SessionInstanceDialog } from "./character/SessionInstanceDialog";
 import { SessionPicker } from "./sessions/SessionPicker";
@@ -43,20 +44,6 @@ import {
   AlertDialogTitle,
 } from "./components/ui/alert-dialog";
 import { toast } from "sonner";
-
-/**
- * 三个管理页（角色 / 世界设定 / 场景）的遮罩。内边距让出系统栏与软键盘，
- * 面板高度按 `100%` 取剩下的区域 —— 用 `vh` 的话键盘弹起时面板不缩，
- * 下半截（保存按钮、正在编辑的字段）被键盘盖住。
- */
-const MANAGER_BACKDROP: CSSProperties = {
-  background: "rgb(0 0 0 / 0.5)",
-  paddingTop: "var(--safe-top)",
-  paddingLeft: "var(--safe-left)",
-  paddingRight: "var(--safe-right)",
-  paddingBottom: "calc(var(--safe-bottom) + var(--ime-bottom))",
-  boxSizing: "border-box",
-};
 
 /**
  * 应用入口。
@@ -517,131 +504,73 @@ export default function App() {
       {/* 世界管理：故事书、角色记忆、背景，以及设定集与场景的入口。放在角色页、
           设定集、场景之前：从这里点进去的那几页叠在上面。 */}
       {worldManagerTarget && (
-        <div
-          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
-          style={MANAGER_BACKDROP}
-        >
-          <div
-            className="dio-enter overflow-hidden rounded-xl relative"
-            style={{
-              width: "min(1180px, calc(100% - 1rem))",
-              height: "min(860px, calc(100% - 1rem))",
-              background: "var(--background)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
+        <ManagerShell>
+          <WorldManager
+            sessionId={worldManagerTarget}
+            currentSessionId={sessionId}
+            onClose={() => setWorldManagerTarget(null)}
+            onOpenLore={(id) => openLorebookFor(id)}
+            onOpenScenes={(id) => {
+              setSceneTarget(id);
+              setSceneManagerOpen(true);
             }}
-          >
-            <WorldManager
-              sessionId={worldManagerTarget}
-              currentSessionId={sessionId}
-              onClose={() => setWorldManagerTarget(null)}
-              onOpenLore={(id) => openLorebookFor(id)}
-              onOpenScenes={(id) => {
-                setSceneTarget(id);
-                setSceneManagerOpen(true);
-              }}
-              onOpenCharacter={(id) => {
-                openCharacterManager(id);
-                setCharacterManagerSession(worldManagerTarget);
-              }}
-            />
-          </div>
-        </div>
+            onOpenCharacter={(id) => {
+              openCharacterManager(id);
+              setCharacterManagerSession(worldManagerTarget);
+            }}
+          />
+        </ManagerShell>
       )}
 
       {characterManagerOpen && (
-        <div
-          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
-          style={MANAGER_BACKDROP}
-        >
-          <div
-            className="dio-enter overflow-hidden rounded-xl relative"
-            style={{
-              // 左列表 220，详情区占其余宽度。
-              // 面板 1180 × 860：详情区按三列排字段时有富余。
-              width: "min(1180px, calc(100% - 1rem))",
-              height: "min(860px, calc(100% - 1rem))",
-              background: "var(--background)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
+        <ManagerShell>
+          <CharacterManager
+            sessionId={editingFromWizard ? null : (characterManagerSession ?? sessionId)}
+            readOnlyState={characterManagerSession !== null && characterManagerSession !== sessionId}
+            selectedId={characterManagerSelected}
+            onSelect={setCharacterManagerSelected}
+            initialProposalsOpen={characterManagerProposalsOpen}
+            initialAction={characterManagerAction}
+            onRosterChanged={() => setRosterVersion((v) => v + 1)}
+            onClose={() => {
+              setCharacterManagerAction(null);
+              setCharacterManagerOpen(false);
+              setCharacterManagerProposalsOpen(false);
+              // 从向导进来的：回去后重读角色清单，让编辑结果可见。
+              if (editingFromWizard) setCharacterEditToken((n) => n + 1);
+              setEditingFromWizard(false);
             }}
-          >
-            <CharacterManager
-              sessionId={editingFromWizard ? null : (characterManagerSession ?? sessionId)}
-              readOnlyState={characterManagerSession !== null && characterManagerSession !== sessionId}
-              selectedId={characterManagerSelected}
-              onSelect={setCharacterManagerSelected}
-              initialProposalsOpen={characterManagerProposalsOpen}
-              initialAction={characterManagerAction}
-              onRosterChanged={() => setRosterVersion((v) => v + 1)}
-              onClose={() => {
-                setCharacterManagerAction(null);
-                setCharacterManagerOpen(false);
-                setCharacterManagerProposalsOpen(false);
-                // 从向导进来的：回去后重读角色清单，让编辑结果可见。
-                if (editingFromWizard) setCharacterEditToken((n) => n + 1);
-                setEditingFromWizard(false);
-              }}
-            />
-          </div>
-        </div>
+          />
+        </ManagerShell>
       )}
 
       {/* 世界设定：横向面板卡（左章节树 + 右详情），和角色管理同一套布局。
           居中，后面 50% 黑遮罩。设定集读的是运行配置里的 store，不需要会话 id。 */}
       {lorebookManagerOpen && (
-        <div
-          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
-          style={MANAGER_BACKDROP}
-        >
-          <div
-            className="dio-enter overflow-hidden rounded-xl relative"
-            style={{
-              width: "min(1180px, calc(100% - 1rem))",
-              height: "min(860px, calc(100% - 1rem))",
-              background: "var(--background)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
+        <ManagerShell>
+          <LorebookManager
+            sessionId={lorebookTarget ?? sessionId}
+            onClose={() => {
+              setLorebookManagerOpen(false);
+              setLorebookTarget(null);
             }}
-          >
-            <LorebookManager
-              sessionId={lorebookTarget ?? sessionId}
-              onClose={() => {
-                setLorebookManagerOpen(false);
-                setLorebookTarget(null);
-              }}
-            />
-          </div>
-        </div>
+          />
+        </ManagerShell>
       )}
 
       {/* 场景：横向面板卡（左场景树 + 右详情），和角色库、世界设定同一套外壳。
           树来自 `get_scene_tree`（位置列的投影），改名的级联在后端一个事务里做完。 */}
       {sceneManagerOpen && (
-        <div
-          className="dio-scrim-enter fixed inset-0 z-50 flex items-center justify-center"
-          style={MANAGER_BACKDROP}
-        >
-          <div
-            className="dio-enter overflow-hidden rounded-xl relative"
-            style={{
-              width: "min(1180px, calc(100% - 1rem))",
-              height: "min(860px, calc(100% - 1rem))",
-              background: "var(--background)",
-              border: "1px solid rgba(255,255,255,0.08)",
-              boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
+        <ManagerShell>
+          <SceneManager
+            names={preview ? worldRoster : roster}
+            sessionId={sceneTarget ?? sessionId}
+            onClose={() => {
+              setSceneManagerOpen(false);
+              setSceneTarget(null);
             }}
-          >
-            <SceneManager
-              names={preview ? worldRoster : roster}
-              sessionId={sceneTarget ?? sessionId}
-              onClose={() => {
-                setSceneManagerOpen(false);
-                setSceneTarget(null);
-              }}
-            />
-          </div>
-        </div>
+          />
+        </ManagerShell>
       )}
 
       {/* 会话卡实例：这一局对该角色持有的工作副本（可变基、可改字段）。

@@ -105,7 +105,7 @@ function mountManager(selectedId: string) {
 
 /** 角色卡 tab 切到卡里：中间是表单，立绘铺在右侧详情区。 */
 async function selectCardTab() {
-  const tabs = Array.from(document.querySelectorAll("div"))
+  const tabs = Array.from(document.querySelectorAll('[role="tab"]'))
     .filter((el) => el.textContent === "角色卡")
     .map((el) => el as HTMLElement);
   expect(tabs.length).toBe(1);

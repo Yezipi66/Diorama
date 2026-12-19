@@ -74,7 +74,7 @@ export function StateApprovalPanel({ hasSession = false }: { hasSession?: boolea
 
   if (rows.length === 0) {
     return (
-      <section className="grid gap-2" data-testid="state-approval-empty">
+      <section className="grid gap-2" data-testid="state-approval-empty" data-inbox-empty="">
         <p className="text-xs text-muted-foreground">
           {hasSession ? "当前没有待处理事项。" : "未进入世界，暂无待处理事项。"}
         </p>

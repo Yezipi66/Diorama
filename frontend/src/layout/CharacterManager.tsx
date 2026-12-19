@@ -646,6 +646,16 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     portraitSaveRef.current = null;
   }, [selectedId]);
 
+  // 手机上：没选中角色时详情区只有一句「选择一个角色」，列表却收在抽屉里，
+  // 打开页面像是空的 —— 这时直接把列表抽屉打开；选中一个角色后收起，
+  // 让人看到刚点的那张卡。
+  const { phone: listPhone, show: showList, hide: hideList } = listDrawer;
+  useEffect(() => {
+    if (!listPhone) return;
+    if (!selectedId && !isDraft) showList();
+    else hideList();
+  }, [listPhone, selectedId, isDraft, showList, hideList]);
+
   // 新建空白卡：左栏「+ 新建角色」与向导的 `initialAction: manual` 共用。
   const startNewCharacter = () => {
     // 手机上列表抽屉盖住详情区：先收起抽屉，用户才看得到刚建的空卡。
@@ -1073,7 +1083,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
     const parts: string[] = [];
     if (cardData?.core.species) parts.push(cardData.core.species);
     if (cardData?.core.gender && cardData.core.gender !== "unspecified") parts.push(genderLabel(cardData.core.gender));
-    if (rosterEntry?.health) parts.push(rosterEntry.health);
+    if (rosterEntry?.health) parts.push(HEALTH_LABEL[rosterEntry.health] ?? rosterEntry.health);
     if (rosterEntry) {
       const pos = positionText({ realm: rosterEntry.realm, zone: rosterEntry.zone, scene: rosterEntry.scene, detail: rosterEntry.detail });
       if (pos) parts.push(pos);
@@ -1283,30 +1293,21 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             <div className="mt-auto border-t" style={{ padding: "10px 14px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}>
               {/* 导入角色：点进去进入「角色包管理」的统一导入页，而不是直接弹文件框 */}
               <button
-                className="w-full rounded-lg transition-colors mb-2 flex items-center justify-center gap-1.5"
-                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
+                className="cm-btn-page w-full mb-2"
                 onClick={() => requestView("exchange", "import")}
                 title="导入 .char 角色卡（永不覆盖，同名自动新号并存）"
               >
                 <Upload style={{ width: 12, height: 12 }} /> 导入角色
               </button>
               <button
-                className="w-full rounded-lg transition-colors"
-                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
+                className="cm-btn-page w-full"
                 onClick={startNewCharacter}
               >
                 + 新建角色
               </button>
               {/* 自动车卡：和「新建角色」并排的两步 —— 填意图生成提案，提案进审批面板。 */}
               <button
-                className="w-full rounded-lg transition-colors mt-2 flex items-center justify-center gap-1.5"
-                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
+                className="cm-btn-page w-full mt-2"
                 onClick={() => {
                   setGenError(null);
                   setGenFormOpen(true);
@@ -1316,10 +1317,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 <Sparkles style={{ width: 12, height: 12 }} /> 生成角色
               </button>
               <button
-                className="w-full rounded-lg transition-colors mt-2 flex items-center justify-center gap-1.5"
-                style={{ padding: 8, border: "1px dashed var(--border)", background: "transparent", color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", fontSize: 12 }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "color-mix(in srgb, var(--muted-foreground) 60%, transparent)"; }}
+                className="cm-btn-page w-full mt-2"
                 onClick={() => setProposalPanelOpen(true)}
                 title="查看待审批的角色卡提案（保存后写入角色卡，拒绝后退出审批）"
               >
@@ -1383,16 +1381,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                   {selectedId && !isDraft && (
                     <button
                       onClick={() => requestView("exchange", "export")}
-                      className="flex items-center gap-1.5 rounded-md transition-colors"
-                      style={{
-                        padding: "5px 12px",
-                        fontSize: 12,
-                        border: "1px solid var(--border)",
-                        background: "transparent",
-                        color: "var(--muted-foreground)",
-                      }}
-                      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)"; e.currentTarget.style.color = "var(--foreground)"; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.color = "var(--muted-foreground)"; }}
+                      className="cm-btn-page"
                       title="导出为 .char（含全部历史版本与立绘，可分享）。角色包管理需从角色列表进入"
                     >
                       <Download style={{ width: 12, height: 12 }} /> 导出角色
@@ -1401,21 +1390,21 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 </div>
 
                 {/* Tab */}
-                <div className="flex border-b" style={{ padding: "0 20px", borderColor: "color-mix(in srgb, var(--border) 50%, transparent)", background: "transparent" }}>
+                {/* 和世界设定的「当前设定 / 版本历史」同一种切换按钮（.cm-btn-page + aria-pressed），
+                    不再自画下划线 tab。 */}
+                <div className="flex gap-2 border-b" role="tablist" style={{ padding: "8px 20px", borderColor: "var(--border)" }}>
                   {(["state", "card"] as const).map((tab) => (
-                    <div
+                    <button
                       key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === tab}
+                      aria-pressed={activeTab === tab}
                       onClick={() => setActiveTab(tab)}
-                      className="cursor-pointer transition-colors"
-                      style={{
-                        padding: "10px 16px",
-                        fontSize: 12,
-                        color: activeTab === tab ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-                        borderBottom: `2px solid ${activeTab === tab ? (themeColor ?? "var(--primary)") : "transparent"}`,
-                      }}
+                      className="cm-btn-page"
                     >
                       {tab === "state" ? "角色状态" : "角色卡"}
-                    </div>
+                    </button>
                   ))}
                 </div>
 
@@ -1901,6 +1890,11 @@ function StateTab({
     if (runtime) setEmotional(runtime.emotional_state ?? "");
   }, [runtime]);
 
+  // 三个「保存」和其他管理页的保存按钮同一条规矩：没改动就灰掉。
+  const healthDirty = !!entry && health !== entry.health;
+  const positionDirty = !!entry && (realm !== entry.realm || zone !== entry.zone || scene !== entry.scene || detail !== (entry.detail ?? ""));
+  const emotionalDirty = emotional !== (runtime?.emotional_state ?? "");
+
   // 健康选项：只有名字，不带括号解释
   const healthOptions = Object.entries(HEALTH_LABEL).map(([value, label]) => ({ value, label }));
 
@@ -1943,9 +1937,10 @@ function StateTab({
             </select>
             <button
               onClick={() => void onSaveHealth(health)}
-              className="cm-btn-accent shrink-0"
-              style={{ padding: "6px 12px", fontSize: 12 }}
+              className="cm-btn-page"
+              disabled={!healthDirty}
             >
+              <Save className="size-3" />
               保存状态
             </button>
           </div>
@@ -1978,9 +1973,10 @@ function StateTab({
             </span>
             <button
               onClick={() => void onSavePosition(realm, zone, scene, detail)}
-              className="cm-btn-accent shrink-0"
-              style={{ padding: "6px 12px", fontSize: 12 }}
+              className="cm-btn-page"
+              disabled={!positionDirty}
             >
+              <Save className="size-3" />
               保存位置
             </button>
           </div>
@@ -2010,9 +2006,10 @@ function StateTab({
           />
           <button
             onClick={() => void onSaveEmotional(emotional)}
-            className="cm-btn-accent shrink-0"
-            style={{ padding: "6px 12px", fontSize: 12 }}
+            className="cm-btn-page"
+            disabled={!emotionalDirty}
           >
+            <Save className="size-3" />
             保存情绪
           </button>
         </div>

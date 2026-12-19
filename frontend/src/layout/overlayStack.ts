@@ -54,8 +54,13 @@ export function pushOverlay(closer: Closer): () => void {
  * 那套合成事件收不到。
  */
 export function dispatchEscape(): void {
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+  SYNTHETIC.add(ev);
+  document.dispatchEvent(ev);
 }
+
+/** `dispatchEscape` 自己派出的 Escape：`installEscapeClose` 认出来就不接。 */
+const SYNTHETIC = new WeakSet<Event>();
 
 /**
  * 关掉最上层的一个浮层。返回 true 表示「已处理，返回键不要继续往下走」。
@@ -77,6 +82,32 @@ export function closeTopOverlay(): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * 桌面上的 Esc：和安卓返回键走同一条栈。
+ *
+ * 以前三个管理页（世界设定 / 场景 / 角色管理）只认左上角「← 返回」，按 Esc
+ * 没反应；而同样盖在页面上的设置、角色卡副本是 Radix 对话框，Esc 能关。
+ * 同类东西两种关法，这里补齐。
+ *
+ * 不接 `dispatchEscape` 派的那颗：它是给 Radix 的，再被这里接住就会一次关两层。Radix 对话框或弹层开着时不抢，让它自己关。
+ */
+export function installEscapeClose(): () => void {
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || SYNTHETIC.has(e) || e.defaultPrevented) return;
+    const radixOpen = document.querySelector(
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-radix-popper-content-wrapper]',
+    );
+    if (radixOpen) return;
+    const top = stack[stack.length - 1];
+    if (!top) return;
+    e.preventDefault();
+    stack.pop();
+    top();
+  };
+  document.addEventListener("keydown", onKey);
+  return () => document.removeEventListener("keydown", onKey);
 }
 
 /** 仅测试用：清空栈，避免用例之间互相污染。 */

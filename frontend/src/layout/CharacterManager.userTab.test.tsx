@@ -117,7 +117,7 @@ function mountManager(selectedId: string) {
 
 /** 详情区顶部的分栏标签是不是在。 */
 function hasTab(label: string): boolean {
-  return Array.from(document.querySelectorAll("div")).some((el) => el.textContent === label);
+  return Array.from(document.querySelectorAll('[role="tab"]')).some((el) => el.textContent === label);
 }
 
 /** 某个分区标题是不是画出来了。 */
