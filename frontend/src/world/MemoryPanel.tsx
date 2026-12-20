@@ -27,11 +27,11 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <div
       style={{
-        fontSize: 10,
+        fontSize: "var(--text-micro)",
         fontWeight: 600,
         letterSpacing: "0.09em",
         textTransform: "uppercase",
-        color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+        color: "var(--subtle-foreground)",
         marginBottom: 8,
       }}
     >
@@ -165,12 +165,12 @@ export function MemoryPanel({
       <SectionTitle>记忆{visible ? `（${visible.length}）` : ""}</SectionTitle>
       <div className="cm-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {sources.length > 0 ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)" }}>
             <span style={{ color: "var(--muted-foreground)" }}>筛选</span>
             <select
               aria-label="筛选记忆"
               className="cm-input"
-              style={{ fontSize: 12, padding: "3px 8px" }}
+              style={{ fontSize: "var(--text-xs)", padding: "3px 8px" }}
               value={filterValue}
               onChange={(e) => {
                 const v = e.target.value;
@@ -193,15 +193,15 @@ export function MemoryPanel({
         {picked.size > 0 ? (
           <div
             data-slot="memory-batch-bar"
-            style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}
+            style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)" }}
           >
             <span style={{ flex: 1, color: "var(--muted-foreground)" }}>已选 {picked.size} 条统一记忆</span>
-            <button className="cm-btn" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => setPicked(new Set())}>
+            <button className="cm-btn" style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }} onClick={() => setPicked(new Set())}>
               取消选择
             </button>
             <button
               className="cm-btn"
-              style={{ padding: "4px 10px", fontSize: 12 }}
+              style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
               disabled={busy}
               onClick={() => setConfirmBatch(true)}
             >
@@ -210,11 +210,11 @@ export function MemoryPanel({
           </div>
         ) : null}
 
-        {error ? <p style={{ fontSize: 12, color: "var(--destructive)" }}>读取记忆失败：{error}</p> : null}
+        {error ? <p style={{ fontSize: "var(--text-xs)", color: "var(--destructive)" }}>读取记忆失败：{error}</p> : null}
         {visible === null ? (
-          <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>正在读取记忆…</p>
+          <p style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>正在读取记忆…</p>
         ) : visible.length === 0 && !error ? (
-          <p style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+          <p style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>
             {items && items.length > 0 ? "没有符合筛选的记忆。" : "当前世界里还没有TA的记忆。"}
           </p>
         ) : (
@@ -232,15 +232,15 @@ export function MemoryPanel({
                         value={draft}
                         onChange={(e) => setDraft(e.target.value)}
                         rows={3}
-                        style={{ fontSize: 13, padding: "6px 10px", resize: "vertical" }}
+                        style={{ fontSize: "var(--text-body)", padding: "6px 10px", resize: "vertical" }}
                       />
                       <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-                        <button className="cm-btn" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => setEditingId(null)}>
+                        <button className="cm-btn" style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }} onClick={() => setEditingId(null)}>
                           取消
                         </button>
                         <button
                           className="cm-btn-accent"
-                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
                           disabled={busy || draft.trim() === "" || draft.trim() === m.content}
                           onClick={() =>
                             void run(async () => {
@@ -272,14 +272,14 @@ export function MemoryPanel({
                         />
                       ) : null}
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <p style={{ fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                        <p style={{ fontSize: "var(--text-body)", lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                           {m.content}
                           {m.category ? (
-                            <span style={{ marginLeft: 6, fontSize: 11, color: "var(--muted-foreground)" }}>· {m.category}</span>
+                            <span style={{ marginLeft: 6, fontSize: "var(--text-caption)", color: "var(--muted-foreground)" }}>· {m.category}</span>
                           ) : null}
                         </p>
                         {src ? (
-                          <p data-slot="memory-source" style={{ fontSize: 11, color: "var(--muted-foreground)", marginTop: 2 }}>
+                          <p data-slot="memory-source" style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginTop: 2 }}>
                             出自「{titleOf.get(src.chapter_id) ?? "已删除的章节"}」 ·{" "}
                             {unified ? (src.include_private ? "统一写入，含心声" : "统一写入") : "分视角写入"}
                           </p>
@@ -288,7 +288,7 @@ export function MemoryPanel({
                       <button
                         aria-label="修改记忆"
                         className="cm-btn shrink-0"
-                        style={{ padding: "4px 8px", fontSize: 12 }}
+                        style={{ padding: "4px 8px", fontSize: "var(--text-xs)" }}
                         onClick={() => {
                           setEditingId(m.id);
                           setDraft(m.content);
@@ -299,7 +299,7 @@ export function MemoryPanel({
                       <button
                         aria-label="删除记忆"
                         className="cm-btn shrink-0"
-                        style={{ padding: "4px 8px", fontSize: 12 }}
+                        style={{ padding: "4px 8px", fontSize: "var(--text-xs)" }}
                         onClick={() => setConfirmDelete(m)}
                       >
                         删除
@@ -320,11 +320,11 @@ export function MemoryPanel({
               value={adding}
               onChange={(e) => setAdding(e.target.value)}
               rows={2}
-              style={{ flex: 1, fontSize: 13, padding: "6px 10px", resize: "vertical" }}
+              style={{ flex: 1, fontSize: "var(--text-body)", padding: "6px 10px", resize: "vertical" }}
             />
             <button
               className="cm-btn-accent shrink-0"
-              style={{ padding: "6px 12px", fontSize: 12 }}
+              style={{ padding: "6px 12px", fontSize: "var(--text-xs)" }}
               disabled={busy || adding.trim() === ""}
               onClick={() =>
                 void run(async () => {

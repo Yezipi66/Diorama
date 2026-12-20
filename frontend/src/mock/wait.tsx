@@ -41,14 +41,14 @@ function Ideas() {
 function Note() {
   return (
     <div className="p-4">
-      <div className="w-full max-w-[680px] flex items-center justify-center gap-2 py-1 font-serif text-[11px] italic text-muted-foreground">
+      <div className="w-full max-w-[680px] flex items-center justify-center gap-2 py-1 font-serif text-caption italic text-muted-foreground">
         <span className="dio-shimmer-text">…世界正在变化...</span>
-        <span className="not-italic tabular-nums text-[10px] opacity-70">
+        <span className="not-italic tabular-nums text-micro opacity-70">
           <ElapsedText />
         </span>
       </div>
-      <div className="w-full text-center font-serif text-[11px] italic py-1 text-primary/80">⟡ 世界变化：林夏 受伤；林夏 来到 教室</div>
-      <p className="font-serif text-[15.5px] leading-[1.85] mt-4">
+      <div className="w-full text-center font-serif text-caption italic py-1 text-primary/80">⟡ 世界变化：林夏 受伤；林夏 来到 教室</div>
+      <p className="font-serif text-prose leading-[1.85] mt-4">
         雨停了，街灯一盏盏亮起来<span className="dio-caret" aria-hidden="true" />
       </p>
     </div>

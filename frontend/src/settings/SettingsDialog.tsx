@@ -141,7 +141,7 @@ function goToConnections() {
 /** 系统页顶部的只读引用：连接配置集中在「连接与模型」页，这里只指路，不重复画表单。 */
 function ConnectionRef({ label }: { label: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex items-center justify-between gap-2 rounded-md border border-border-hairline bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
       <span>{label}的端点与模型在「连接与模型」里分配。</span>
       <button
         type="button"
@@ -194,7 +194,7 @@ function NoticeField({
         onChange={(event) => setDraft(event.target.value)}
         placeholder="例如：此刻没有可回应的角色。"
       />
-      <p className="text-[11px] text-muted-foreground">留空表示不显示提示。</p>
+      <p className="text-caption text-muted-foreground">留空表示不显示提示。</p>
       <div className="flex items-center gap-2">
         <Button
           type="button"
@@ -525,7 +525,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
         ref={contentRef}
         className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-w-none translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]"
       >
-        <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-4">
+        <DialogHeader className="shrink-0 border-b border-border-hairline px-6 py-4">
           <DialogTitle>设置</DialogTitle>
           <DialogDescription>
             模型连接、密钥、提示词与调度参数保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
@@ -541,7 +541,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
         */}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-[200px_minmax(0,1fr)] sm:grid-rows-1">
           <nav
-            className="flex min-h-0 min-w-0 gap-1 overflow-x-auto border-b border-border/60 px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
+            className="flex min-h-0 min-w-0 gap-1 overflow-x-auto border-b border-border-hairline px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
             aria-label="设置导航"
           >
             {visiblePages().map((page) => (
@@ -556,7 +556,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 } ${
                   activePage === page.id
                     ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                    : "text-muted-foreground hover:bg-hover-surface hover:text-foreground"
                 }`}
               >
                 {page.label}
@@ -589,16 +589,16 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   error={contextError}
                 />
               </section>
-              <section className="border-t border-border/60 pt-5">
+              <section className="border-t border-border-hairline pt-5">
                 <NoticeField settings={settings} onSaved={reload} />
               </section>
-              <section className="border-t border-border/60 pt-5">
+              <section className="border-t border-border-hairline pt-5">
                 <ReplyRewriteSection settings={settings} onSaved={reload} />
               </section>
-              <section className="border-t border-border/60 pt-5">
+              <section className="border-t border-border-hairline pt-5">
                 <ImageReplaySection settings={settings} onSaved={reload} />
               </section>
-              <section className="border-t border-border/60 pt-5">
+              <section className="border-t border-border-hairline pt-5">
                 <NumberFieldSection
                   title="工具预算"
                   fields={CHAT_FIELDS}
@@ -746,7 +746,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-3 border-t border-border-hairline px-6 py-3 text-xs text-muted-foreground">
           <span>各节分别保存；外观改动立即生效。</span>
         </div>
       </DialogContent>

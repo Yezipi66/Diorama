@@ -139,7 +139,7 @@ export function HeartbeatLanes({ active = true }: { active?: boolean }) {
 
   return (
     <div className="border-t px-3 py-3" data-slot="heartbeat-lanes">
-      <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+      <div className="mb-2 text-micro font-semibold uppercase tracking-[0.09em] text-subtle-foreground">
         后台动态
       </div>
       <div className="flex flex-col gap-[3px]">
@@ -154,7 +154,7 @@ export function HeartbeatLanes({ active = true }: { active?: boolean }) {
         ))}
       </div>
       {abnormal > 0 ? (
-        <div className="mt-2 border-t pt-2 text-[10px] text-destructive">
+        <div className="mt-2 border-t pt-2 text-micro text-destructive">
           ⚠ {abnormal} 项搁置
         </div>
       ) : null}
@@ -202,7 +202,7 @@ function Lane({
         <button
           type="button"
           onClick={onOpen}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-sm py-1 text-left text-[11.5px] hover:bg-muted/50"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-sm py-1 text-left text-caption hover:bg-hover-surface"
           data-slot="heartbeat-lane"
           data-testid="heartbeat-lane"
           data-lane={lane.id}
@@ -211,20 +211,20 @@ function Lane({
           {lamp}
           <span className="w-[62px] text-muted-foreground">{lane.name}</span>
           {lane.detail ? (
-            <span className="ml-auto truncate text-[10px] tabular-nums text-muted-foreground/70">
+            <span className="ml-auto truncate text-micro tabular-nums text-subtle-foreground">
               {lane.detail}
             </span>
           ) : null}
         </button>
       </HoverCardTrigger>
-      <HoverCardContent side="left" className="w-64 p-3 text-[11px]">
+      <HoverCardContent side="left" className="w-64 p-3 text-caption">
         <div className="mb-1 font-medium">
           {lane.name} · {stateLabel}
         </div>
         {lane.detail ? (
           <div className="mb-1 text-muted-foreground">{lane.detail}</div>
         ) : null}
-        <div className="text-[10px] text-muted-foreground/70">
+        <div className="text-micro text-subtle-foreground">
           点击查看处理详情
         </div>
       </HoverCardContent>
@@ -310,7 +310,7 @@ function LaneDetailDialog({
                 <ol className="flex flex-col gap-1">
                   {detail.transitions.slice(0, 12).map((t, i) => (
                     <li key={i} className="flex gap-2">
-                      <span className="w-16 shrink-0 tabular-nums text-muted-foreground/70">
+                      <span className="w-16 shrink-0 tabular-nums text-subtle-foreground">
                         {fmtTime(t.at)}
                       </span>
                       <span className="w-16 shrink-0">
@@ -331,7 +331,7 @@ function LaneDetailDialog({
                 <ol className="flex flex-col gap-1">
                   {detail.jobs.slice(0, 12).map((j, i) => (
                     <li key={i} className="flex gap-2">
-                      <span className="w-16 shrink-0 tabular-nums text-muted-foreground/70">
+                      <span className="w-16 shrink-0 tabular-nums text-subtle-foreground">
                         {fmtTime(j.at * 1000)}
                       </span>
                       <span className="w-16 shrink-0">
@@ -353,7 +353,7 @@ function LaneDetailDialog({
               >
                 <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto rounded-md border bg-muted/30 p-2">
                   {detail.context.turns.map((t, i) => (
-                    <div key={i} className="text-[11px] leading-relaxed">
+                    <div key={i} className="text-caption leading-relaxed">
                       <span className="mr-1 font-medium">{t.speaker}：</span>
                       <span className="text-muted-foreground">{t.body}</span>
                     </div>
@@ -382,7 +382,7 @@ function Section({
 }) {
   return (
     <section>
-      <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+      <div className="mb-1 text-micro font-semibold uppercase tracking-[0.09em] text-subtle-foreground">
         {title}
       </div>
       {children}

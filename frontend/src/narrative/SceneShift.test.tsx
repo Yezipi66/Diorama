@@ -33,7 +33,7 @@ describe("场景切换行", () => {
     );
     expect(container.firstElementChild?.className).toBe(SCENE_SHIFT_CLASS);
     //  12px 比环境段（13.5px）小一号，这是 token 的定义，不是巧合。
-    expect(SCENE_SHIFT_CLASS).toContain("text-[12px]");
+    expect(SCENE_SHIFT_CLASS).toContain("text-xs");
     expect(SCENE_SHIFT_CLASS).toContain("text-muted-foreground");
   });
 });

@@ -99,7 +99,7 @@ function FieldTextArea({
         onChange(e.currentTarget.value);
       }}
       rows={2}
-      className="min-w-0 flex-1 resize-none rounded-md border border-border bg-muted/30 px-2 py-1 text-[13px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="min-w-0 flex-1 resize-none rounded-md border border-border bg-muted/30 px-2 py-1 text-body outline-none focus-visible:ring-1 focus-visible:ring-ring"
       style={{ fontFamily: "var(--font-serif)" }}
     />
   );
@@ -198,7 +198,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
 
   return (
     <div
-      className="fixed inset-0 z-[1500] box-border flex items-center justify-center bg-black/60 pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] pb-[calc(var(--safe-bottom)+var(--ime-bottom))]"
+      className="fixed inset-0 z-[1500] box-border flex items-center justify-center bg-scrim pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] pb-[calc(var(--safe-bottom)+var(--ime-bottom))]"
       onClick={onClose}
     >
       <div
@@ -208,7 +208,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
         <div className="mb-3 flex items-center gap-2">
           <Layers className="size-4 text-muted-foreground" />
           <span className="text-sm font-semibold">本世界的角色卡</span>
-          <span className="truncate text-[11px] text-muted-foreground">
+          <span className="truncate text-caption text-muted-foreground">
             {name} · 本世界使用的副本
           </span>
           <button
@@ -221,30 +221,30 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
         </div>
 
         {loading ? (
-          <p className="text-[12px] text-muted-foreground">正在读取本世界的角色卡…</p>
+          <p className="text-xs text-muted-foreground">正在读取本世界的角色卡…</p>
         ) : error && !dto ? (
-          <p className="text-[12px] text-destructive">{error}</p>
+          <p className="text-xs text-destructive">{error}</p>
         ) : dto ? (
           <>
             {/* ── 标签：这一局现在跟的是哪一代 ───────────────────────── */}
             <div className="mb-4 rounded-lg border border-border bg-muted/30 px-3 py-2">
               <div className="flex items-baseline gap-2">
                 <span
-                  className="text-[22px] font-bold tabular-nums"
+                  className="text-xl font-bold tabular-nums"
                   data-testid="session-instance-tag"
                 >
                   {tagText(dto.tag, dto.base_version)}
                 </span>
-                <span className="text-[11px] text-muted-foreground">{tagHint(dto.tag)}</span>
+                <span className="text-caption text-muted-foreground">{tagHint(dto.tag)}</span>
               </div>
-              <div className="mt-1 text-[11px] text-muted-foreground/70">
+              <div className="mt-1 text-caption text-subtle-foreground">
                 基础版本 v{dto.base_version} · 可在下方对齐到某个历史版本
               </div>
             </div>
 
             {/* ── 实例字段：每个字段一颗保存 ─────────────────────────── */}
             <div className="mb-4">
-              <div className="mb-1.5 text-[12px] font-semibold">实例字段</div>
+              <div className="mb-1.5 text-xs font-semibold">实例字段</div>
               <div className="flex flex-col gap-2">
                 {INSTANCE_FIELDS.map((f) => {
                   const original = f.read(dto.card);
@@ -252,7 +252,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                   const changed = draft !== original;
                   return (
                     <div key={f.path} className="flex items-start gap-2">
-                      <span className="w-[72px] shrink-0 pt-1 text-[12px] text-muted-foreground">
+                      <span className="w-[72px] shrink-0 pt-1 text-xs text-muted-foreground">
                         {f.label}
                       </span>
                       <FieldTextArea
@@ -263,7 +263,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                         onClick={() => void saveField(f.path)}
                         disabled={busy || !changed}
                         aria-label={`保存${f.label}`}
-                        className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 py-1 text-caption text-muted-foreground transition-colors hover:bg-hover-surface disabled:cursor-not-allowed disabled:opacity-40"
                         title={changed ? "仅更新本世界的此项，共用角色卡不变" : "没有改动"}
                       >
                         <Save className="size-3" />
@@ -278,9 +278,9 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
             {/* ── 这次改动的后果（后端原样带回）─────────────────────── */}
             {warnings.length > 0 && (
               <div className="mb-4 rounded-lg border border-border bg-muted/30 px-3 py-2">
-                <div className="mb-1 text-[12px] font-semibold">本次修改的影响</div>
+                <div className="mb-1 text-xs font-semibold">本次修改的影响</div>
                 {warnings.map((w, i) => (
-                  <div key={i} className="text-[11px] text-destructive">
+                  <div key={i} className="text-caption text-destructive">
                     {labelFor(w.field)}：{w.message}
                   </div>
                 ))}
@@ -289,9 +289,9 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
 
             {/* ── 变基：把这一局跟上链上某一代 ───────────────────────── */}
             <div className="mb-3">
-              <div className="mb-1.5 text-[12px] font-semibold">对齐到某个历史版本</div>
+              <div className="mb-1.5 text-xs font-semibold">对齐到某个历史版本</div>
               {history.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground/70">角色卡还没有版本记录。</p>
+                <p className="text-caption text-subtle-foreground">角色卡还没有版本记录。</p>
               ) : (
                 <div className="flex items-center gap-2">
                   <select
@@ -300,7 +300,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                       setSelectedVersion(e.target.value === "" ? null : Number(e.target.value))
                     }
                     disabled={busy}
-                    className="min-w-0 flex-1 rounded-md border border-border bg-muted/30 px-2 py-1 text-[12px] outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="min-w-0 flex-1 rounded-md border border-border bg-muted/30 px-2 py-1 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     <option value="">选择目标版本</option>
                     {history.map((v) => (
@@ -313,7 +313,7 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
                   <button
                     onClick={() => void rebase()}
                     disabled={busy || selectedVersion === null}
-                    className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-caption text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
                     title="把本世界的角色卡副本换为目标版本（角色卡的版本记录不变）"
                   >
                     <RotateCcw className="size-3" />
@@ -323,8 +323,8 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
               )}
             </div>
 
-            {error && <p className="mb-2 text-[11px] text-destructive">{error}</p>}
-            {notice && <p className="mb-2 text-[11px] text-muted-foreground">{notice}</p>}
+            {error && <p className="mb-2 text-caption text-destructive">{error}</p>}
+            {notice && <p className="mb-2 text-caption text-muted-foreground">{notice}</p>}
           </>
         ) : null}
       </div>

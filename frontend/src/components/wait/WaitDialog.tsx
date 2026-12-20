@@ -29,7 +29,7 @@ export function WaitDialog({ open, label, onCancel }: WaitDialogProps) {
       role="alertdialog"
       aria-modal="true"
       aria-label={label}
-      className="fixed inset-0 z-[1900] flex items-center justify-center bg-black/50 p-4 animate-in fade-in-0"
+      className="fixed inset-0 z-[1900] flex items-center justify-center bg-scrim p-4 animate-in fade-in-0"
     >
       <div className="dio-enter flex w-[300px] max-w-full flex-col items-center gap-3 rounded-xl border bg-background px-6 py-5 text-center shadow-xl">
         <Loader2 className="size-7 animate-spin text-primary" aria-hidden="true" />

@@ -176,7 +176,7 @@ export function VersionSwitcher({
   return (
     <div
       data-slot="version-switcher"
-      className="mt-1 flex items-center gap-0.5 text-[11px] text-muted-foreground"
+      className="mt-1 flex items-center gap-0.5 text-caption text-muted-foreground"
     >
       <button
         type="button"

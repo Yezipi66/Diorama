@@ -202,7 +202,7 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
                         className="justify-start"
                       >
                         {c.name}
-                        <span className="ml-1.5 text-[10px] opacity-60">{c.species}</span>
+                        <span className="ml-1.5 text-micro opacity-60">{c.species}</span>
                       </Button>
                       {on ? (
                         <div className="grid grid-cols-4 gap-1.5 pl-1">

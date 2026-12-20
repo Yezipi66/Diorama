@@ -420,7 +420,7 @@ export function Composer({
                       type="button"
                       data-testid="idea-card"
                       onClick={() => useIdea(line)}
-                      className="dio-press-surface flex w-full items-center gap-2.5 rounded-md border border-border/60 bg-background/60 px-3 py-2.5 text-left text-sm"
+                      className="dio-press-surface flex w-full items-center gap-2.5 rounded-md border border-border-hairline bg-background/60 px-3 py-2.5 text-left text-sm"
                     >
                       <PenLine className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 break-words">{line}</span>
@@ -499,7 +499,7 @@ export function Composer({
                 <img
                   src={item.preview}
                   alt="待发送的图片"
-                  className="h-16 w-16 rounded-md border border-border/60 object-cover"
+                  className="h-16 w-16 rounded-md border border-border-hairline object-cover"
                 />
                 <button
                   type="button"

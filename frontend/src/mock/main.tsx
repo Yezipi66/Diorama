@@ -136,9 +136,9 @@ function Mock({ running, sessionId }: { running: boolean; sessionId: string | nu
         <div className="flex items-baseline gap-2">
           <span className="font-serif text-sm font-semibold">Diorama</span>
           {running && sessionId ? (
-            <span className="text-[11px] text-muted-foreground">{sessionId}</span>
+            <span className="text-caption text-muted-foreground">{sessionId}</span>
           ) : (
-            <span className="text-[11px] text-muted-foreground">未开局</span>
+            <span className="text-caption text-muted-foreground">未开局</span>
           )}
         </div>
         <StartChatDialog onStarted={() => {}} defaultOpen={SCENE === "5"} />

@@ -243,7 +243,7 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
         </label>
       </section>
 
-      <section data-slot="settings-portrait" className="grid gap-3 border-t border-border/60 pt-5">
+      <section data-slot="settings-portrait" className="grid gap-3 border-t border-border-hairline pt-5">
         <div>
           <h3 className="font-serif text-sm font-semibold">立绘</h3>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -338,12 +338,12 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
           </Button>
         </div>
         {probe.kind === "done" ? (
-          <p className="text-[11px] text-muted-foreground" role="status">
+          <p className="text-caption text-muted-foreground" role="status">
             {probe.message}
           </p>
         ) : null}
         {cards !== null && usable.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground" data-testid="portrait-no-endpoints">
+          <p className="text-caption text-muted-foreground" data-testid="portrait-no-endpoints">
             还没有端点。在「连接与模型」里新建端点并选择类型后，此处出现可选项。
           </p>
         ) : null}
@@ -360,7 +360,7 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
               onChange={(event) => setWorkflowDraft(event.target.value)}
               placeholder="例如：/path/to/workflow.json"
             />
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               留空表示使用内置工作流。工作流中可写占位符，例如 {"{{prompt}}"}、{"{{seed}}"}、{"{{ckpt_name}}"}。
             </p>
           </div>

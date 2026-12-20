@@ -198,11 +198,11 @@ export function SessionPicker({
         data-slot="session-group-saved"
         className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2"
       >
-        <span className="text-[10px] font-medium tracking-wide text-muted-foreground">
+        <span className="text-micro font-medium tracking-wide text-muted-foreground">
           已有世界
         </span>
         {!loading && !error && visible.length > 0 ? (
-          <span className="text-[10px] text-muted-foreground/70">
+          <span className="text-micro text-subtle-foreground">
             {visible.length}
           </span>
         ) : null}
@@ -280,16 +280,16 @@ export function SessionPicker({
               >
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
-                    <span className="truncate font-serif text-[13px]">
+                    <span className="truncate font-serif text-body">
                       {session.title}
                     </span>
                     {session.session_id === currentSessionId ? (
-                      <span className="shrink-0 rounded-full border px-1.5 text-[9px] text-muted-foreground">
+                      <span className="shrink-0 rounded-full border px-1.5 text-micro text-muted-foreground">
                         当前
                       </span>
                     ) : null}
                   </span>
-                  <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                  <span className="mt-0.5 block text-micro text-muted-foreground">
                     {session.turn_count} 条发言记录 ·{" "}
                     {formatLastActive(lastActiveAt(session))}
                   </span>
@@ -327,7 +327,7 @@ export function SessionPicker({
                 data-slot="session-delete"
                 aria-label={`删除世界 ${session.title}`}
                 title={`删除世界 ${session.title}`}
-                className="mr-1 shrink-0 rounded-sm p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                className="mr-1 shrink-0 rounded-sm p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive-soft hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
                 onClick={(e) => {
                   e.stopPropagation();
                   askToDelete(session);

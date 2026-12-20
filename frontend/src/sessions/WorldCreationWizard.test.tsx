@@ -211,7 +211,7 @@ describe("新建世界四步向导", () => {
     await toCastStep();
     const playerRow = screen.getByRole("button", { name: /^玩家/ }).parentElement;
     const castRow = screen.getByRole("button", { name: /^巡夜人/ }).parentElement;
-    const rowShell = "flex items-center gap-2 rounded-lg border border-border/60 px-2 py-1.5";
+    const rowShell = "flex items-center gap-2 rounded-lg border border-border-hairline px-2 py-1.5";
     expect(playerRow?.className).toContain(rowShell);
     expect(castRow?.className).toContain(rowShell);
   });

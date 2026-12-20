@@ -117,7 +117,7 @@ export function WorldManager({
       <div className="relative flex h-full flex-col overflow-hidden" data-testid="world-manager">
         <header
           className="flex shrink-0 items-center gap-2 border-b px-4 sm:gap-3"
-          style={{ minHeight: 44, borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+          style={{ minHeight: 44, borderColor: "var(--border-hairline)" }}
         >
           <button className="cm-btn-page" onClick={onClose}>
             ← 返回
@@ -134,7 +134,7 @@ export function WorldManager({
             data-slot="manager-list"
             data-open={listDrawer.open}
             className="flex min-h-0 flex-col overflow-hidden border-r"
-            style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+            style={{ borderColor: "var(--border-hairline)" }}
           >
             <SessionListColumn
               sessions={sessions}
@@ -155,7 +155,7 @@ export function WorldManager({
               role="tablist"
               aria-label="世界管理分页"
               className="flex shrink-0 gap-1 overflow-x-auto border-b px-3 py-2"
-              style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+              style={{ borderColor: "var(--border-hairline)" }}
             >
               {TABS.map((t) => (
                 <button
@@ -258,7 +258,7 @@ function WorldCharacters({
       <nav
         aria-label="本世界的角色"
         className="flex shrink-0 gap-1 overflow-x-auto border-b p-3 sm:w-56 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r"
-        style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+        style={{ borderColor: "var(--border-hairline)" }}
       >
         {roster.map((r) => (
           <button

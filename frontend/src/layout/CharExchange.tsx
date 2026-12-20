@@ -295,7 +295,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
       {/* tab 行 */}
       <div
         className="flex items-center gap-4 border-b px-4"
-        style={{ height: 40, borderColor: "color-mix(in srgb, var(--border) 50%, transparent)" }}
+        style={{ height: 40, borderColor: "var(--border-hairline)" }}
       >
         {(["import", "export"] as const).map((t) => (
           <button
@@ -303,11 +303,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             onClick={() => setTab(t)}
             className="transition-colors"
             style={{
-              fontSize: 13,
+              fontSize: "var(--text-body)",
               padding: "8px 2px",
               border: "none",
               background: "transparent",
-              color: tab === t ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+              color: tab === t ? "var(--foreground)" : "var(--subtle-foreground)",
               fontWeight: tab === t ? 600 : 400,
               borderBottom: `2px solid ${tab === t ? "var(--primary)" : "transparent"}`,
               cursor: "pointer",
@@ -323,7 +323,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
           /* ── 批量导入面板 ── */
           <div>
             {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
-            <p style={{ margin: "0 0 12px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.5 }}>
+            <p style={{ margin: "0 0 12px", fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", lineHeight: 1.5 }}>
               角色包包含角色卡及其历史版本，不含运行时状态。
             </p>
             {/* 选择行：桌面选文件夹（批量），移动端选单个 .char 文件 */}
@@ -335,12 +335,12 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 border: "1px dashed var(--border)",
                 background: "transparent",
                 color: "var(--muted-foreground)",
-                fontSize: 12,
+                fontSize: "var(--text-xs)",
                 cursor: "pointer",
                 marginBottom: 10,
               }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)";
+                e.currentTarget.style.borderColor = "var(--border-strong)";
                 e.currentTarget.style.color = "var(--foreground)";
               }}
               onMouseLeave={(e) => {
@@ -349,9 +349,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               }}
               title={folderMode ? "选一个放 .char 包的文件夹" : "选一个 .char 角色包"}
             >
-              <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
+              <FolderOpen size={14} style={{ color: "var(--subtle-foreground)" }} />
               {folder ? (
-                <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11 }}>
+                <span className="truncate" style={{ fontFamily: "monospace", fontSize: "var(--text-caption)" }}>
                   {folder}
                 </span>
               ) : folderMode ? (
@@ -367,8 +367,8 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {folderMode && packages && packages.length > 0 && (
               <div
                 style={{
-                  border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
-                  borderRadius: 8,
+                  border: "1px solid var(--border-hairline)",
+                  borderRadius: "var(--radius-lg)",
                   marginBottom: 10,
                   overflow: "hidden",
                 }}
@@ -379,10 +379,10 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                     alignItems: "center",
                     gap: 8,
                     padding: "8px 12px",
-                    fontSize: 11,
+                    fontSize: "var(--text-caption)",
                     color: "var(--muted-foreground)",
                     cursor: "pointer",
-                    borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                    borderBottom: "1px solid var(--border-hairline)",
                     background: "var(--muted)",
                   }}
                 >
@@ -405,9 +405,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         alignItems: "center",
                         gap: 8,
                         padding: "7px 12px",
-                        fontSize: 12,
+                        fontSize: "var(--text-xs)",
                         cursor: disabled ? "not-allowed" : "pointer",
-                        borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                        borderBottom: "1px solid var(--border-hairline)",
                         opacity: disabled ? 0.55 : 1,
                         color: "var(--foreground)",
                       }}
@@ -429,11 +429,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         )}
                       </span>
                       {p.error ? (
-                        <span style={{ fontSize: 10, color: "var(--destructive)", maxWidth: 220 }} className="truncate">
+                        <span style={{ fontSize: "var(--text-micro)", color: "var(--destructive)", maxWidth: 220 }} className="truncate">
                           {charFailureText(p.error)}
                         </span>
                       ) : (
-                        <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", maxWidth: 160 }} className="truncate">
+                        <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", maxWidth: 160 }} className="truncate">
                           {p.file_name}
                         </span>
                       )}
@@ -455,11 +455,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                   disabled={importCount === 0 || importing}
                   style={{
                     padding: "8px 18px",
-                    borderRadius: 8,
+                    borderRadius: "var(--radius-lg)",
                     border: "1px solid var(--border)",
                     background: importCount > 0 && !importing ? "var(--accent)" : "var(--muted)",
-                    color: importCount > 0 && !importing ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-                    fontSize: 12,
+                    color: importCount > 0 && !importing ? "var(--foreground)" : "var(--subtle-foreground)",
+                    fontSize: "var(--text-xs)",
                     fontWeight: 600,
                     cursor: importCount > 0 && !importing ? "pointer" : "not-allowed",
                   }}
@@ -472,12 +472,12 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {/* 导入的错误回执 / 未选文件夹提示：点击不会被静默吞掉 */}
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
               {folderMode && !folder && (
-                <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
                   未选择文件夹：点「选择文件夹」后，「导入选中」才可用。
                 </div>
               )}
               {importError && (
-                <div style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.4 }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--destructive)", lineHeight: 1.4 }}>
                   {importError}
                 </div>
               )}
@@ -485,17 +485,17 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 
             {importRows && (
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-                <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 4 }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginBottom: 4 }}>
                   导入结果：成功 {importRows.filter((r) => r.ok).length} 个，共 {importRows.length} 个
                 </div>
                 {importRows.map((r) => (
                   <div
                     key={r.path}
                     style={{
-                      fontSize: 11,
+                      fontSize: "var(--text-caption)",
                       padding: "5px 10px",
-                      borderRadius: 6,
-                      background: r.ok ? "color-mix(in srgb, var(--primary) 8%, transparent)" : "color-mix(in srgb, var(--destructive) 10%, transparent)",
+                      borderRadius: "var(--radius-md)",
+                      background: r.ok ? "var(--primary-soft)" : "var(--destructive-soft)",
                       color: r.ok ? "var(--foreground)" : "var(--destructive)",
                     }}
                   >
@@ -521,7 +521,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
           /* ── 批量导出面板 ── */
           <div>
             {/* 包 = 角色卡 + 版本链，不含运行时状态，所以没有状态可导出。 */}
-            <p style={{ margin: "0 0 12px", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", lineHeight: 1.5 }}>
+            <p style={{ margin: "0 0 12px", fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", lineHeight: 1.5 }}>
               角色包包含角色卡及其历史版本，不含运行时状态。
             </p>
             {/* 角色清单 */}
@@ -530,8 +530,8 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             ) : (
               <div
                 style={{
-                  border: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
-                  borderRadius: 8,
+                  border: "1px solid var(--border-hairline)",
+                  borderRadius: "var(--radius-lg)",
                   marginBottom: 10,
                   overflow: "hidden",
                 }}
@@ -542,10 +542,10 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                     alignItems: "center",
                     gap: 8,
                     padding: "8px 12px",
-                    fontSize: 11,
+                    fontSize: "var(--text-caption)",
                     color: "var(--muted-foreground)",
                     cursor: "pointer",
-                    borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                    borderBottom: "1px solid var(--border-hairline)",
                     background: "var(--muted)",
                   }}
                 >
@@ -567,9 +567,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         alignItems: "center",
                         gap: 8,
                         padding: "7px 12px",
-                        fontSize: 12,
+                        fontSize: "var(--text-xs)",
                         cursor: "pointer",
-                        borderBottom: "1px solid color-mix(in srgb, var(--border) 50%, transparent)",
+                        borderBottom: "1px solid var(--border-hairline)",
                         color: "var(--foreground)",
                       }}
                     >
@@ -580,7 +580,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         style={{ margin: 0, accentColor: "var(--primary)" }}
                       />
                       <span className="flex-1 truncate">{c.name || c.character_id}</span>
-                      <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>{c.character_id}</span>
+                      <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>{c.character_id}</span>
                     </label>
                   );
                 })}
@@ -598,11 +598,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                     border: "1px dashed var(--border)",
                     background: "transparent",
                     color: "var(--muted-foreground)",
-                    fontSize: 12,
+                    fontSize: "var(--text-xs)",
                     cursor: "pointer",
                   }}
                   onMouseEnter={(e) => {
-                    e.currentTarget.style.borderColor = "color-mix(in srgb, var(--muted-foreground) 30%, transparent)";
+                    e.currentTarget.style.borderColor = "var(--border-strong)";
                     e.currentTarget.style.color = "var(--foreground)";
                   }}
                   onMouseLeave={(e) => {
@@ -611,9 +611,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                   }}
                   title="选导出目录"
                 >
-                  <FolderOpen size={14} style={{ color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }} />
+                  <FolderOpen size={14} style={{ color: "var(--subtle-foreground)" }} />
                   {outDir ? (
-                    <span className="truncate" style={{ fontFamily: "monospace", fontSize: 11, maxWidth: 320 }}>
+                    <span className="truncate" style={{ fontFamily: "monospace", fontSize: "var(--text-caption)", maxWidth: 320 }}>
                       {outDir}
                     </span>
                   ) : (
@@ -626,11 +626,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 disabled={selectedExport.size === 0 || (!isAndroidPlatform() && !outDir) || exporting}
                 style={{
                   padding: "8px 18px",
-                  borderRadius: 8,
+                  borderRadius: "var(--radius-lg)",
                   border: "1px solid var(--border)",
                   background: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "var(--accent)" : "var(--muted)",
-                  color: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
-                  fontSize: 12,
+                  color: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "var(--foreground)" : "var(--subtle-foreground)",
+                  fontSize: "var(--text-xs)",
                   fontWeight: 600,
                   cursor: selectedExport.size > 0 && (isAndroidPlatform() || outDir) && !exporting ? "pointer" : "not-allowed",
                 }}
@@ -642,17 +642,17 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {/* 导出的错误回执 / 未选目录提示：点击不会被静默吞掉 */}
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
               {folderMode && !outDir && (
-                <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
                   未选择导出目录
                 </div>
               )}
               {!folderMode && (
-                <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
                   {canSaveFileOnAndroid() ? "导出后选择保存位置；取消则留在应用下载目录" : "导出到应用下载目录"}
                 </div>
               )}
               {exportError && (
-                <div style={{ fontSize: 11, color: "var(--destructive)", lineHeight: 1.4 }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--destructive)", lineHeight: 1.4 }}>
                   {exportError}
                 </div>
               )}
@@ -661,19 +661,19 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {/* 导出回执 */}
             {exportRows && (
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-                <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginBottom: 4 }}>
+                <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginBottom: 4 }}>
                   导出结果：成功 {exportRows.filter((r) => r.ok).length} 个，共 {exportRows.length} 个
                 </div>
                 {exportRows.map((r) => (
                   <div
                     key={r.character_id}
                     style={{
-                      fontSize: 11,
+                      fontSize: "var(--text-caption)",
                       padding: "5px 10px",
-                      borderRadius: 6,
+                      borderRadius: "var(--radius-md)",
                       background: r.ok
-                        ? "color-mix(in srgb, var(--primary) 8%, transparent)"
-                        : "color-mix(in srgb, var(--destructive) 10%, transparent)",
+                        ? "var(--primary-soft)"
+                        : "var(--destructive-soft)",
                       color: r.ok ? "var(--foreground)" : "var(--destructive)",
                     }}
                   >
@@ -703,8 +703,8 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 type ExportRowView = CharExportRow & { savedAs?: string; saveError?: string };
 
 const hintStyle: CSSProperties = {
-  fontSize: 11,
-  color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+  fontSize: "var(--text-caption)",
+  color: "var(--subtle-foreground)",
   padding: "4px 2px",
 };
 

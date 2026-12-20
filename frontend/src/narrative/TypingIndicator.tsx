@@ -27,19 +27,19 @@ export function TypingIndicator({ characterName, avatarUrl, position, phase }: T
     <div className="w-full max-w-[680px] flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-4">
       <Avatar className="h-5 w-5 shrink-0">
         {avatarUrl ? <AvatarImage src={avatarUrl} alt={displayName} /> : null}
-        <AvatarFallback className="text-[10px]">{displayName[0]}</AvatarFallback>
+        <AvatarFallback className="text-micro">{displayName[0]}</AvatarFallback>
       </Avatar>
       <span className="text-xs font-semibold">{displayName}</span>
-      {position ? <span className="text-[10px] text-muted-foreground">{position}</span> : null}
+      {position ? <span className="text-micro text-muted-foreground">{position}</span> : null}
       {phase ? (
         <span
           data-phase-tone={phase.tone}
           className={
             phase.tone === "error"
-              ? "text-[11px] text-destructive"
+              ? "text-caption text-destructive"
               : phase.tone === "status"
-                ? "text-[11px] text-amber-500"
-                : "text-[11px] italic text-muted-foreground"
+                ? "text-caption text-amber-500"
+                : "text-caption italic text-muted-foreground"
           }
         >
           {phase.text}

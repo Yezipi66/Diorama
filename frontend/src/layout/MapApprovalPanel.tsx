@@ -104,10 +104,10 @@ export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean 
   if (error) {
     return (
       <div className="flex flex-col items-start gap-2">
-        <p className="text-[11px] leading-relaxed text-destructive">
+        <p className="text-caption leading-relaxed text-destructive">
           读取待审批事项失败：{error}
         </p>
-        <button type="button" className="cm-btn" style={{ padding: "3px 10px", fontSize: 11 }} onClick={() => void refresh()}>
+        <button type="button" className="cm-btn" style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }} onClick={() => void refresh()}>
           重新读取
         </button>
       </div>
@@ -116,7 +116,7 @@ export function MapApprovalPanel({ hasSession = false }: { hasSession?: boolean 
 
   if (rows.length === 0) {
     return (
-      <p data-inbox-empty="" className="text-[11px] leading-relaxed text-muted-foreground">
+      <p data-inbox-empty="" className="text-caption leading-relaxed text-muted-foreground">
         {hasSession ? "当前没有待处理事项。" : "未进入世界，暂无待处理事项。"}
       </p>
     );
@@ -171,7 +171,7 @@ function MapApprovalRow({
 
   if (editing) {
     return (
-      <div className="rounded-md border p-2 text-[11px]">
+      <div className="rounded-md border p-2 text-caption">
         <div className="mb-1 text-muted-foreground">
           地名以全径为准：界、域、场三段一同更定。
         </div>
@@ -180,31 +180,31 @@ function MapApprovalRow({
             value={realm}
             onChange={(e) => setRealm(e.target.value)}
             placeholder="界"
-            className="h-7 text-[11px]"
+            className="h-7 text-caption"
           />
           <Input
             value={zone}
             onChange={(e) => setZone(e.target.value)}
             placeholder="域"
-            className="h-7 text-[11px]"
+            className="h-7 text-caption"
           />
           <Input
             value={scene}
             onChange={(e) => setScene(e.target.value)}
             placeholder="场"
-            className="h-7 text-[11px]"
+            className="h-7 text-caption"
           />
         </div>
         <div className="flex gap-1">
           <Button
             size="sm"
-            className="h-7 text-[11px]"
+            className="h-7 text-caption"
             disabled={busy || !realm || !zone || !scene}
             onClick={() => onSaveEdit(realm, zone, scene)}
           >
             按此批准
           </Button>
-          <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={onCancelEdit}>
+          <Button size="sm" variant="ghost" className="h-7 text-caption" onClick={onCancelEdit}>
             取消
           </Button>
         </div>
@@ -213,7 +213,7 @@ function MapApprovalRow({
   }
 
   return (
-    <div className="rounded-md border p-2 text-[11px]">
+    <div className="rounded-md border p-2 text-caption">
       <div className="mb-1 font-medium">
         {isMove ? `${row.requested_by} 要去 ${row.name}` : `新增${layerName(row.layer)}：${row.name}`}
       </div>
@@ -221,13 +221,13 @@ function MapApprovalRow({
         <div className="mb-1 text-muted-foreground">理由：{row.reason}</div>
       ) : null}
       <div className="flex gap-1">
-        <Button size="sm" className="h-7 text-[11px]" disabled={busy} onClick={onApprove}>
+        <Button size="sm" className="h-7 text-caption" disabled={busy} onClick={onApprove}>
           同意
         </Button>
-        <Button size="sm" variant="ghost" className="h-7 text-[11px]" disabled={busy} onClick={onEdit}>
+        <Button size="sm" variant="ghost" className="h-7 text-caption" disabled={busy} onClick={onEdit}>
           编辑
         </Button>
-        <Button size="sm" variant="ghost" className="h-7 text-[11px]" disabled={busy} onClick={onReject}>
+        <Button size="sm" variant="ghost" className="h-7 text-caption" disabled={busy} onClick={onReject}>
           拒绝
         </Button>
       </div>

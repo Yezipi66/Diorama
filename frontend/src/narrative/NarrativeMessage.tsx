@@ -65,7 +65,7 @@ export interface NarrativeMessageProps {
 
 /** 「听不到的」那一种小字样式：两种颜色共用它，只有颜色不同。 */
 const UNHEARD_CLASS =
-  "border-l-2 border-border pl-2.5 my-1 font-serif text-[13.5px] italic leading-relaxed";
+  "border-l-2 border-border pl-2.5 my-1 font-serif text-prose-sm italic leading-relaxed";
 
 /** 心声：斜体、弱化色，没有左边线（不是「听不到的」那一族标记）。 */
 const INNER_CLASS = "my-1 italic text-muted-foreground whitespace-pre-wrap break-words";
@@ -177,7 +177,7 @@ export function NarrativeMessage({
             {displayName}
           </span>
           {position ? (
-            <span className="text-[10px] text-muted-foreground">{position}</span>
+            <span className="text-micro text-muted-foreground">{position}</span>
           ) : null}
         </div>
       ) : null}
@@ -186,7 +186,7 @@ export function NarrativeMessage({
         segment.kind === "spoken" ? (
           <p
             key={i}
-            className="font-serif text-[15.5px] leading-[1.85] whitespace-pre-wrap break-words"
+            className="font-serif text-prose leading-[1.85] whitespace-pre-wrap break-words"
           >
             {segment.text}
             {caretAt(i)}
@@ -225,7 +225,7 @@ function AvatarButton({
   const face = (
     <Avatar className="h-5 w-5 shrink-0">
       {url ? <AvatarImage src={url} alt={name} /> : null}
-      <AvatarFallback className="text-[10px]">{name[0]}</AvatarFallback>
+      <AvatarFallback className="text-micro">{name[0]}</AvatarFallback>
     </Avatar>
   );
   if (!onClick) return face;

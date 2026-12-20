@@ -235,7 +235,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
         <div data-slot="rewrite-body" className="min-h-0 space-y-3 overflow-y-auto pr-1">
           {canSwitchSpeaker ? (
             <div>
-              <p className="text-[11px] text-muted-foreground">说话人</p>
+              <p className="text-caption text-muted-foreground">说话人</p>
               <select
                 aria-label="说话人"
                 data-slot="rewrite-speaker"
@@ -268,7 +268,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
                 ) : null}
               </select>
               {chosenAbsent ? (
-                <p className="mt-1 text-[11px] text-muted-foreground">
+                <p className="mt-1 text-caption text-muted-foreground">
                   所选角色当时不在场：台词记在其名下，但本人不知道说过，在场的人照旧听得见。
                 </p>
               ) : null}
@@ -276,7 +276,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
           ) : null}
 
           <div>
-            <p className="text-[11px] text-muted-foreground">文字</p>
+            <p className="text-caption text-muted-foreground">文字</p>
             <Textarea
               aria-label="发言内容"
               value={custom}
@@ -292,7 +292,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
           {isCharacter ? (
           <div>
             <div className="flex items-center justify-between">
-              <p className="text-[11px] text-muted-foreground">让模型重写（挑一句即重新生成）</p>
+              <p className="text-caption text-muted-foreground">让模型重写（挑一句即重新生成）</p>
               <Button
                 type="button"
                 size="sm"
@@ -329,8 +329,8 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
                       aria-pressed={selected === index}
                       className={`min-w-0 flex-1 rounded-md border px-3 py-2 text-left font-serif text-sm transition-colors ${
                         selected === index
-                          ? "border-primary/40 bg-primary/10 text-foreground"
-                          : "border-border/60 text-muted-foreground hover:bg-accent"
+                          ? "border-primary/40 bg-primary-soft text-foreground"
+                          : "border-border-hairline text-muted-foreground hover:bg-accent"
                       }`}
                     >
                       {refreshing === index ? (

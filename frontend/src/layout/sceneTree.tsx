@@ -188,7 +188,7 @@ function TreeRow({
             aria-label={`${isCollapsed ? "展开" : "折叠"}${node.name}`}
             data-testid="scene-tree-toggle"
             onClick={() => onToggle(node.id)}
-            className="flex size-3 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-muted/40 hover:text-foreground"
+            className="flex size-3 shrink-0 items-center justify-center rounded text-subtle-foreground transition-colors hover:bg-hover-surface hover:text-foreground"
           >
             {isCollapsed ? (
               <ChevronRight className="size-3" />
@@ -206,7 +206,7 @@ function TreeRow({
           {node.name}
         </span>
         {node.count > 0 ? (
-          <span className="text-[10px] leading-relaxed text-muted-foreground/60">
+          <span className="text-micro leading-relaxed text-subtle-foreground">
             {node.count}人
           </span>
         ) : null}

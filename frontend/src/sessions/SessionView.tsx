@@ -88,7 +88,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
         ) : null}
         <div className="min-w-0">
           <div className="truncate font-serif text-sm">{session.title}</div>
-          <div className="text-[10px] text-muted-foreground">
+          <div className="text-micro text-muted-foreground">
             {session.session_id} · {session.turn_count} 条发言记录 · 只读预览
           </div>
         </div>

@@ -27,7 +27,7 @@ describe("管理页页头的窄屏规则", () => {
     const block = phoneBlock();
     const title = /\.cm-page-title \{([\s\S]*?)\}/.exec(block);
     expect(title).not.toBeNull();
-    expect(title![1]).toContain("font-size: 13px");
+    expect(title![1]).toContain("font-size: var(--text-body)");
     expect(title![1]).toContain("white-space: nowrap");
     expect(title![1]).toContain("letter-spacing: 0");
   });
@@ -36,14 +36,14 @@ describe("管理页页头的窄屏规则", () => {
     const block = phoneBlock();
     const button = /\.cm-btn-page \{([\s\S]*?)\}/.exec(block);
     expect(button).not.toBeNull();
-    expect(button![1]).toContain("font-size: 10px");
+    expect(button![1]).toContain("font-size: var(--text-micro)");
     expect(button![1]).toContain("padding: 4px 7px");
   });
 
   it("桌面仍是 16px 加字距（窄屏规则没有外溢）", () => {
     const base = /\.cm-page-title \{([\s\S]*?)\}/.exec(MANAGER_TOKENS_CSS);
     expect(base).not.toBeNull();
-    expect(base![1]).toContain("font-size: 16px");
+    expect(base![1]).toContain("font-size: var(--text-base)");
     expect(base![1]).toContain("letter-spacing: 0.04em");
     // 基础规则里不写 white-space：桌面允许按容器宽度自然折行。
     expect(base![1]).not.toContain("nowrap");

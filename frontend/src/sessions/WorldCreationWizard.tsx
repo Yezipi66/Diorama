@@ -134,9 +134,9 @@ const WIZARD_SHELL = {
     "top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(860px,calc(90dvh-var(--ime-bottom)))] sm:w-[min(1180px,94vw)] sm:max-w-none sm:translate-y-[-50%]",
   // 手机上左右各 32px 内边距会吃掉近六分之一的宽度，窄屏收到 20px，`sm:` 起不变。
   header: "shrink-0 px-5 pt-7 pb-4 sm:px-8",
-  steps: "shrink-0 border-b border-border/60 px-5 pb-5 sm:px-8",
+  steps: "shrink-0 border-b border-border-hairline px-5 pb-5 sm:px-8",
   body: "min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8",
-  footer: "shrink-0 border-t border-border/60 px-5 py-5 sm:px-8",
+  footer: "shrink-0 border-t border-border-hairline px-5 py-5 sm:px-8",
 } as const;
 
 /** 步骤条：已完成节点可点击回退；当前与未完成节点不可点。 */
@@ -163,13 +163,13 @@ function Stepper({ step, onGoto }: { step: Step; onGoto: (step: Step) => void })
                 type="button"
                 onClick={() => onGoto(n)}
                 aria-label={`返回第 ${n} 步：${label}`}
-                className="flex size-6 items-center justify-center rounded-full bg-foreground text-[11px] text-background transition-[filter] hover:brightness-125 focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+                className="flex size-6 items-center justify-center rounded-full bg-foreground text-caption text-background transition-[filter] hover:brightness-125 focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-foreground"
               >
                 ✓
               </button>
             ) : (
               <span
-                className={`flex size-6 items-center justify-center rounded-full border text-[11px] ${
+                className={`flex size-6 items-center justify-center rounded-full border text-caption ${
                   active
                     ? "border-foreground bg-foreground text-background"
                     : "border-border bg-background text-muted-foreground"
@@ -182,7 +182,7 @@ function Stepper({ step, onGoto }: { step: Step; onGoto: (step: Step) => void })
               type="button"
               disabled={!done}
               onClick={() => onGoto(n)}
-              className={`mt-1 whitespace-nowrap rounded px-1 py-0.5 text-[11px] sm:px-2 sm:text-xs ${
+              className={`mt-1 whitespace-nowrap rounded px-1 py-0.5 text-caption sm:px-2 sm:text-xs ${
                 done
                   ? "bg-muted text-foreground hover:bg-border"
                   : active
@@ -216,7 +216,7 @@ function CastRow({
   onEdit: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg border border-border/60 px-2 py-1.5">
+    <div className="flex items-center gap-2 rounded-lg border border-border-hairline px-2 py-1.5">
       <Button
         type="button"
         size="sm"
@@ -228,8 +228,8 @@ function CastRow({
             名字与 id 都可截断（id 收缩得更快）：长 id 不再把名字挤没、撑出行外。 */}
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
           <span className="min-w-0 truncate">{name}</span>
-          <span className="min-w-0 shrink-[3] truncate text-[10px] opacity-60">{id}</span>
-          <span className="ml-auto shrink-0 self-center text-[10px] opacity-60">{species}</span>
+          <span className="min-w-0 shrink-[3] truncate text-micro opacity-60">{id}</span>
+          <span className="ml-auto shrink-0 self-center text-micro opacity-60">{species}</span>
         </span>
       </Button>
       {/* 铅笔按钮固定宽度，不参与收缩，避免压到左侧文字上。 */}
@@ -495,7 +495,7 @@ export function WorldCreationWizard({
           </div>
           {draft.aiCast.length > 0 || draft.aiSummary ? (
             <div
-              className="space-y-1.5 rounded-lg border border-border/60 bg-muted/40 px-4 py-3"
+              className="space-y-1.5 rounded-lg border border-border-hairline bg-muted/40 px-4 py-3"
               data-testid="world-plan-applied"
             >
               <div className="text-xs">AI 方案已回填</div>
@@ -508,7 +508,7 @@ export function WorldCreationWizard({
               </p>
             </div>
           ) : null}
-          <section className="space-y-3 rounded-lg border border-border/60 p-4 sm:p-6">
+          <section className="space-y-3 rounded-lg border border-border-hairline p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-sm">AI 创建世界</h3>
@@ -557,7 +557,7 @@ export function WorldCreationWizard({
           <div className="grid grid-cols-1 gap-6 pt-2 sm:grid-cols-2 sm:gap-8">
             <section className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                <div className="text-caption uppercase tracking-wide text-muted-foreground">
                   我扮演
                 </div>
                 {onCreateCharacter ? (
@@ -577,7 +577,7 @@ export function WorldCreationWizard({
                 {info.user_cards.map((character) => (
                   <div
                     key={character.character_id}
-                    className="flex items-center gap-2 rounded-lg border border-border/60 px-2 py-1.5"
+                    className="flex items-center gap-2 rounded-lg border border-border-hairline px-2 py-1.5"
                   >
                     <Button
                       type="button"
@@ -594,10 +594,10 @@ export function WorldCreationWizard({
                     >
                       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
                         <span className="min-w-0 truncate">{character.name}</span>
-                        <span className="min-w-0 shrink-[3] truncate text-[10px] opacity-60">
+                        <span className="min-w-0 shrink-[3] truncate text-micro opacity-60">
                           {character.character_id}
                         </span>
-                        <span className="ml-auto shrink-0 self-center text-[10px] opacity-60">
+                        <span className="ml-auto shrink-0 self-center text-micro opacity-60">
                           {character.species}
                         </span>
                       </span>
@@ -611,7 +611,7 @@ export function WorldCreationWizard({
             </section>
             <section className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                <div className="text-caption uppercase tracking-wide text-muted-foreground">
                   加入角色 · 已选 {castIds(draft).length}
                 </div>
                 {onCreateCharacter ? (
@@ -670,11 +670,11 @@ export function WorldCreationWizard({
           </p>
           {/* 窄屏两张卡并排时正文一字一行、按钮溢出卡外：上下叠放，`sm:` 起恢复并排。 */}
           <div className="grid grid-cols-1 gap-5 pt-1 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-5 rounded-lg border border-border/60 p-4 sm:p-6">
+            <div className="flex min-w-0 flex-col gap-5 rounded-lg border border-border-hairline p-4 sm:p-6">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm">世界设定</h3>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-micro text-muted-foreground">
                     可选
                   </span>
                 </div>
@@ -696,11 +696,11 @@ export function WorldCreationWizard({
                 </Button>
               </div>
             </div>
-            <div className="flex min-w-0 flex-col gap-5 rounded-lg border border-border/60 p-4 sm:p-6">
+            <div className="flex min-w-0 flex-col gap-5 rounded-lg border border-border-hairline p-4 sm:p-6">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm">场景</h3>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-micro text-muted-foreground">
                     可选
                   </span>
                 </div>
@@ -731,7 +731,7 @@ export function WorldCreationWizard({
       <div className="space-y-5">
         <h2 className="font-serif text-base">确认并创建</h2>
         <p className="text-xs text-muted-foreground">创建后写入世界列表，并进入世界。</p>
-        <div className="mt-2 overflow-hidden rounded-lg border border-border/60">
+        <div className="mt-2 overflow-hidden rounded-lg border border-border-hairline">
           {[
             { key: "名称", value: effectiveName(draft) || "由系统分配", step: 1 as Step },
             {
@@ -750,7 +750,7 @@ export function WorldCreationWizard({
           ].map((row) => (
             <div
               key={row.key}
-              className="flex items-center gap-4 border-b border-border/60 px-5 py-4 last:border-b-0"
+              className="flex items-center gap-4 border-b border-border-hairline px-5 py-4 last:border-b-0"
             >
               <span className="w-24 shrink-0 text-xs text-muted-foreground">{row.key}</span>
               <span className="min-w-0 flex-1 truncate text-xs">{row.value}</span>
@@ -855,8 +855,8 @@ function AiCastPanel({
   onDismiss: (key: string) => void;
 }) {
   return (
-    <section className="space-y-2 rounded-lg border border-border/60 p-3 sm:p-4" data-testid="ai-cast-panel">
-      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+    <section className="space-y-2 rounded-lg border border-border-hairline p-3 sm:p-4" data-testid="ai-cast-panel">
+      <div className="text-caption uppercase tracking-wide text-muted-foreground">
         AI 提议的角色 · 待生成 {pendingAiCast(draft).length}
       </div>
       <p className="text-xs text-muted-foreground">
@@ -868,16 +868,16 @@ function AiCastPanel({
             key={intent.key}
             data-testid="ai-cast-row"
             data-name={intent.name}
-            className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 px-2 py-1.5 sm:flex-nowrap"
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-border-hairline px-2 py-1.5 sm:flex-nowrap"
           >
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
                 <span className="min-w-0 truncate">{intent.name}</span>
-                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-micro text-muted-foreground">
                   {intent.isPlayer ? "玩家" : "角色"}
                 </span>
               </div>
-              <div className="truncate text-[11px] text-muted-foreground">
+              <div className="truncate text-caption text-muted-foreground">
                 {intent.cardId ? `已选用 ${characterName(intent.cardId)}` : intent.intent}
               </div>
             </div>
@@ -981,9 +981,9 @@ function LoreEditor({
           <DialogDescription>按章与条目组织；至少填写一条内容。</DialogDescription>
         </DialogHeader>
 
-        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden border-y border-border/60" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border/60">
-            <div className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] text-muted-foreground">
+        <div data-split="two-col" className="grid min-h-0 flex-1 overflow-hidden border-y border-border-hairline" style={{ gridTemplateColumns: "240px minmax(0, 1fr)" }}>
+          <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border-hairline">
+            <div className="flex shrink-0 items-center justify-between px-3 py-2 text-caption text-muted-foreground">
               章节
               <Button
                 type="button"
@@ -1014,13 +1014,13 @@ function LoreEditor({
                           setEntryKey(null);
                         }}
                         className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs ${
-                          activeChapter ? "bg-muted" : "hover:bg-muted/60"
+                          activeChapter ? "bg-muted" : "hover:bg-hover-surface"
                         }`}
                       >
                         <span className="min-w-0 flex-1 truncate">
                           {item.title.trim() || "（未命名章节）"}
                         </span>
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                        <span className="shrink-0 text-micro text-muted-foreground">
                           {item.entries.length} 条
                         </span>
                       </button>
@@ -1033,7 +1033,7 @@ function LoreEditor({
                             setEntryKey(child.key);
                           }}
                           className={`flex w-full items-center gap-2 py-1.5 pr-3 pl-7 text-left text-xs ${
-                            entryKey === child.key ? "bg-muted" : "hover:bg-muted/60"
+                            entryKey === child.key ? "bg-muted" : "hover:bg-hover-surface"
                           }`}
                         >
                           <span className="min-w-0 flex-1 truncate">
@@ -1295,7 +1295,7 @@ function SceneEditor({
           className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
             picked
               ? "border-dashed border-foreground/50 hover:border-foreground"
-              : "border-border/60"
+              : "border-border-hairline"
           }`}
           title={LEVEL_LABEL[node.level] ?? ""}
         >
@@ -1305,7 +1305,7 @@ function SceneEditor({
               {node.characterIds.map((id) => (
                 <span
                   key={id}
-                  className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground"
+                  className="rounded bg-muted px-1 py-0.5 text-micro text-muted-foreground"
                 >
                   {characterName(id)}
                 </span>
@@ -1315,7 +1315,7 @@ function SceneEditor({
           {kids.length > 0 ? <ChevronRight className="size-3 text-muted-foreground" /> : null}
         </button>
         {kids.length > 0 || canAdd ? (
-          <div className="ml-3 flex flex-col border-l border-border/60">
+          <div className="ml-3 flex flex-col border-l border-border-hairline">
             {kids.map((kid) => (
               <div key={kid.path} className="flex items-center py-1.5 pr-2">
                 <span className="block h-px w-3 bg-border" />
@@ -1330,7 +1330,7 @@ function SceneEditor({
                   <span className="block h-px w-3 bg-border" />
                   <button
                     type="button"
-                    className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                    className="flex items-center gap-1 text-caption text-muted-foreground hover:text-foreground"
                     onClick={() => openAdd(node.path)}
                     data-testid="wizard-scene-add"
                     data-id={node.path}
@@ -1365,9 +1365,9 @@ function SceneEditor({
           </DialogDescription>
         </DialogHeader>
 
-        <div data-split="two-col" className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] overflow-hidden border-y border-border/60">
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border/60">
-            <div className="shrink-0 px-3 py-2 text-[11px] text-muted-foreground">
+        <div data-split="two-col" className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)] overflow-hidden border-y border-border-hairline">
+          <aside className="flex min-h-0 flex-col overflow-hidden border-r border-border-hairline">
+            <div className="shrink-0 px-3 py-2 text-caption text-muted-foreground">
               出场角色 · 拖到地点上
             </div>
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3">
@@ -1383,7 +1383,7 @@ function SceneEditor({
                     data-testid="wizard-cast-chip"
                     data-id={id}
                     className={`cursor-grab touch-none rounded-lg border px-2.5 py-1.5 text-xs ${
-                      active ? "border-foreground bg-muted" : "border-border/60"
+                      active ? "border-foreground bg-muted" : "border-border-hairline"
                     }`}
                     onPointerDown={(event) => {
                       if (event.button !== 0) return;
@@ -1438,7 +1438,7 @@ function SceneEditor({
                   >
                     <div className="truncate">{characterName(id)}</div>
                     {/* 图钉加斜杠表示取消位置，不写成文字链接；按钮固定在卡片右下角。 */}
-                    <div className="mt-0.5 flex items-center justify-between gap-1.5 text-[10px] text-muted-foreground">
+                    <div className="mt-0.5 flex items-center justify-between gap-1.5 text-micro text-muted-foreground">
                       <span className="min-w-0 truncate">
                         {at ? `${LEVEL_LABEL[nodeLevel(at)] ?? ""} · ${at}` : "待安排"}
                       </span>
@@ -1449,7 +1449,7 @@ function SceneEditor({
                           data-id={id}
                           aria-label={`移出${characterName(id)}的出场地点`}
                           title={`移出${characterName(id)}的出场地点`}
-                          className="grid size-5 shrink-0 place-items-center rounded border border-border bg-transparent text-muted-foreground transition-colors hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive"
+                          className="grid size-5 shrink-0 place-items-center rounded border border-border bg-transparent text-muted-foreground transition-colors hover:border-destructive/60 hover:bg-destructive-soft hover:text-destructive"
                           onPointerDown={(event) => {
                             // 别让按下冒泡到可拖拽的卡片：卡片会 setPointerCapture，
                             // 把后续 click 重定向到卡片，按钮的 onClick 就收不到。
@@ -1478,12 +1478,12 @@ function SceneEditor({
               </div>
             ) : null}
             {picked ? (
-              <div className="shrink-0 px-4 py-2 text-[11px] text-muted-foreground">
+              <div className="shrink-0 px-4 py-2 text-caption text-muted-foreground">
                 已选 {characterName(picked)}。点击任意节点，或把该角色拖到节点上。
               </div>
             ) : null}
             <div
-              className="flex shrink-0 items-center justify-between px-4 pt-3 text-[11px] text-muted-foreground"
+              className="flex shrink-0 items-center justify-between px-4 pt-3 text-caption text-muted-foreground"
             >
               <span>界</span>
               <Button

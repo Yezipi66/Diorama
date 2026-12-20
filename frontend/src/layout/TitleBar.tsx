@@ -182,7 +182,7 @@ export function TitleBar({
       )}
 
       {scenePath ? (
-        <span className="truncate text-[11px] text-muted-foreground">
+        <span className="truncate text-caption text-muted-foreground">
           {scenePath}
         </span>
       ) : null}
@@ -190,7 +190,7 @@ export function TitleBar({
       {/* 会话 id 只在宽屏显示：手机标题栏一行要放世界名、场景路径和设置入口，
           一串 uuid 在 390px 上谁也读不出信息，却会把别的挤成省略号。 */}
       {sessionId ? (
-        <span className="hidden truncate text-[10px] text-muted-foreground/60 sm:inline">
+        <span className="hidden truncate text-micro text-subtle-foreground sm:inline">
           {sessionId}
         </span>
       ) : null}

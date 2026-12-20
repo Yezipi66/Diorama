@@ -80,7 +80,7 @@ export function AttachmentStrip({
             return (
               <div
                 key={attachment.path}
-                className="flex h-20 items-center rounded-md border border-border/60 px-2 text-[11px] text-muted-foreground"
+                className="flex h-20 items-center rounded-md border border-border-hairline px-2 text-caption text-muted-foreground"
               >
                 这张图打不开
               </div>
@@ -91,7 +91,7 @@ export function AttachmentStrip({
               key={attachment.path}
               type="button"
               onClick={() => setOpen(url)}
-              className="overflow-hidden rounded-md border border-border/60 transition-opacity hover:opacity-90"
+              className="overflow-hidden rounded-md border border-border-hairline transition-opacity hover:opacity-90"
               aria-label="查看大图"
               title="查看大图"
             >

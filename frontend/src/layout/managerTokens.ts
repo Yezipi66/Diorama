@@ -25,14 +25,14 @@ export const MANAGER_TOKENS_CSS = `
    事故。13px 无字距之后标题仍是页头最重的一句（字重 600 + 前景色），
    一行放得下。 */
 .cm-page-title {
-  font-size: 16px;
+  font-size: var(--text-base);
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--foreground);
 }
 @media (max-width: 639px) {
   .cm-page-title {
-    font-size: 13px;
+    font-size: var(--text-body);
     letter-spacing: 0;
     white-space: nowrap;
     flex-shrink: 0;
@@ -55,7 +55,7 @@ export const MANAGER_TOKENS_CSS = `
   border-radius: 6px;
   color: var(--muted-foreground);
   background: var(--secondary);
-  font-size: 11px;
+  font-size: var(--text-caption);
 }
 .cm-btn-page:hover:not(:disabled) {
   color: var(--foreground);
@@ -85,7 +85,7 @@ export const MANAGER_TOKENS_CSS = `
   .cm-btn-page {
     padding: 4px 7px;
     gap: 4px;
-    font-size: 10px;
+    font-size: var(--text-micro);
     white-space: nowrap;
   }
 }
@@ -108,7 +108,7 @@ export const MANAGER_TOKENS_CSS = `
   border-radius: 8px;
   background: var(--muted);
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--text-body);
   line-height: 1.7;
 }
 .cm-form-input:disabled { opacity: .6; }
@@ -127,18 +127,18 @@ export const MANAGER_TOKENS_CSS = `
 .cm-btn:hover:not(:disabled) {
   background: var(--secondary);
   color: var(--foreground);
-  border-color: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+  border-color: var(--border-strong);
 }
 .cm-btn-danger {
   border-radius: 6px;
   border: 1px solid var(--border);
   background: transparent;
-  color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
+  color: var(--subtle-foreground);
   transition: background .14s, color .14s, border-color .14s;
   cursor: pointer;
 }
 .cm-btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--destructive) 15%, transparent);
+  background: var(--destructive-soft);
   color: var(--destructive);
   border-color: color-mix(in srgb, var(--destructive) 50%, transparent);
 }
@@ -166,7 +166,7 @@ export const MANAGER_TOKENS_CSS = `
 .cm-btn:disabled, .cm-btn-danger:disabled { opacity: 0.5; cursor: not-allowed; }
 .cm-btn-accent:disabled {
   background: var(--accent);
-  color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
+  color: var(--subtle-foreground);
   cursor: not-allowed;
 }
 `;

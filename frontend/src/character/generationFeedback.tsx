@@ -38,7 +38,7 @@ export function GeneratingProgress({ label = "正在生成角色卡" }: { label?
       <div className="cm-progress-track" aria-hidden="true">
         <div className="cm-progress-bar" />
       </div>
-      <div role="status" style={{ marginTop: 4, fontSize: 11, color: "var(--primary)" }}>
+      <div role="status" style={{ marginTop: 4, fontSize: "var(--text-caption)", color: "var(--primary)" }}>
         {label} · 已用 {seconds} 秒
       </div>
     </div>

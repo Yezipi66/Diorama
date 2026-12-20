@@ -97,10 +97,65 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-border-hairline: var(--border-hairline);
+  --color-border-strong: var(--border-strong);
+  --color-primary-soft: var(--primary-soft);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-hover-surface: var(--hover-surface);
+  --color-scrim: var(--scrim);
+}
+
+/* 圆角与字号：放在 static 里，变量一定会输出到 :root ——
+ * 内联 style 和 CSS-in-TS 字符串里写 var(--text-caption) / var(--radius-md)
+ * 才取得到值（inline 只给 utility 内联，不保证输出变量）。
+ *
+ * 字号只有这一档表。界面字（10 / 11 / 12 / 13 / 14 / 16 / 20）与叙事正文
+ * （13.5 / 15.5，衬线）分开：后者是阅读字号，不和界面字混用。
+ * 不要在组件里写 fontSize: 11 或 text-[11px]：styleguard.test.ts 会拦下。 */
+@theme static {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+
+  --text-micro: 10px;
+  --text-caption: 11px;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: calc(1 / 0.75);
+  --text-body: 13px;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: calc(1.25 / 0.875);
+  --text-base: 1rem;
+  --text-base--line-height: calc(1.5 / 1);
+  --text-xl: 1.25rem;
+  --text-xl--line-height: calc(1.75 / 1.25);
+  --text-prose-sm: 13.5px;
+  --text-prose: 15.5px;
+}
+
+/* 派生色：全部由上面的 shadcn 变量按固定比例混出来，没有新色值。
+ * 深浅主题切的是 <html> 上的 .dark，这里也挂在 <html>，跟着一起变。
+ * 组件里只用这些名字，不要再现场写 color-mix / rgb()：styleguard.test.ts 会拦下。
+ *
+ * - subtle-foreground：比 muted-foreground 再弱一档的说明字、计数、占位
+ * - border-hairline < border < border-strong：边线三档（见 managerTokens.ts）
+ * - primary-soft / destructive-soft：成功 / 出错的浅底
+ * - hover-surface：列表行悬停底（与 bg-muted/50 同值）
+ * - surface-veil(-strong)：压在立绘 / 背景图上的半透明底，保证字的对比度
+ * - scrim：弹窗遮罩；shadow-dialog / shadow-shell：对话框 / 管理页外壳的投影 */
+:root {
+  --subtle-foreground: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
+  --border-hairline: color-mix(in srgb, var(--border) 50%, transparent);
+  --border-strong: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+  --primary-soft: color-mix(in srgb, var(--primary) 8%, transparent);
+  --destructive-soft: color-mix(in srgb, var(--destructive) 12%, transparent);
+  --hover-surface: color-mix(in srgb, var(--muted) 50%, transparent);
+  --surface-veil: color-mix(in srgb, var(--background) 72%, transparent);
+  --surface-veil-strong: color-mix(in srgb, var(--background) 88%, transparent);
+  --scrim: rgb(0 0 0 / 0.5);
+  --shadow-dialog: 0 12px 40px rgb(0 0 0 / 0.5);
+  --shadow-shell: 0 24px 80px rgb(0 0 0 / 0.6);
 }
 
 @layer base {
@@ -195,7 +250,7 @@
        在详情区左缘留一道灰边。 */
     .mgr-split > [data-slot="manager-list"][data-open="true"] {
       transform: none;
-      box-shadow: 0 12px 48px rgb(0 0 0 / 0.5);
+      box-shadow: var(--shadow-dialog);
     }
     .mgr-split > [data-slot="manager-detail"] {
       flex: 1 1 auto;
@@ -222,10 +277,10 @@
     z-index: 31;
     width: min(86vw, 320px);
     padding: 0.5rem 0.875rem calc(0.5rem + var(--safe-bottom));
-    border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    border-top: 1px solid var(--border-hairline);
     background: var(--background);
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: var(--text-xs);
     text-align: right;
   }
 
@@ -241,7 +296,7 @@
   height: 3px;
   overflow: hidden;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--border) 70%, transparent);
+  background: var(--border-hairline);
 }
 .cm-progress-bar {
   width: 32%;

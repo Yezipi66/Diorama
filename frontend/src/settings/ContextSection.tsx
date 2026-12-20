@@ -133,7 +133,7 @@ export function ContextSection({
             onChange={(event) => setWindowDraft(event.target.value)}
             aria-describedby="context-window-hint"
           />
-          <p id="context-window-hint" className="text-[11px] text-muted-foreground">
+          <p id="context-window-hint" className="text-caption text-muted-foreground">
             该角色保留的自身发言条数。0 表示不留历史。长期不发言时逐级下降：每静默 20 个用户回合减 1 条，最低 1 条。
           </p>
         </li>
@@ -151,7 +151,7 @@ export function ContextSection({
             onChange={(event) => setMultiplierDraft(event.target.value)}
             aria-describedby="context-multiplier-hint"
           />
-          <p id="context-multiplier-hint" className="text-[11px] text-muted-foreground">
+          <p id="context-multiplier-hint" className="text-caption text-muted-foreground">
             前两个上限按用户回合计算，用户回合本身不决定发送量：20 个用户回合，在用户与一个角色在场时对应 40 条记录，在一个角色回合有 16 条发言时对应 320 条。消息上限倍数决定实际发送量的上限。该值须为不小于 1 的整数；0 不予保存。
           </p>
         </li>
@@ -166,7 +166,7 @@ export function ContextSection({
       {problem ? (
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>{problem}</span>
@@ -193,7 +193,7 @@ export function ContextSection({
       {error ? (
         <p
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>{error}</span>

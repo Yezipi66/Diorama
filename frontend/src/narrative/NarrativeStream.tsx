@@ -398,7 +398,7 @@ export function NarrativeStream({
           data-slot="world-background"
           className="pointer-events-none absolute inset-0 -z-10"
           style={{
-            backgroundImage: `linear-gradient(color-mix(in srgb, var(--background) 78%, transparent), color-mix(in srgb, var(--background) 88%, transparent)), url(${background})`,
+            backgroundImage: `linear-gradient(var(--surface-veil), var(--surface-veil-strong)), url(${background})`,
             backgroundSize: "cover",
             backgroundPosition: "center",
           }}
@@ -489,7 +489,7 @@ export function NarrativeStream({
             ) : (
               <div
                 key={note.id}
-                className={`w-full max-w-[680px] text-center font-serif text-[11px] italic text-muted-foreground py-1 select-none ${
+                className={`w-full max-w-[680px] text-center font-serif text-caption italic text-muted-foreground py-1 select-none ${
                   note.text.startsWith(WORLD_CHANGED_PREFIX) ? "dio-enter text-primary/80" : ""
                 }`}
               >
@@ -507,7 +507,7 @@ export function NarrativeStream({
               <span>
                 {note.characterName} · {note.description}
               </span>
-              <span className="ml-auto not-italic text-[10px]">
+              <span className="ml-auto not-italic text-micro">
                 {new Date(note.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
               </span>
             </div>
@@ -788,10 +788,10 @@ function SettlingNote({ text }: { text: string }) {
     <div
       role="status"
       data-testid="settling-note"
-      className="w-full max-w-[680px] flex items-center justify-center gap-2 py-1 font-serif text-[11px] italic text-muted-foreground select-none"
+      className="w-full max-w-[680px] flex items-center justify-center gap-2 py-1 font-serif text-caption italic text-muted-foreground select-none"
     >
       <span className="dio-shimmer-text">{text}</span>
-      <span className="not-italic tabular-nums text-[10px] opacity-70">{formatElapsed(seconds)}</span>
+      <span className="not-italic tabular-nums text-micro opacity-70">{formatElapsed(seconds)}</span>
     </div>
   );
 }

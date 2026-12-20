@@ -389,33 +389,33 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--foreground)" }}
     >
       <div className="cm-row">
-        <span style={{ fontSize: 13, fontWeight: 600 }}>角色卡提案</span>
+        <span style={{ fontSize: "var(--text-body)", fontWeight: 600 }}>角色卡提案</span>
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
           <button
             className="cm-btn"
-            style={{ padding: "3px 10px", fontSize: 11 }}
+            style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
             disabled={loading || busy}
             onClick={() => void refresh()}
           >
             刷新
           </button>
           {onClose && (
-            <button className="cm-btn" style={{ padding: "3px 10px", fontSize: 11 }} onClick={onClose}>
+            <button className="cm-btn" style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }} onClick={onClose}>
               关闭
             </button>
           )}
         </span>
       </div>
 
-      {notice && <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--primary)" }}>{notice}</div>}
-      {error && errorFor === null ? <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--destructive)" }}>{error}</div> : null}
+      {notice && <div style={{ padding: "8px 14px", fontSize: "var(--text-caption)", color: "var(--primary)" }}>{notice}</div>}
+      {error && errorFor === null ? <div style={{ padding: "8px 14px", fontSize: "var(--text-caption)", color: "var(--destructive)" }}>{error}</div> : null}
 
       {/* 草稿箱：拒绝过的卡没有销毁，用户得能看见它们、把其中一张放回审批。 */}
-      <div className="cm-row" style={{ borderTop: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
-        <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>草稿箱</span>
+      <div className="cm-row" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+        <span style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>草稿箱</span>
         <button
           className="cm-btn"
-          style={{ marginLeft: "auto", padding: "3px 10px", fontSize: 11 }}
+          style={{ marginLeft: "auto", padding: "3px 10px", fontSize: "var(--text-caption)" }}
           disabled={draftsLoading || draftsBusy}
           onClick={toggleDrafts}
         >
@@ -425,19 +425,19 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       {draftsOpen && (
         <div style={{ padding: "4px 14px 10px" }}>
           {draftsLoading ? (
-            <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>加载中…</div>
+            <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>加载中…</div>
           ) : drafts.length === 0 ? (
-            <div style={{ fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>草稿箱是空的</div>
+            <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>草稿箱是空的</div>
           ) : (
             drafts.map((d) => (
               <div key={d.proposal_id} className="cm-row" style={{ padding: "6px 0" }}>
                 <div style={{ flex: 1, minWidth: 140 }}>
-                  <div style={{ fontSize: 12 }}>{d.card?.core?.name || "（无卡体）"}</div>
-                  <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>{d.intent}</div>
+                  <div style={{ fontSize: "var(--text-xs)" }}>{d.card?.core?.name || "（无卡体）"}</div>
+                  <div style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>{d.intent}</div>
                 </div>
                 <button
                   className="cm-btn"
-                  style={{ padding: "3px 10px", fontSize: 11 }}
+                  style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                   disabled={draftsBusy}
                   onClick={() => void restoreDraft(d.proposal_id)}
                 >
@@ -450,9 +450,9 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       )}
 
       {loading ? (
-        <div style={{ padding: "12px 14px", fontSize: 12, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>加载中…</div>
+        <div style={{ padding: "12px 14px", fontSize: "var(--text-xs)", color: "var(--subtle-foreground)" }}>加载中…</div>
       ) : proposals.length === 0 ? (
-        <div style={{ padding: "12px 14px", fontSize: 12, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>暂无待审批提案</div>
+        <div style={{ padding: "12px 14px", fontSize: "var(--text-xs)", color: "var(--subtle-foreground)" }}>暂无待审批提案</div>
       ) : (
         proposals.map((p) => {
           const expanded = viewingId === p.proposal_id;
@@ -462,17 +462,17 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
           const body: CharacterCardData = { ...p.card, character_id: `proposal-${p.proposal_id}` };
           const values = cardValues[p.proposal_id];
           return (
-            <div key={p.proposal_id} style={{ borderTop: "1px solid color-mix(in srgb, var(--border) 50%, transparent)" }}>
+            <div key={p.proposal_id} style={{ borderTop: "1px solid var(--border-hairline)" }}>
               <div className="cm-row" style={{ flexWrap: "wrap" }}>
                 <div style={{ flex: 1, minWidth: 160 }}>
-                  <div style={{ fontSize: 13, fontWeight: 500 }}>{p.card?.core?.name || (isDraft ? "（未命名）" : "（无卡体）")}</div>
-                  <div style={{ fontSize: 11, color: "var(--muted-foreground)", marginTop: 2 }}>{p.intent}</div>
-                  <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", marginTop: 2 }}>
+                  <div style={{ fontSize: "var(--text-body)", fontWeight: 500 }}>{p.card?.core?.name || (isDraft ? "（未命名）" : "（无卡体）")}</div>
+                  <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginTop: 2 }}>{p.intent}</div>
+                  <div style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", marginTop: 2 }}>
                     重要等级：{IMPORTANCE_LABELS[p.importance] ?? p.importance} · 来源：{CALLER_LABELS[p.caller] ?? p.caller}
                   </div>
                   {/* 保存前要先看见它会落在哪；空位置不画，不把「不知道」写成地点。 */}
                   {p.position && p.position.realm && p.position.zone && p.position.scene ? (
-                    <div style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)", marginTop: 2 }}>
+                    <div style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", marginTop: 2 }}>
                       位置：{p.position.realm}/{p.position.zone}/{p.position.scene}
                     </div>
                   ) : null}
@@ -484,10 +484,10 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                           对话框，同一套四行输入，预填好）与「拒绝」。「生成」是审阅之后
                           那一步的快捷方式：不打算改就不必先打开对话框。
                           没有「同意」——花钱的动作只有一个，就是「生成」。 */}
-                      <span style={{ fontSize: 10, color: "var(--primary)" }}>草稿</span>
+                      <span style={{ fontSize: "var(--text-micro)", color: "var(--primary)" }}>草稿</span>
                       <button
                         className="cm-btn"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => onReviewDraft(p)}
                       >
@@ -495,7 +495,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       </button>
                       <button
                         className="cm-btn-accent"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => void generate(p.proposal_id)}
                       >
@@ -503,7 +503,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       </button>
                       <button
                         className="cm-btn-danger"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => void act(p, "reject")}
                       >
@@ -514,7 +514,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                     <>
                       <button
                         className="cm-btn"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         onClick={() => void toggleView(p)}
                       >
                         {expanded ? "收起" : "查看"}
@@ -524,7 +524,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                         //  失败时后端不写盘，机械结果原样保留，可以重试也可以人工改。
                         <button
                           className="cm-btn"
-                          style={{ padding: "3px 10px", fontSize: 11 }}
+                          style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                           disabled={busy}
                           onClick={() => void refine(p.proposal_id)}
                         >
@@ -533,13 +533,13 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       )}
                       {p.caller === "director" && (
                         //  生效时机要说在前面：这条保存会连带重启对话。
-                        <span style={{ fontSize: 10, color: "var(--muted-foreground)" }}>
+                        <span style={{ fontSize: "var(--text-micro)", color: "var(--muted-foreground)" }}>
                           导演提案：保存后自动导入本世界
                         </span>
                       )}
                       <button
                         className="cm-btn-accent"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => void act(p, "approve")}
                       >
@@ -547,7 +547,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       </button>
                       <button
                         className="cm-btn-danger"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => void act(p, "reject")}
                       >
@@ -561,7 +561,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                   失败原因也贴在这里，不让人去面板顶上找。 */}
               <WaitDialog open={busyId === p.proposal_id} label={busyLabel} onCancel={cancelFill} />
               {errorFor === p.proposal_id && error ? (
-                <div role="alert" style={{ padding: "0 14px 8px", fontSize: 11, color: "var(--destructive)" }}>
+                <div role="alert" style={{ padding: "0 14px 8px", fontSize: "var(--text-caption)", color: "var(--destructive)" }}>
                   {explainGenerationError(error)}
                 </div>
               ) : null}
@@ -585,16 +585,16 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       />
                     ))}
                   {rawLoadingId === p.proposal_id ? (
-                    <div style={{ padding: "6px 0", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>读取原图…</div>
+                    <div style={{ padding: "6px 0", fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>读取原图…</div>
                   ) : rawById[p.proposal_id] ? (
                     <div
                       className="cm-row"
                       style={{ padding: "6px 0", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                     >
-                      <span style={{ fontSize: 11, color: "var(--muted-foreground)", minWidth: 84 }}>立绘 / 头像</span>
+                      <span style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", minWidth: 84 }}>立绘 / 头像</span>
                       <button
                         className="cm-btn"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => setEditor({ proposalId: p.proposal_id, square: false })}
                       >
@@ -602,21 +602,21 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       </button>
                       <button
                         className="cm-btn"
-                        style={{ padding: "3px 10px", fontSize: 11 }}
+                        style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
                         disabled={busy}
                         onClick={() => setEditor({ proposalId: p.proposal_id, square: true })}
                       >
                         裁剪头像
                       </button>
                       {cropsById[p.proposal_id]?.portraitCrop && (
-                        <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>立绘已裁</span>
+                        <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>立绘已裁</span>
                       )}
                       {cropsById[p.proposal_id]?.avatarCrop && (
-                        <span style={{ fontSize: 10, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>头像已裁</span>
+                        <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>头像已裁</span>
                       )}
                     </div>
                   ) : (
-                    <div style={{ padding: "6px 0", fontSize: 11, color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)" }}>
+                    <div style={{ padding: "6px 0", fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
                       {rawById[p.proposal_id] === "" ? "无原图（纯文本提案）" : null}
                     </div>
                   )}

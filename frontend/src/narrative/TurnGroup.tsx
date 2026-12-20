@@ -97,7 +97,7 @@ export function TurnGroup({
       <div className="absolute left-0 top-0.5 bottom-0.5 w-0.5 rounded-sm bg-border" />
 
       {sceneAtStart ? (
-        <div className="text-[10px] text-muted-foreground mb-2">{sceneAtStart}</div>
+        <div className="text-micro text-muted-foreground mb-2">{sceneAtStart}</div>
       ) : null}
 
       {sceneShiftAtStart ? (
@@ -213,7 +213,7 @@ function MessageShell({
             actions.onToggleSelect(message);
           }
         }}
-        className={`dio-message dio-press-surface -mx-2 flex cursor-pointer gap-2 rounded-md px-2 py-1 ${isSelected ? "bg-primary/10" : ""}`}
+        className={`dio-message dio-press-surface -mx-2 flex cursor-pointer gap-2 rounded-md px-2 py-1 ${isSelected ? "bg-primary-soft" : ""}`}
       >
         <SelectMark selected={isSelected} />
         <div className="min-w-0 flex-1">{children}</div>

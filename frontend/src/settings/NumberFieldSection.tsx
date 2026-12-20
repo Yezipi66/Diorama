@@ -220,9 +220,9 @@ export function NumberFieldSection({
                   aria-invalid={problem !== null}
                 />
               )}
-              <p className="text-[11px] text-muted-foreground">{field.hint}</p>
+              <p className="text-caption text-muted-foreground">{field.hint}</p>
               {problem ? (
-                <p role="alert" className="flex items-start gap-1.5 text-[11px] text-destructive">
+                <p role="alert" className="flex items-start gap-1.5 text-caption text-destructive">
                   <AlertTriangle className="mt-0.5 size-3 shrink-0" />
                   <span>{problem}</span>
                 </p>
@@ -245,7 +245,7 @@ export function NumberFieldSection({
         {dirty && problems.length === 0 ? (
           <span className="text-xs text-muted-foreground">还没保存</span>
         ) : null}
-        <span className="ml-auto text-[11px] text-muted-foreground">{APPLIES_NEXT_HINT}</span>
+        <span className="ml-auto text-caption text-muted-foreground">{APPLIES_NEXT_HINT}</span>
       </div>
 
       {error ? (

@@ -362,7 +362,7 @@ export function ThreeColumn({
             */}
             <div
               data-slot={`phone-${openSheet}-scrim`}
-              className="absolute inset-0 bg-black/40"
+              className="absolute inset-0 bg-scrim"
               onClick={() => setSheet(null)}
             />
             <aside

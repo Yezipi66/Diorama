@@ -13,7 +13,7 @@ import { PHONE_BREAKPOINT } from "./ThreeColumn";
  * 的话键盘弹起时面板不缩，下半截（保存按钮、正在编辑的字段）被键盘盖住。
  */
 const BACKDROP: CSSProperties = {
-  background: "rgb(0 0 0 / 0.5)",
+  background: "var(--scrim)",
   paddingTop: "var(--safe-top)",
   paddingLeft: "var(--safe-left)",
   paddingRight: "var(--safe-right)",
@@ -25,8 +25,8 @@ const PANEL: CSSProperties = {
   width: "min(1180px, calc(100% - 1rem))",
   height: "min(860px, calc(100% - 1rem))",
   background: "var(--background)",
-  border: "1px solid rgba(255,255,255,0.08)",
-  boxShadow: "0 24px 80px rgb(0 0 0 / 0.6)",
+  border: "1px solid var(--border)",
+  boxShadow: "var(--shadow-shell)",
 };
 
 const PANEL_PHONE: CSSProperties = {

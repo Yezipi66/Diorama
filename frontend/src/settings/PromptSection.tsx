@@ -127,7 +127,7 @@ export function PromptSection({
               <details
                 key={lane}
                 data-testid={`prompt-group-${lane}`}
-                className="rounded-md border border-border/60"
+                className="rounded-md border border-border-hairline"
               >
                 <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">
                   {label}
@@ -136,7 +136,7 @@ export function PromptSection({
                     {changed > 0 ? `，已改写 ${changed} 条` : ""}
                   </span>
                 </summary>
-                <ul className="grid gap-2 border-t border-border/60 px-3 py-3">
+                <ul className="grid gap-2 border-t border-border-hairline px-3 py-3">
                   {group.map((template) => (
                     // key 带上 source：保存 / 恢复之后 source 会变，条目重新挂载，
                     // 编辑框回到「盘上现在这一版」—— 不会把上一次的草稿留在界面上。
@@ -213,7 +213,7 @@ function PromptEditor({
     // 每条模板再折一层：编辑框自带滚动，手机上两三个展开的编辑框就占满一屏，
     // 手指落在编辑框里只滚编辑框，页面翻不到后面的模板。收起时只剩标题一行。
     <details
-      className="group rounded-md border border-border/40"
+      className="group rounded-md border border-border-hairline"
       data-testid={`prompt-${template.id}`}
     >
       <summary className="flex cursor-pointer select-none flex-wrap items-center gap-2 px-2 py-2">
@@ -223,8 +223,8 @@ function PromptEditor({
         <span
           className={
             overridden
-              ? "rounded border px-1.5 py-0.5 text-[10px] text-foreground"
-              : "rounded border border-dashed px-1.5 py-0.5 text-[10px] text-muted-foreground"
+              ? "rounded border px-1.5 py-0.5 text-micro text-foreground"
+              : "rounded border border-dashed px-1.5 py-0.5 text-micro text-muted-foreground"
           }
         >
           {overridden ? "已修改" : "默认"}
@@ -232,15 +232,15 @@ function PromptEditor({
         {overridden ? (
           // 指纹 = 改写文本的短 SHA-256。两段记忆是在哪一版改写下写出来的，
           // 就靠它区分 —— 所以它要显示出来，而不是只存在后端。
-          <code className="text-[10px] text-muted-foreground">
+          <code className="text-micro text-muted-foreground">
             {template.source.replace(/^override:/, "")}
           </code>
         ) : null}
         {dirty ? (
-          <span className="text-[10px] text-muted-foreground">未保存</span>
+          <span className="text-micro text-muted-foreground">未保存</span>
         ) : null}
       </summary>
-      <div className="grid gap-2 border-t border-border/40 px-2 py-2">
+      <div className="grid gap-2 border-t border-border-hairline px-2 py-2">
         <div className="flex items-center justify-end gap-1.5">
           <Button
             type="button"
@@ -264,7 +264,7 @@ function PromptEditor({
         </div>
 
         {showBuiltin ? (
-          <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px] leading-relaxed whitespace-pre-wrap">
+          <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-3 text-caption leading-relaxed whitespace-pre-wrap">
             {template.builtin}
           </pre>
         ) : null}
@@ -273,14 +273,14 @@ function PromptEditor({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           spellCheck={false}
-          className="max-h-[40dvh] min-h-32 overscroll-auto font-mono text-[11px] sm:max-h-72"
+          className="max-h-[40dvh] min-h-32 overscroll-auto font-mono text-caption sm:max-h-72"
           aria-label={`编辑「${template.title}」的提示词`}
         />
 
         {blank && dirty ? (
           <p
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
+            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-caption"
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
             <span>内容为空。保存后将使用默认提示词。</span>
@@ -290,7 +290,7 @@ function PromptEditor({
         {dropped.length > 0 ? (
           <p
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px]"
+            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive-soft px-3 py-2 text-caption"
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
             <span>
@@ -303,7 +303,7 @@ function PromptEditor({
         {misspelled.length > 0 ? (
           <p
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[11px]"
+            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-caption"
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
             <span>
@@ -321,8 +321,8 @@ function PromptEditor({
                 key={`${issue.severity}-${index}`}
                 className={
                   issue.severity === "high"
-                    ? "text-[11px] text-destructive"
-                    : "text-[11px] text-warning"
+                    ? "text-caption text-destructive"
+                    : "text-caption text-warning"
                 }
               >
                 {issue.severity === "high" ? "高风险：" : "提示："}
@@ -342,7 +342,7 @@ function PromptEditor({
             {saving ? "保存中…" : "保存"}
           </Button>
           {dirty ? (
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-caption text-muted-foreground">
               有未保存的修改
             </span>
           ) : null}

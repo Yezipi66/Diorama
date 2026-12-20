@@ -149,7 +149,7 @@ export function ExpressionManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1600] flex items-center justify-center bg-black/55 p-3"
+      className="fixed inset-0 z-[1600] flex items-center justify-center bg-scrim p-3"
       role="dialog"
       aria-modal="true"
       aria-label="表情管理"
@@ -161,7 +161,7 @@ export function ExpressionManagerModal({
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold">表情管理</h2>
-            <p className="truncate text-[11px] text-muted-foreground">
+            <p className="truncate text-caption text-muted-foreground">
               {name || characterId} · 已指定 {assignedCount} / 28 种情绪
             </p>
           </div>
@@ -193,12 +193,12 @@ export function ExpressionManagerModal({
             >
               添加表情图片
             </label>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-caption text-muted-foreground">
               支持 PNG / APNG / GIF / WebP；一张图可勾选多个情绪。
             </span>
           </div>
 
-          <p className="mb-3 rounded-md bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground">
+          <p className="mb-3 rounded-md bg-muted/50 px-3 py-2 text-caption text-muted-foreground">
             未指定的情绪使用「平静」的图；「平静」也未指定时使用默认头像。情绪正文仍保留模型写出的补充文字，
             只有冒号前的标准标签决定图片。一张都不配时与以前完全相同。
           </p>
@@ -227,7 +227,7 @@ export function ExpressionManagerModal({
                         <button
                           type="button"
                           onClick={() => removeGroup(group.id)}
-                          className="shrink-0 rounded px-2 py-0.5 text-[11px] text-destructive hover:bg-destructive/10"
+                          className="shrink-0 rounded px-2 py-0.5 text-caption text-destructive hover:bg-destructive-soft"
                         >
                           移除
                         </button>
@@ -238,7 +238,7 @@ export function ExpressionManagerModal({
                           return (
                             <label
                               key={expression.label}
-                              className="flex cursor-pointer items-center gap-1.5 text-[11px]"
+                              className="flex cursor-pointer items-center gap-1.5 text-caption"
                               title={expression.label}
                             >
                               <input

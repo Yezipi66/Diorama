@@ -50,7 +50,7 @@ export function AppearanceSection() {
                   prefs.theme === option.value ? "var(--primary)" : "var(--border)",
                 background:
                   prefs.theme === option.value
-                    ? "color-mix(in srgb, var(--secondary) 90%, transparent)"
+                    ? "var(--secondary)"
                     : "transparent",
                 color:
                   prefs.theme === option.value
@@ -62,12 +62,12 @@ export function AppearanceSection() {
             </button>
           ))}
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           浅色与深色共用同一套界面配色；选择跟随系统时由设备外观决定。改动立即生效。
         </p>
       </div>
 
-      <h3 className="border-t border-border/60 pt-4 font-serif text-sm font-semibold">详情区立绘</h3>
+      <h3 className="border-t border-border-hairline pt-4 font-serif text-sm font-semibold">详情区立绘</h3>
 
       <label className="flex items-start gap-2.5 rounded-md border p-3">
         <input
@@ -104,7 +104,7 @@ export function AppearanceSection() {
           onChange={(event) => update({ detailPortraitFade: Number(event.target.value) })}
           className="w-full accent-primary"
         />
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           数值表示立绘从右边多宽的范围开始向左淡出。100 表示不渐隐。
         </p>
       </div>
@@ -128,7 +128,7 @@ export function AppearanceSection() {
           onChange={(event) => update({ detailPortraitOpacity: Number(event.target.value) })}
           className="w-full accent-primary"
         />
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           数值表示立绘的不透明程度，100 为完全不透明。
         </p>
       </div>

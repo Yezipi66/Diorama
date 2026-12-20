@@ -23,7 +23,7 @@ export function PendingLines({ count, testId = "pending-line" }: PendingLinesPro
         <div
           key={i}
           data-testid={testId}
-          className="flex items-center gap-2.5 rounded-md border border-border/60 bg-background/60 px-3 py-2.5"
+          className="flex items-center gap-2.5 rounded-md border border-border-hairline bg-background/60 px-3 py-2.5"
         >
           <Loader2
             className="size-4 shrink-0 animate-spin text-muted-foreground"
@@ -37,7 +37,7 @@ export function PendingLines({ count, testId = "pending-line" }: PendingLinesPro
           />
         </div>
       ))}
-      <p className="px-1 text-right text-[11px] tabular-nums text-muted-foreground">{formatElapsed(seconds)}</p>
+      <p className="px-1 text-right text-caption tabular-nums text-muted-foreground">{formatElapsed(seconds)}</p>
     </div>
   );
 }

@@ -91,7 +91,7 @@ export function ImageReplaySection({
           <option value="user">按用户回合</option>
           <option value="character">按角色回合</option>
         </select>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           按用户回合：从最近几条玩家发言算起，与角色是否开口无关。按角色回合：从该角色自己最近几次开口算起。
         </p>
       </div>
@@ -110,7 +110,7 @@ export function ImageReplaySection({
             className="h-8 w-24 text-xs"
           />
         </div>
-        <p className="pb-1 text-[11px] text-muted-foreground">
+        <p className="pb-1 text-caption text-muted-foreground">
           0 表示只带当前这一回合。
         </p>
       </div>

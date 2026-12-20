@@ -49,20 +49,20 @@ export function SessionListColumn({
       data-testid="session-list-column"
     >
       {loading ? (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">正在读取世界列表…</p>
+        <p className="text-caption leading-relaxed text-muted-foreground">正在读取世界列表…</p>
       ) : error ? (
         <div className="flex flex-col items-start gap-2">
-          <p className="text-[11px] leading-relaxed text-destructive">
+          <p className="text-caption leading-relaxed text-destructive">
             读取世界列表失败：{error}
           </p>
           {onRetry ? (
-            <button type="button" className="cm-btn" style={{ padding: "3px 10px", fontSize: 11 }} onClick={onRetry}>
+            <button type="button" className="cm-btn" style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }} onClick={onRetry}>
               重新读取
             </button>
           ) : null}
         </div>
       ) : sessions.length === 0 ? (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">还没有任何世界。</p>
+        <p className="text-caption leading-relaxed text-muted-foreground">还没有任何世界。</p>
       ) : (
         <ul className="flex flex-col gap-1">
           {sessions.map((session) => {
@@ -78,11 +78,11 @@ export function SessionListColumn({
                   data-selected={isSelected}
                   onClick={() => onSelect?.(session.session_id)}
                   className={`w-full rounded-md px-2 py-1.5 text-left transition-colors ${
-                    isSelected ? "bg-muted/60" : "hover:bg-muted/30"
+                    isSelected ? "bg-muted/60" : "hover:bg-hover-surface"
                   }`}
                 >
                   <RowTitle title={session.title} isCurrent={isCurrent} />
-                  <span className="mt-0.5 block text-[10px] leading-relaxed text-muted-foreground">
+                  <span className="mt-0.5 block text-micro leading-relaxed text-muted-foreground">
                     {meta}
                   </span>
                 </button>
@@ -98,9 +98,9 @@ export function SessionListColumn({
 function RowTitle({ title, isCurrent }: { title: string; isCurrent: boolean }) {
   return (
     <span className="flex items-center gap-1.5">
-      <span className="truncate font-serif text-[13px]">{title}</span>
+      <span className="truncate font-serif text-body">{title}</span>
       {isCurrent ? (
-        <span className="shrink-0 rounded-full border px-1.5 text-[9px] text-muted-foreground">
+        <span className="shrink-0 rounded-full border px-1.5 text-micro text-muted-foreground">
           当前
         </span>
       ) : null}

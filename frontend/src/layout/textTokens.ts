@@ -6,6 +6,6 @@
  * 两种角色 —— 节标题（14px 小标签）与正文（12px）；再往下就用明暗，不用
  * 更小的字：11px 以下的中文在侧栏里读不清。
  *
- * 需要正文尺寸的地方引这个常量，不要各写 `text-[12px]`。
+ * 需要正文尺寸的地方引这个常量，不要各写 `text-xs`。
  */
-export const CONTENT_TEXT = "text-[12px]";
+export const CONTENT_TEXT = "text-xs";

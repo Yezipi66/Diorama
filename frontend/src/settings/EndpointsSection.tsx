@@ -395,7 +395,7 @@ export function LaneModelPicker({
             const name = card.name || card.base_url || "未命名端点";
             return (
               <div key={card.id} role="group" aria-label={name} className="py-0.5">
-                <p className="truncate px-2 pb-1 pt-1.5 text-[10px] text-muted-foreground">
+                <p className="truncate px-2 pb-1 pt-1.5 text-micro text-muted-foreground">
                   {name}
                 </p>
                 {card.models.length > 0 ? (
@@ -745,11 +745,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
               <div
                 key={card.id}
                 data-testid={`endpoint-card-${index}`}
-                className="space-y-2 rounded-lg border border-border/60 p-3"
+                className="space-y-2 rounded-lg border border-border-hairline p-3"
               >
                 {card.expanded ? (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted-foreground">端点 {index + 1}</span>
+                    <span className="text-caption text-muted-foreground">端点 {index + 1}</span>
                     <Button
                       type="button"
                       size="sm"
@@ -765,11 +765,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium">
                         {card.name || "未命名端点"}
-                        <span className="ml-2 text-[10px] font-normal text-muted-foreground">
+                        <span className="ml-2 text-micro font-normal text-muted-foreground">
                           {card.base_url || "未填接口地址"}
                         </span>
                       </p>
-                      <p className="mt-0.5 text-[10px] text-muted-foreground">
+                      <p className="mt-0.5 text-micro text-muted-foreground">
                         {kindLabel(card.kind)} · {keyText}
                         {bound.length > 0 ? ` · 已绑定：${bound.join("、")}` : " · 未绑定通道"}
                       </p>
@@ -793,7 +793,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         `lg:` 才合成一行。 */}
                     <div className="grid grid-cols-2 items-end gap-2 lg:grid-cols-[10rem_8.5rem_minmax(0,1fr)]">
                       <div className="min-w-0 space-y-1">
-                        <Label className="text-[10px] text-muted-foreground">名称</Label>
+                        <Label className="text-micro text-muted-foreground">名称</Label>
                         <Input
                           aria-label={`端点 ${index + 1} 名称`}
                           value={card.name}
@@ -803,7 +803,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         />
                       </div>
                       <div className="min-w-0 space-y-1">
-                        <Label className="text-[10px] text-muted-foreground">类型</Label>
+                        <Label className="text-micro text-muted-foreground">类型</Label>
                         <select
                           aria-label={`端点 ${index + 1} 类型`}
                           value={card.kind}
@@ -818,7 +818,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         </select>
                       </div>
                       <div className="col-span-2 min-w-0 space-y-1 lg:col-span-1">
-                        <Label className="text-[10px] text-muted-foreground">接口地址</Label>
+                        <Label className="text-micro text-muted-foreground">接口地址</Label>
                         <Input
                           aria-label={`端点 ${index + 1} 接口地址`}
                           value={card.base_url}
@@ -834,7 +834,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
                     <div className="flex items-end gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
-                        <Label className="text-[10px] text-muted-foreground">密钥</Label>
+                        <Label className="text-micro text-muted-foreground">密钥</Label>
                         <div className="flex items-center gap-1">
                           <Input
                             aria-label={`端点 ${index + 1} 密钥`}
@@ -893,11 +893,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     </div>
 
                     <div className="flex items-center justify-between gap-3">
-                      <p className="text-[11px] text-muted-foreground" role="status">
+                      <p className="text-caption text-muted-foreground" role="status">
                         {probeSummary(card)}
                       </p>
                       {card.key_set || card.api_key !== "" || card.clearKey ? (
-                        <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <label className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
                           <input
                             type="checkbox"
                             aria-label={`端点 ${index + 1} 清除密钥`}
@@ -911,7 +911,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     </div>
 
                     {models.length > 0 ? (
-                      <p className="text-[11px] text-muted-foreground">{models.join("、")}</p>
+                      <p className="text-caption text-muted-foreground">{models.join("、")}</p>
                     ) : null}
                   </>
                 ) : null}
@@ -921,24 +921,24 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         </div>
       )}
 
-      <div className="space-y-3 rounded-lg border border-border/60 p-3">
+      <div className="space-y-3 rounded-lg border border-border-hairline p-3">
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" aria-label="对话流式输出" checked={chatOptions.streaming}
             onChange={(e) => { setChatOptions((p) => ({ ...p, streaming: e.target.checked })); setDirty(true); }}
             className="size-3.5 accent-primary" />
           <span>对话流式输出</span>
-          <span className="text-[11px] text-muted-foreground">边生成边显示；不支持时退回完整回复</span>
+          <span className="text-caption text-muted-foreground">边生成边显示；不支持时退回完整回复</span>
         </label>
         <div className="grid grid-cols-3 gap-2">
           {([["conversationTemperature", "temperature", "温度"], ["conversationTopP", "top_p", "Top P"], ["conversationMaxTokens", "max_tokens", "最大输出"]] as const).map(([id, key, label]) => (
             <div key={id} className="min-w-0 space-y-1">
-              <Label htmlFor={id} className="text-[10px] text-muted-foreground">{label}</Label>
+              <Label htmlFor={id} className="text-micro text-muted-foreground">{label}</Label>
               <Input id={id} aria-label={`对话${label}`} inputMode="decimal" placeholder="默认" value={chatOptions[key]}
                 onChange={(e) => { setChatOptions((p) => ({ ...p, [key]: e.target.value })); setDirty(true); }} className="h-8 text-xs" />
             </div>
           ))}
         </div>
-        <p className="text-[11px] text-muted-foreground">温度、Top P、最大输出留空就不发送，保留服务商默认。</p>
+        <p className="text-caption text-muted-foreground">温度、Top P、最大输出留空就不发送，保留服务商默认。</p>
       </div>
 
       {lanes === null ? null : (
@@ -963,13 +963,13 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
               // 手机竖屏放不下一行五格：端点被截成半个字、模型名缩成小方块。
               // 窄屏改成「路名独占一行做标题，字段两两一行」；`sm:` 起恢复单行网格。
               const rowClass = lane.thinking
-                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border/60 p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]"
-                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border/60 p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]";
+                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]"
+                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]";
               return (
                 <div key={lane.id} className={rowClass}>
                   <div className="col-span-2 pb-1 text-xs text-muted-foreground sm:col-span-1">{lane.label}</div>
                   <div className="min-w-0 space-y-1">
-                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">端点</Label>
+                    <Label className="whitespace-nowrap text-micro text-muted-foreground">端点</Label>
                     <select
                       aria-label={`${lane.label}端点`}
                       value={draft.endpointId}
@@ -989,7 +989,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     </select>
                   </div>
                   <div className="min-w-0 space-y-1">
-                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">模型名</Label>
+                    <Label className="whitespace-nowrap text-micro text-muted-foreground">模型名</Label>
                     <div className="flex items-center gap-1">
                       <Input
                         id={`lane-model-${lane.id}`}
@@ -1022,7 +1022,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     </div>
                   </div>
                   <div className="min-w-0 space-y-1">
-                    <Label className="whitespace-nowrap text-[10px] text-muted-foreground">超时（秒）</Label>
+                    <Label className="whitespace-nowrap text-micro text-muted-foreground">超时（秒）</Label>
                     <Input
                       aria-label={`${lane.label}超时`}
                       value={draft.timeout}
@@ -1036,7 +1036,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     <div className="col-span-2 grid grid-cols-3 gap-2 sm:col-span-1">
                       {([["temperature","温度"], ["top_p","Top P"], ["max_tokens","最大输出"]] as const).map(([key,label]) => (
                         <div key={key} className="min-w-0 space-y-1">
-                          <Label className="whitespace-nowrap text-[10px] text-muted-foreground">{label}</Label>
+                          <Label className="whitespace-nowrap text-micro text-muted-foreground">{label}</Label>
                           <Input
                             aria-label={`${lane.label}${label}`}
                             value={draft.sampling[key]}
@@ -1051,7 +1051,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                   ) : null}
                   {lane.thinking ? (
                     <div className="min-w-0 space-y-1">
-                      <Label htmlFor={`routing-${lane.id}-thinking`} className="whitespace-nowrap text-[10px] text-muted-foreground">
+                      <Label htmlFor={`routing-${lane.id}-thinking`} className="whitespace-nowrap text-micro text-muted-foreground">
                         {lane.thinking}
                       </Label>
                       <input
@@ -1070,7 +1070,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                 </div>
               );
             })}
-          <p className="text-[11px] text-muted-foreground">思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
+          <p className="text-caption text-muted-foreground">思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
         </div>
       )}
 
@@ -1114,7 +1114,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         >
           {saving ? "保存中…" : "保存连接配置"}
         </Button>
-        <span className="text-[11px] text-muted-foreground">{APPLIES_NEXT_HINT}</span>
+        <span className="text-caption text-muted-foreground">{APPLIES_NEXT_HINT}</span>
       </div>
     </section>
   );

@@ -75,7 +75,7 @@ describe("场景树只表达结构（不做在场高亮）", () => {
       item(id).querySelector('[data-testid="scene-tree-name"]')!.className;
 
     for (const id of ["人间", "人间/城镇", "人间/城镇/西市", "人间/城镇/西市/驿站旁"]) {
-      expect(nameOf(id)).toContain("text-[12px]");
+      expect(nameOf(id)).toContain("text-xs");
       expect(item(id).getAttribute("data-current")).toBeNull();
       expect(item(id).getAttribute("data-dimmed")).toBeNull();
     }

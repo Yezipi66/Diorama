@@ -40,10 +40,10 @@ export function CommandMenu({
           onClick={() => onPick(c)}
           className={`flex w-full items-baseline gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-accent ${hi ? "bg-accent" : ""}`}
         >
-          <code className="min-w-[4.5rem] font-mono text-[13px] font-medium text-foreground">{c.command}</code>
+          <code className="min-w-[4.5rem] font-mono text-body font-medium text-foreground">{c.command}</code>
           <span className="truncate text-xs text-muted-foreground">{c.summary}</span>
           {showGroup ? (
-            <span className="ml-auto shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
+            <span className="ml-auto shrink-0 rounded border border-border px-1 text-micro text-muted-foreground">
               {c.group}
             </span>
           ) : null}
@@ -73,7 +73,7 @@ export function CommandMenu({
           ))}
         </div>
       ) : (
-        <div className="flex items-center gap-1.5 px-3 pt-1.5 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-1.5 px-3 pt-1.5 text-caption text-muted-foreground">
           <TerminalSquare className="h-3.5 w-3.5" />
           聊天命令
         </div>
@@ -84,7 +84,7 @@ export function CommandMenu({
               <div key={g.group} ref={(el) => {
                 sectionRefs.current[g.group] = el;
               }}>
-                <div className="px-1 pb-0.5 pt-2 text-[11px] text-muted-foreground">{g.group}</div>
+                <div className="px-1 pb-0.5 pt-2 text-caption text-muted-foreground">{g.group}</div>
                 <ul>{g.items.map((c) => row(c, false))}</ul>
               </div>
             ))
@@ -133,7 +133,7 @@ export function ArgPicker({
             return (
               <li key={c.key}>
                 {header ? (
-                  <div className="px-1 pb-0.5 pt-1.5 text-[11px] text-muted-foreground">{header}</div>
+                  <div className="px-1 pb-0.5 pt-1.5 text-caption text-muted-foreground">{header}</div>
                 ) : null}
                 <button
                   type="button"
@@ -152,12 +152,12 @@ export function ArgPicker({
                     )
                   ) : null}
                   <span className="min-w-0">
-                    <span className="block truncate text-[13px] text-foreground">{c.label}</span>
+                    <span className="block truncate text-body text-foreground">{c.label}</span>
                     {c.sub ? (
-                      <span className="block truncate font-mono text-[11px] text-muted-foreground">{c.sub}</span>
+                      <span className="block truncate font-mono text-caption text-muted-foreground">{c.sub}</span>
                     ) : null}
                   </span>
-                  {c.tag ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{c.tag}</span> : null}
+                  {c.tag ? <span className="ml-auto shrink-0 text-caption text-muted-foreground">{c.tag}</span> : null}
                 </button>
               </li>
             );

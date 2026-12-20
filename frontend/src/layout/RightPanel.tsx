@@ -45,7 +45,7 @@ export function RightRailIcon({ pendingCount = 0 }: { pendingCount?: number }) {
   return (
     <div className="flex flex-col items-center gap-1" title="待处理事项">
       <Bell className="size-4 text-muted-foreground" />
-      <span className="text-[10px] tabular-nums text-muted-foreground">
+      <span className="text-micro tabular-nums text-muted-foreground">
         {pendingCount}
       </span>
     </div>
@@ -68,16 +68,16 @@ export function RightPanel({
   return (
     <div data-slot="right-panel-content" className="flex h-full flex-col overflow-y-auto">
       <div className="px-3 py-3">
-        <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+        <div className="mb-2 text-micro font-semibold uppercase tracking-[0.09em] text-subtle-foreground">
           待处理
         </div>
         {empty ? (
           hasSession ? (
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-caption leading-relaxed text-muted-foreground">
               当前没有待处理事项。
             </p>
           ) : (
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-caption leading-relaxed text-muted-foreground">
               未进入世界，暂无待处理的事。
             </p>
           )
@@ -97,7 +97,7 @@ export function RightPanel({
 
       {background ? (
         <div className="border-t px-3 py-3">
-          <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+          <div className="mb-2 text-micro font-semibold uppercase tracking-[0.09em] text-subtle-foreground">
             后台状态
           </div>
           {background}

@@ -142,7 +142,7 @@ export function LeftRailAvatars({
           <div
             key={c.id}
             title={c.name}
-            className="flex size-6 items-center justify-center overflow-hidden rounded-full bg-muted text-[10px] text-muted-foreground"
+            className="flex size-6 items-center justify-center overflow-hidden rounded-full bg-muted text-micro text-muted-foreground"
           >
             {src ? (
               <img src={src} alt={c.name} className="size-6 rounded-full object-cover" />
@@ -225,7 +225,7 @@ export function LeftPanel({
           {sceneOpen ? (
             <div className={SECTION_BODY}>
               {projectedTree ?? (
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                <p className="text-caption leading-relaxed text-muted-foreground">
                   开始对话后，此处显示场景树（界 › 域 › 场 › 处）。
                 </p>
               )}
@@ -320,28 +320,28 @@ function WorldLorebookList({ sessionId }: { sessionId?: string | null }) {
 
   if (!sessionId) {
     return (
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-caption leading-relaxed text-muted-foreground">
         还没有进入世界。
       </p>
     );
   }
   if (failed) {
     return (
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-caption leading-relaxed text-muted-foreground">
         无法读取世界设定。
       </p>
     );
   }
   if (!chapters) {
     return (
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-caption leading-relaxed text-muted-foreground">
         正在读取世界设定…
       </p>
     );
   }
   if (chapters.length === 0) {
     return (
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-caption leading-relaxed text-muted-foreground">
         还没有写过设定集。
       </p>
     );
@@ -356,7 +356,7 @@ function WorldLorebookList({ sessionId }: { sessionId?: string | null }) {
         >
           <span className={`${CONTENT_TEXT} leading-relaxed`}>{chapter.title}</span>
           {chapter.entries.length > 0 ? (
-            <span className="text-[10px] leading-relaxed text-muted-foreground/60">
+            <span className="text-micro leading-relaxed text-subtle-foreground">
               {chapter.entries.length}
             </span>
           ) : null}
@@ -401,11 +401,11 @@ function SectionHeading({
         onClick={onClick}
         data-testid={testId}
         className={`flex flex-1 items-center gap-2 rounded-md px-2 py-1 ${
-          onClick ? "cursor-pointer hover:bg-muted/30" : "cursor-default"
+          onClick ? "cursor-pointer hover:bg-hover-surface" : "cursor-default"
         }`}
       >
         {icon}
-        <span className="text-[14px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+        <span className="text-sm font-semibold uppercase tracking-wider text-subtle-foreground">
           {label}
         </span>
       </div>
@@ -416,7 +416,7 @@ function SectionHeading({
           aria-label={`${collapsed ? "展开" : "折叠"}${label}`}
           data-testid={toggleTestId}
           onClick={onToggle}
-          className="rounded p-0.5 text-muted-foreground/70 transition-colors hover:bg-muted/40 hover:text-foreground"
+          className="rounded p-0.5 text-subtle-foreground transition-colors hover:bg-hover-surface hover:text-foreground"
         >
           {collapsed ? (
             <ChevronRight className="size-3.5" />
@@ -437,7 +437,7 @@ function SectionHeading({
  */
 function SubLabel({ children }: { children: ReactNode }) {
   return (
-    <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">
+    <div className="mb-2 text-micro font-semibold uppercase tracking-[0.09em] text-subtle-foreground">
       {children}
     </div>
   );
@@ -530,7 +530,7 @@ function PresenceStrip({
 
   if (rows.length === 0) {
     return (
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-caption leading-relaxed text-muted-foreground">
         还没有确定在场的人。
       </p>
     );
@@ -711,15 +711,15 @@ function RosterLibrary({
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         placeholder="搜索名字或 id"
-        className={`mb-2 w-full rounded-md border bg-muted/30 px-2 py-1 ${CONTENT_TEXT} outline-none placeholder:text-muted-foreground/60 focus-visible:ring-1 focus-visible:ring-ring`}
+        className={`mb-2 w-full rounded-md border bg-muted/30 px-2 py-1 ${CONTENT_TEXT} outline-none placeholder:text-subtle-foreground focus-visible:ring-1 focus-visible:ring-ring`}
         data-testid="roster-search"
       />
       {!castLoaded ? (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="text-caption leading-relaxed text-muted-foreground">
           正在读取角色名册…
         </p>
       ) : visible.length === 0 ? (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
+        <p className="text-caption leading-relaxed text-muted-foreground">
           {query ? "没有匹配的角色。" : "该世界尚无角色。"}
         </p>
       ) : (
@@ -737,7 +737,7 @@ function RosterLibrary({
                 onClick={() => onSelectCharacter?.(r.id)}
                 className={`flex items-center gap-2 rounded-md px-1.5 py-0.5 -mx-1.5 ${CONTENT_TEXT} transition-colors ${
                   dimmed ? "opacity-45" : "text-foreground/90"
-                } ${onSelectCharacter ? "cursor-pointer hover:bg-muted/60" : ""}`}
+                } ${onSelectCharacter ? "cursor-pointer hover:bg-hover-surface" : ""}`}
                 data-testid="roster-row"
                 data-id={r.id}
               >
@@ -753,12 +753,12 @@ function RosterLibrary({
                   <div className="truncate">
                     {r.name ?? r.id}
                     {r.id !== (r.name ?? "") ? (
-                      <span className="text-muted-foreground/70">（{r.id}）</span>
+                      <span className="text-subtle-foreground">（{r.id}）</span>
                     ) : null}
                   </div>
                   {/* 第二行：所在场景（与在场条目同一个 positionText）。 */}
                   {positionText(r) ? (
-                    <div className="truncate text-[11px] text-muted-foreground/70">
+                    <div className="truncate text-caption text-subtle-foreground">
                       {positionText(r)}
                     </div>
                   ) : null}
@@ -770,7 +770,7 @@ function RosterLibrary({
                       e.stopPropagation();
                       onOpenSessionInstance(r.id);
                     }}
-                    className={`shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted/60 hover:text-foreground ${
+                    className={`shrink-0 cursor-pointer rounded p-0.5 text-subtle-foreground transition-colors hover:bg-hover-surface hover:text-foreground ${
                       dimmed ? "opacity-45" : ""
                     }`}
                     title="本世界的角色卡"

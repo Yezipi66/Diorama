@@ -15,7 +15,7 @@
  * 读起来像“换场”，不像“有人说话”。
  */
 export const SCENE_SHIFT_CLASS =
-  "my-3 text-center text-[12px] leading-relaxed text-muted-foreground";
+  "my-3 text-center text-xs leading-relaxed text-muted-foreground";
 
 /** 路径本身加重一档，让地名从说明句里跳出来。 */
 const PATH_CLASS = "font-semibold text-foreground/80";

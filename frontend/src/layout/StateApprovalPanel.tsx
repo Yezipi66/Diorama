@@ -95,7 +95,7 @@ export function StateApprovalPanel({ hasSession = false }: { hasSession?: boolea
                 {row.proposed_by} 提议将 {row.target_id} 的{fieldLabel}由 {row.before_value} 改为{" "}
                 {row.after_value}
               </p>
-              <p className="text-[11px] text-muted-foreground">{row.reason}</p>
+              <p className="text-caption text-muted-foreground">{row.reason}</p>
               {isEditing ? (
                 <div className="flex items-center gap-2">
                   <Input

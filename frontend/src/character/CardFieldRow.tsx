@@ -69,7 +69,7 @@ export function ExpiryEditor({
           onChange(next === "after_turns" ? `after_turns:${turns || "5"}` : next);
         }}
         className="cm-input cm-select flex-1"
-        style={{ padding: "4px 8px", fontSize: 11 }}
+        style={{ padding: "4px 8px", fontSize: "var(--text-caption)" }}
       >
         <option value="manual">手动（不自动停用）</option>
         <option value="after_turns">指定角色发言次数后停用</option>
@@ -87,7 +87,7 @@ export function ExpiryEditor({
             if (!turns) onChange("after_turns:5");
           }}
           className="cm-input"
-          style={{ width: 64, padding: "4px 8px", fontSize: 11 }}
+          style={{ width: 64, padding: "4px 8px", fontSize: "var(--text-caption)" }}
           title="停用前的角色发言次数"
         />
       )}
@@ -148,7 +148,7 @@ export function CardFieldRow({
 
   return (
     <div className="cm-row" style={isList ? { alignItems: "center" } : undefined}>
-      <span style={{ fontSize: 12, color: "var(--muted-foreground)", minWidth: labelWidth }}>
+      <span style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)", minWidth: labelWidth }}>
         {spec.label}
       </span>
       {editing ? (
@@ -164,10 +164,10 @@ export function CardFieldRow({
                   className="rounded-md transition-colors"
                   style={{
                     padding: "3px 9px",
-                    fontSize: 11,
+                    fontSize: "var(--text-caption)",
                     border: `1px solid ${active ? (accentColor ?? "var(--primary)") : "var(--border)"}`,
-                    background: active ? "color-mix(in srgb, var(--secondary) 90%, transparent)" : "transparent",
-                    color: active ? "var(--foreground)" : "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+                    background: active ? "var(--secondary)" : "transparent",
+                    color: active ? "var(--foreground)" : "var(--subtle-foreground)",
                   }}
                 >
                   {choice.label}
@@ -194,13 +194,13 @@ export function CardFieldRow({
             }}
             rows={isList ? 2 : 1}
             className={`cm-input flex-1 resize-none${changed ? " is-changed" : ""}`}
-            style={{ padding: "5px 8px", fontSize: 13, fontFamily: "var(--font-serif)" }}
+            style={{ padding: "5px 8px", fontSize: "var(--text-body)", fontFamily: "var(--font-serif)" }}
           />
         )
       ) : (
         <span
           className={rightHint ? "" : "flex-1"}
-          style={{ fontSize: 13, color: "var(--foreground)", fontFamily: "var(--font-serif)" }}
+          style={{ fontSize: "var(--text-body)", color: "var(--foreground)", fontFamily: "var(--font-serif)" }}
         >
           {current || DASH}
         </span>
@@ -209,8 +209,8 @@ export function CardFieldRow({
         <span
           style={{
             marginLeft: "auto",
-            fontSize: 10,
-            color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+            fontSize: "var(--text-micro)",
+            color: "var(--subtle-foreground)",
             whiteSpace: "nowrap",
           }}
         >

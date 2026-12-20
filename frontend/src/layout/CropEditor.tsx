@@ -147,7 +147,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "rgb(0 0 0 / 0.6)",
+        background: "var(--scrim)",
       }}
       onClick={onCancel}
     >
@@ -156,12 +156,12 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
         style={{
           background: "var(--background)",
           border: "1px solid var(--border)",
-          borderRadius: 12,
+          borderRadius: "var(--radius-xl)",
           padding: 18,
           maxWidth: 600,
         }}
       >
-        <div style={{ fontSize: 13, color: "var(--foreground)", marginBottom: 10, fontWeight: 600 }}>
+        <div style={{ fontSize: "var(--text-body)", color: "var(--foreground)", marginBottom: 10, fontWeight: 600 }}>
           {square ? "截取头像（1:1）" : "截取立绘（可自由裁剪）"}
         </div>
 
@@ -174,8 +174,8 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
                 onClick={() => applyPreset(p.w, p.h)}
                 style={{
                   padding: "3px 10px",
-                  fontSize: 11,
-                  borderRadius: 5,
+                  fontSize: "var(--text-caption)",
+                  borderRadius: "var(--radius-md)",
                   border: "1px solid var(--border)",
                   background: "transparent",
                   color: "var(--muted-foreground)",
@@ -199,7 +199,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
             width: STAGE_W,
             height: stageH,
             overflow: "hidden",
-            borderRadius: 8,
+            borderRadius: "var(--radius-lg)",
             touchAction: "none",
           }}
         >
@@ -228,9 +228,9 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
               width: boxW,
               height: boxH,
               border: "2px solid var(--primary)",
-              boxShadow: "0 0 0 9999px rgba(0,0,0,0.45)",
+              boxShadow: "0 0 0 9999px var(--scrim)",
               cursor: "move",
-              borderRadius: 2,
+              borderRadius: "var(--radius-sm)",
               touchAction: "none",
             }}
           >
@@ -245,7 +245,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
                 height: 14,
                 background: "var(--primary)",
                 border: "1px solid var(--background)",
-                borderRadius: 3,
+                borderRadius: "var(--radius-sm)",
                 cursor: "nwse-resize",
                 touchAction: "none",
               }}
@@ -257,7 +257,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
           <label
             style={{
-              fontSize: 11,
+              fontSize: "var(--text-caption)",
               color: "var(--muted-foreground)",
               display: "inline-flex",
               alignItems: "center",
@@ -281,11 +281,11 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
             onClick={onCancel}
             style={{
               padding: "5px 14px",
-              fontSize: 12,
+              fontSize: "var(--text-xs)",
               border: "1px solid var(--border)",
               background: "transparent",
               color: "var(--muted-foreground)",
-              borderRadius: 6,
+              borderRadius: "var(--radius-md)",
               cursor: "pointer",
             }}
           >
@@ -295,11 +295,11 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
             onClick={() => onConfirm(square ? sq : rc)}
             style={{
               padding: "5px 16px",
-              fontSize: 12,
+              fontSize: "var(--text-xs)",
               border: "none",
               background: "var(--primary)",
               color: "var(--primary-foreground)",
-              borderRadius: 6,
+              borderRadius: "var(--radius-md)",
               cursor: "pointer",
             }}
           >

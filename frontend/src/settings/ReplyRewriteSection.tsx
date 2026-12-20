@@ -91,7 +91,7 @@ export function ReplyRewriteSection({
             className="h-8 w-24 text-xs"
           />
         </div>
-        <p className="pb-1 text-[11px] text-muted-foreground">1 到 6 条。</p>
+        <p className="pb-1 text-caption text-muted-foreground">1 到 6 条。</p>
       </div>
 
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -104,7 +104,7 @@ export function ReplyRewriteSection({
         />
         打开修改面板时自动生成候选
       </label>
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-caption text-muted-foreground">
         关闭后，打开面板时不发起调用；点「生成候选」才生成。
       </p>
 

@@ -110,7 +110,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
       <nav
         aria-label="章节目录"
         className="flex max-h-[40dvh] shrink-0 flex-col overflow-y-auto border-b p-3 sm:max-h-none sm:w-64 sm:border-b-0 sm:border-r"
-        style={{ borderColor: "color-mix(in srgb, var(--border) 60%, transparent)" }}
+        style={{ borderColor: "var(--border-hairline)" }}
       >
         {chapters === null ? (
           <p className="text-xs text-muted-foreground">正在读取故事书…</p>
@@ -134,7 +134,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
             >
               <span className="min-w-0 flex-1 truncate">{c.title || `未命名${LEVEL_NAME[c.level]}`}</span>
               {stale(c) ? (
-                <span className="shrink-0 rounded-full border px-1.5 text-[10px] text-amber-500">原文已改动</span>
+                <span className="shrink-0 rounded-full border px-1.5 text-micro text-amber-500">原文已改动</span>
               ) : null}
             </button>
           ))
@@ -147,13 +147,13 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
         {!chapter ? null : (
           <div className="flex flex-col gap-4">
             <header className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full border px-2 text-[11px] text-muted-foreground">{LEVEL_NAME[chapter.level]}</span>
+              <span className="rounded-full border px-2 text-caption text-muted-foreground">{LEVEL_NAME[chapter.level]}</span>
               {renaming !== null ? (
                 <span className="flex items-center gap-2">
                   <input
                     aria-label="章节标题"
                     className="cm-input"
-                    style={{ fontSize: 14, padding: "3px 8px" }}
+                    style={{ fontSize: "var(--text-sm)", padding: "3px 8px" }}
                     value={renaming}
                     onChange={(e) => setRenaming(e.target.value)}
                   />
@@ -217,7 +217,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
             <div className="cm-panel flex flex-col gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted-foreground">摘要</span>
-                {chapter.summary_stale ? <span className="text-[11px] text-amber-500">摘要保存之后原文有改动</span> : null}
+                {chapter.summary_stale ? <span className="text-caption text-amber-500">摘要保存之后原文有改动</span> : null}
                 <button
                   className="cm-btn-page ml-auto"
                   onClick={() =>
@@ -242,7 +242,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
                 {chapter.has_memories ? "重新写入记忆" : "写入记忆"}
               </button>
               {chapter.memory_stale ? (
-                <span className="text-[11px] text-amber-500">记忆写入之后原文有改动</span>
+                <span className="text-caption text-amber-500">记忆写入之后原文有改动</span>
               ) : null}
               {childLevel ? (
                 picking ? (
