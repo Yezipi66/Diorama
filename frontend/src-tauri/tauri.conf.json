@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "diorama-ui",
+        "backgroundColor": "#09090B",
         "width": 1600,
         "height": 960,
         "minWidth": 1024,

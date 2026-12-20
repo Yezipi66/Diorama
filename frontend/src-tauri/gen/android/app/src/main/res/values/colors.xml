@@ -7,4 +7,8 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- 与网页 .dark 的 --background（hsl(240 10% 3.9%)）同色。
+         窗口底和 WebView 底都用它：切回前台时网页要过一瞬间才重画出来，
+         这一瞬间露出的是这两层底色，不能是白的。 -->
+    <color name="app_background">#FF09090B</color>
 </resources>
