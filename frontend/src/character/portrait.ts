@@ -270,6 +270,54 @@ export function avatarRegion(crop: AvatarCrop, W: number, H: number): AvatarRegi
 }
 
 /**
+ * 检测 dataUrl 是不是动图：动图走原图存储，canvas 烘焙会把动画压成第一帧。
+ *
+ * 判定：APNG（PNG 里出现 acTL）、GIF89a（GIF87a 只有单帧）、WebP 的
+ * VP8X 动画位。判不出的格式按静态处理（维持现有烘焙）。
+ */
+export function isAnimatedImage(dataUrl: string): boolean {
+  if (!dataUrl || !dataUrl.startsWith("data:")) return false;
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  let bytes: Uint8Array;
+  try {
+    const bin = atob(base64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } catch {
+    return false;
+  }
+  // GIF89a：动图；GIF87a：单帧。
+  if (bytes.length > 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return bytes[4] === 0x39 && bytes[5] === 0x61;
+  }
+  // WebP：RIFF....WEBP；VP8X 块的 flags 字节（第 17 字节，bit 1）标记动画。
+  if (
+    bytes.length > 20 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    for (let i = 12; i + 4 < Math.min(bytes.length, 64); i++) {
+      if (bytes[i] === 0x56 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x38 && bytes[i + 3] === 0x58) {
+        return (bytes[i + 5] & 0x02) !== 0;
+      }
+    }
+    return false;
+  }
+  // PNG：出现 acTL 即 APNG（规范要求 acTL 在 IDAT 前，这里宽松存在即判）。
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50) {
+    for (let i = 0; i + 4 < bytes.length; i++) {
+      if (
+        bytes[i] === 0x61 && bytes[i + 1] === 0x63 &&
+        bytes[i + 2] === 0x54 && bytes[i + 3] === 0x4c
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
  * 把头像区渲染成 `px × px` 的方形 data URL（圆头像：列表/头图直接用，不变形、
  * 不走 cover 猜）。canvas 不可用（jsdom）或图解码失败时返回 null，调用方回落字母。
  */

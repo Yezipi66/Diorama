@@ -159,6 +159,7 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
     let mut offset = PNG_SIGNATURE.len();
     let mut saw_header = false;
     let mut saw_end = false;
+    let mut diorama = None;
     let mut ccv3 = None;
     let mut chara = None;
     while offset < bytes.len() {
@@ -198,6 +199,8 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
             match keyword {
                 // Keep the first value of each key: duplicate metadata is not
                 // allowed to turn chunk order into a different selection rule.
+                // 自家块优先：导回无损；没有自家块时按 ccv3 > chara 读别家的。
+                "diorama" if diorama.is_none() => diorama = Some(text.to_string()),
                 "ccv3" if ccv3.is_none() => ccv3 = Some(text.to_string()),
                 "chara" if chara.is_none() => chara = Some(text.to_string()),
                 _ => {}
@@ -212,10 +215,11 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
     if !saw_header || !saw_end {
         return Err(CharInteropError::InvalidFormat("PNG lacks IHDR or IEND".to_string()));
     }
-    let (encoded, source) = match (ccv3, chara) {
-        (Some(value), _) => (value, "ccv3"),
-        (None, Some(value)) => (value, "chara"),
-        (None, None) => return Err(CharInteropError::MissingCard),
+    let (encoded, source) = match (diorama, ccv3, chara) {
+        (Some(value), _, _) => (value, "diorama"),
+        (None, Some(value), _) => (value, "ccv3"),
+        (None, None, Some(value)) => (value, "chara"),
+        (None, None, None) => return Err(CharInteropError::MissingCard),
     };
     let decoded = crate::base64::decode(&encoded)
         .map_err(|e| CharInteropError::InvalidBase64(format!("{source}: {e}")))?;
@@ -230,6 +234,34 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
         media_type: "image/png".to_string(),
         data: bytes.to_vec(),
     };
+    // 自家块是完整的 CharacterCard：直接 serde 反序列化，不走外部卡归一化
+    // ——往返无损的意义就在这里（归一化会丢接口层与 extensions）。
+    if source == "diorama" {
+        let value: serde_json::Value = serde_json::from_slice(&decoded)
+            .map_err(|e| CharInteropError::InvalidJson(format!("diorama block: {e}")))?;
+        let card: dio_core::character_card::CharacterCard =
+            serde_json::from_value(value.clone())
+                .map_err(|e| CharInteropError::InvalidJson(format!("diorama block: {e}")))?;
+        let description = card.core.core_identity.clone();
+        let personality = card.core.core_personality.join("\n");
+        let aliases = card.core.aliases.clone();
+        return Ok(CharacterImportDto {
+            name: card.core.name.clone(),
+            aliases,
+            description,
+            personality,
+            scenario: String::new(),
+            mes_example: String::new(),
+            first_mes: String::new(),
+            alternate_greetings: Vec::new(),
+            creator_notes: String::new(),
+            raw_json: value,
+            main_image: Some(image),
+            emotion_assets: Vec::new(),
+            world_book_entries: Vec::new(),
+            companions: Vec::new(),
+        });
+    }
     parse_json(&decoded, user_name, Some(image))
 }
 
@@ -589,4 +621,156 @@ pub fn stage_import_proposals(
         }
     }
     Ok((staged, skipped))
+}
+
+// ── PNG 导出：自家块 + ccv3 投影写入 tEXt ─────────────────────────────────
+
+/// CRC32（PNG chunk 校验，多项式 0xEDB88320）。
+fn crc32(data: &[u8]) -> u32 {
+    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut t = [0u32; 256];
+        for (i, entry) in t.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+            }
+            *entry = c;
+        }
+        t
+    });
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c = table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    }
+    c ^ 0xFFFF_FFFF
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 12);
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = Vec::with_capacity(data.len() + 4);
+    crc_input.extend_from_slice(kind);
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    out
+}
+
+fn text_chunk(keyword: &str, text: &str) -> Result<Vec<u8>, CharInteropError> {
+    // tEXt 的 keyword 与值都是 Latin-1：base64 只含 ASCII，必然安全；
+    // 任何越界字节在这里被拦下，而不是生成一张别家读不出的坏图。
+    for b in keyword.bytes() {
+        if b == 0 || b > 0x7F {
+            return Err(CharInteropError::InvalidFormat("non-Latin-1 tEXt keyword".to_string()));
+        }
+    }
+    for b in text.bytes() {
+        if b == 0 || b > 0x7F {
+            return Err(CharInteropError::InvalidFormat(
+                "tEXt value must be base64 (ASCII); encode the payload first".to_string(),
+            ));
+        }
+    }
+    let mut data = Vec::with_capacity(keyword.len() + 1 + text.len());
+    data.extend_from_slice(keyword.as_bytes());
+    data.push(0);
+    data.extend_from_slice(text.as_bytes());
+    Ok(png_chunk(b"tEXt", &data))
+}
+
+/// ccv3 投影：自家卡字段按 V3 结构的合理投影（别家可读的最小集合）。
+fn ccv3_projection(card: &dio_core::character_card::CharacterCard, user_name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+            "name": card.core.name,
+            "description": card.core.core_identity,
+            "personality": card.core.core_personality.join(", "),
+            "scenario": "",
+            "extensions": {
+                "exported_by": format!("Diorama（{user_name} 的世界）"),
+            },
+        },
+    })
+}
+
+/// 导出角色为 PNG：立绘或头像源图（必须已是 PNG）内插入两个 tEXt 块 ——
+/// `diorama`（完整 CharacterCard，导回无损）与 `ccv3`（V3 投影，别家可读）。
+/// chunk 顺序：签名、IHDR、两个 tEXt、源图其余 chunk 原样（含 IEND）。
+/// CRC 全部重算。
+pub fn export_character_png(
+    cards_dir: &Path,
+    character: &dio_core::session::CharacterId,
+    kind: PngExportKind,
+    user_name: &str,
+) -> Result<Vec<u8>, CharInteropError> {
+    use dio_core::character_card::CharacterCard;
+    let card: CharacterCard = crate::cards::load_card(
+        cards_dir.join(format!("{character}.{}", crate::cards::CARD_EXTENSION)),
+    )
+    .map_err(|e| CharInteropError::InvalidFormat(format!("cannot load the card: {e}")))?;
+    let reference = match kind {
+        PngExportKind::Portrait => card.extensions.profile_image_ref.as_deref(),
+        PngExportKind::Avatar => card.extensions.avatar_ref.as_deref(),
+    }
+    .filter(|s| !s.is_empty())
+    .ok_or(CharInteropError::MissingCard)?;
+    // 与前端读图同一条安全规则：拒绝越出卡目录的参照。
+    if reference.contains("..") || reference.starts_with('/') || reference.contains('\\') {
+        return Err(CharInteropError::UnsafeEntry(reference.to_string()));
+    }
+    let bytes = std::fs::read(cards_dir.join(reference))
+        .map_err(|e| CharInteropError::InvalidFormat(format!("cannot read the image: {e}")))?;
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(CharInteropError::InvalidFormat(
+            "PNG export needs a PNG source (portrait or avatar); use .char export for other formats"
+                .to_string(),
+        ));
+    }
+
+    let home_json = serde_json::to_string(&card)
+        .map_err(|e| CharInteropError::InvalidFormat(format!("cannot serialize the card: {e}")))?;
+    let home = crate::base64::encode(home_json.as_bytes());
+    let projection = ccv3_projection(&card, user_name);
+    let ccv3_json = serde_json::to_vec(&projection)
+        .map_err(|e| CharInteropError::InvalidFormat(format!("cannot serialize ccv3: {e}")))?;
+    let ccv3 = crate::base64::encode(&ccv3_json);
+
+    let home_chunk = text_chunk("diorama", &home)?;
+    let ccv3_chunk = text_chunk("ccv3", &ccv3)?;
+
+    let mut out = Vec::with_capacity(bytes.len() + home_chunk.len() + ccv3_chunk.len());
+    out.extend_from_slice(PNG_SIGNATURE);
+    let mut offset = PNG_SIGNATURE.len();
+    let mut inserted = false;
+    while offset < bytes.len() {
+        let length = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let chunk_len = length + 12;
+        let chunk = &bytes[offset..offset + chunk_len];
+        if !inserted && &bytes[offset + 4..offset + 8] != b"IHDR" {
+            out.extend_from_slice(&home_chunk);
+            out.extend_from_slice(&ccv3_chunk);
+            inserted = true;
+        }
+        out.extend_from_slice(chunk);
+        offset += chunk_len;
+        if &bytes[offset - 12..offset - 8] == b"IEND" {
+            break;
+        }
+    }
+    if !inserted {
+        return Err(CharInteropError::InvalidFormat("PNG lacks IHDR".to_string()));
+    }
+    Ok(out)
+}
+
+/// 导出用哪张图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PngExportKind {
+    Portrait,
+    Avatar,
 }

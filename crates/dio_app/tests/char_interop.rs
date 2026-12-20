@@ -314,3 +314,135 @@ fn dto_from_raw_json_carries_companions_for_the_refinement_stage() {
     assert_eq!(dto.companions.len(), 1);
     assert_eq!(dto.companions[0].name, "Side");
 }
+
+#[test]
+fn home_block_takes_priority_over_ccv3_and_chara() {
+    // 导出 → 再导入往返：自家块存在时读自家块（无损），没有时按 ccv3 > chara。
+    let home = serde_json::json!({
+        "spec_version": "v2",
+        "core": { "name": "自家卡", "species": "人", "core_identity": "无损往返" }
+    });
+    let ccv3 = base64_of(json!({
+        "spec": "chara_card_v3",
+        "data": { "name": "别家投影", "description": "ccv3" }
+    }).to_string().as_bytes());
+    let home_b64 = base64_of(serde_json::json!({
+        "schema_version": "v2",
+        "core": { "name": "自家卡", "species": "人", "core_identity": "无损往返" }
+    }).to_string().as_bytes());
+
+    let png = png_with_texts(vec![
+        ("chara", &ccv3),
+        ("diorama", &home_b64),
+    ]);
+    let dto = parse_png(&png, "玩家").unwrap();
+    assert_eq!(dto.name, "自家卡");
+    assert_eq!(dto.description, "无损往返");
+    assert_eq!(dto.main_image.as_ref().unwrap().name, "main.png");
+}
+
+#[test]
+fn ccv3_wins_over_chara_when_no_home_block() {
+    let ccv3 = base64_of(json!({
+        "spec": "chara_card_v3", "data": { "name": "V3 名", "description": "v3" }
+    }).to_string().as_bytes());
+    let chara = base64_of(json!({ "name": "V1 名", "description": "v1" }).to_string().as_bytes());
+    let png = png_with_texts(vec![("chara", &chara), ("ccv3", &ccv3)]);
+    let dto = parse_png(&png, "玩家").unwrap();
+    assert_eq!(dto.name, "V3 名");
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    use std::io::Write;
+    let mut b64 = String::new();
+    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        b64.push(table[(n >> 18) as usize & 63] as char);
+        b64.push(table[(n >> 12) as usize & 63] as char);
+        b64.push(if chunk.len() > 1 { table[(n >> 6) as usize & 63] as char } else { '=' });
+        b64.push(if chunk.len() > 2 { table[n as usize & 63] as char } else { '=' });
+    }
+    let _ = std::io::sink();
+    b64
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut t = [0u32; 256];
+    for (i, e) in t.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 { c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }; }
+        *e = c;
+    }
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data { c = t[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8); }
+    c ^ 0xFFFF_FFFF
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut ci = kind.to_vec();
+    ci.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&ci).to_be_bytes());
+    out
+}
+
+/// 组一张最小合法 PNG：签名 + IHDR（1×1 灰度）+ 若干 tEXt + IEND。
+fn png_with_texts(texts: Vec<(&str, &str)>) -> Vec<u8> {
+    let mut out = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let ihdr_data: Vec<u8> = 1u32.to_be_bytes()
+        .iter()
+        .chain(1u32.to_be_bytes().iter())
+        .chain([8u8, 0u8, 0u8, 0u8, 0u8].iter())
+        .copied()
+        .collect();
+    out.extend(png_chunk(b"IHDR", &ihdr_data));
+    for (kw, val) in texts {
+        let mut data = kw.as_bytes().to_vec();
+        data.push(0);
+        data.extend_from_slice(val.as_bytes());
+        out.extend(png_chunk(b"tEXt", &data));
+    }
+    out.extend(png_chunk(b"IEND", &[]));
+    out
+}
+
+#[test]
+fn exported_png_imports_back_losslessly() {
+    // 导出（复制源 chunk + 插 diorama/ccv3）→ 导入：自家块优先，内容无损。
+    use dio_core::character_card::CharacterCard;
+    let dir = tempfile::tempdir().unwrap();
+    let src_png = png_with_texts(vec![]);
+    let card: CharacterCard = serde_json::from_value(json!({
+        "character_id": "char_00000001",
+        "schema_version": "v2",
+        "core": {
+            "name": "往返卡", "species": "人", "core_identity": "原样往返的内容",
+            "core_personality": ["沉静"], "core_principles": [], "role_anchors": [],
+            "long_term_goals": [], "gender": "unspecified", "aliases": []
+        },
+        "adaptive_interface": { "dynamic_field_declarations": [], "state_ownership": "External" },
+        "extensions": { "profile_image_ref": "char_00000001_portrait.png" }
+    })).unwrap();
+    std::fs::write(dir.path().join("char_00000001.json"),
+                   serde_json::to_string(&card).unwrap()).unwrap();
+    std::fs::write(dir.path().join("char_00000001_portrait.png"), &src_png).unwrap();
+
+    let out = dio_app::char_interop::export_character_png(
+        dir.path(),
+        &dio_core::session::CharacterId::new("char_00000001"),
+        dio_app::char_interop::PngExportKind::Portrait,
+        "玩家",
+    ).unwrap();
+    assert!(out.len() > src_png.len(), "导出插入了两个 tEXt 块");
+
+    let dto = dio_app::char_interop::parse_png(&out, "玩家").unwrap();
+    assert_eq!(dto.name, "往返卡", "自家块优先");
+    assert_eq!(dto.description, "原样往返的内容");
+    // 源图的像素 chunk 原样保留（这张测试源没有 IDAT，只验 tEXt 与 IEND）。
+    assert!(out.windows(4).any(|c| c == b"IEND"));
+}
+

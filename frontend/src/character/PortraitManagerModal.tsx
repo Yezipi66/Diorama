@@ -29,6 +29,7 @@ import {
   DEFAULT_AVATAR_CROP,
   bakePortraitCrop,
   importPortraitFile,
+  isAnimatedImage,
   renderAvatarSquare,
   type AvatarCrop,
   type RectCrop,
@@ -170,12 +171,15 @@ export function PortraitManagerModal({
       setError(result.error);
       return;
     }
-    const square = await renderAvatarSquare(result.asset, 512);
+    const animated = isAnimatedImage(result.asset.dataUrl);
+    // 动图不走 canvas：烘焙会把动画压成第一帧。Baked 字段此刻存原图 dataURL，
+    // 后端照 bytes 原样落盘，显示端 img 直接播动画。
+    const square = animated ? result.asset.dataUrl : await renderAvatarSquare(result.asset, 512);
     setStaged({
       raw: result.asset.dataUrl,
       portraitCrop: null,
       avatarCrop: result.asset.avatar,
-      portraitBaked: null,
+      portraitBaked: animated ? result.asset.dataUrl : null,
       avatarBaked: square,
       avatarSource: null,
       cleared: false,
@@ -192,7 +196,8 @@ export function PortraitManagerModal({
         setError(result.error);
         return;
       }
-      const square = await renderAvatarSquare(result.asset, 512);
+      const animated = isAnimatedImage(result.asset.dataUrl);
+      const square = animated ? result.asset.dataUrl : await renderAvatarSquare(result.asset, 512);
       stage((s) => ({
         ...s,
         avatarSource: result.asset.dataUrl,
@@ -213,17 +218,23 @@ export function PortraitManagerModal({
       if (!target || !src) return;
       if (target === "portrait") {
         const rc = value as RectCrop;
-        const baked = await bakePortraitCrop(
-          { dataUrl: src, naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
-          rc,
-        );
+        const animated = isAnimatedImage(src);
+        const baked = animated
+          ? src
+          : await bakePortraitCrop(
+              { dataUrl: src, naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
+              rc,
+            );
         stage((s) => ({ ...s, portraitCrop: rc, portraitBaked: baked, cleared: false }));
-        setNotice("立绘已暂存。保存后才会保留。");
+        setNotice(animated ? "动图立绘已暂存，保留动画、不重取景。" : "立绘已暂存。保存后才会保留。");
       } else {
         const ac = value as AvatarCrop;
-        const square = await renderAvatarSquare({ dataUrl: src, avatar: ac }, 512);
+        const animated = isAnimatedImage(src);
+        const square = animated
+          ? src
+          : await renderAvatarSquare({ dataUrl: src, avatar: ac }, 512);
         stage((s) => ({ ...s, avatarCrop: ac, avatarBaked: square }));
-        setNotice("头像已暂存。保存后才会保留。");
+        setNotice(animated ? "动图头像已暂存，保留动画、不重取景。" : "头像已暂存。保存后才会保留。");
       }
     },
     [crop, editSource, avatarEditSource, stage],

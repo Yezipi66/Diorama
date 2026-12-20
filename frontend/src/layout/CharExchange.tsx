@@ -17,6 +17,7 @@ import {
   importCharacterChars,
   stageExternalCharacterImport,
   exportCharacterChars,
+  exportCharacterPng,
   type CharPackageEntry,
   type CharImportRow,
   type CharExportRow,
@@ -283,6 +284,54 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
       }
     } catch (e: any) {
       setExportError(`导出失败：${e?.reason ?? e?.message ?? String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  }, [selectedExport, outDir]);
+
+  /** 导出为 PNG：单角色，立绘源图内嵌 ccv3 与自家块。多选不适用。 */
+  const doExportPng = useCallback(async () => {
+    if (selectedExport.size !== 1) {
+      setExportError("PNG 导出一次只支持一个角色：勾选一行后再点「导出 PNG」");
+      return;
+    }
+    let exportDir = outDir;
+    if (isAndroidPlatform()) {
+      try {
+        exportDir = await downloadDir();
+      } catch (e: any) {
+        setExportError(`获取下载目录失败：${e?.message ?? String(e)}`);
+        return;
+      }
+    } else if (!exportDir) {
+      setExportError("未选择导出目录：先点「选择导出目录」，再点「导出 PNG」");
+      return;
+    }
+    setExporting(true);
+    setExportError(null);
+    try {
+      const characterId = Array.from(selectedExport)[0];
+      const path = await exportCharacterPng(characterId, "portrait", exportDir);
+      const name = path.split("/").pop() || path.split("\\").pop() || "export.png";
+      const rowView = {
+        character_id: characterId,
+        name,
+        ok: true,
+        path,
+        savedAs: undefined,
+        saveError: undefined,
+      } as ExportRowView;
+      if (isAndroidPlatform() && canSaveFileOnAndroid()) {
+        try {
+          const saved = await saveFileOnAndroid(path, name);
+          if (saved) rowView.savedAs = saved;
+        } catch (e: any) {
+          rowView.saveError = e?.message ?? String(e);
+        }
+      }
+      setExportRows([rowView]);
+    } catch (e: any) {
+      setExportError(`PNG 导出失败：${e?.reason ?? e?.message ?? String(e)}`);
     } finally {
       setExporting(false);
     }
@@ -636,6 +685,17 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 }}
               >
                 {exporting ? "导出中…" : `导出选中（${selectedExport.size}）`}
+              </button>
+              <button
+                onClick={() => void doExportPng()}
+                disabled={selectedExport.size !== 1 || (!isAndroidPlatform() && !outDir) || exporting}
+                className={
+                  selectedExport.size === 1 && (isAndroidPlatform() || outDir) && !exporting
+                    ? "pointer rounded-lg border border-border px-[18px] py-2 text-text-xs font-semibold bg-accent text-foreground"
+                    : "not-allowed rounded-lg border border-border px-[18px] py-2 text-text-xs font-semibold bg-muted text-subtle-foreground"
+                }
+              >
+                导出 PNG
               </button>
             </div>
 

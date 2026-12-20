@@ -41,6 +41,7 @@ import { CardFieldRow } from "../character/CardFieldRow";
 import {
   DEFAULT_AVATAR_CROP,
   bakePortraitCrop,
+  isAnimatedImage,
   renderAvatarSquare,
   type AvatarCrop,
   type RectCrop,
@@ -340,15 +341,22 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
             const crops = cropsById[proposalId];
             portraitCrop = crops?.portraitCrop ?? null;
             avatarCrop = crops?.avatarCrop ?? null;
-            const [pb, ab] = await Promise.all([
-              bakePortraitCrop(
-                { dataUrl: raw, naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
-                crops?.portraitCrop,
-              ),
-              renderAvatarSquare({ dataUrl: raw, avatar: crops?.avatarCrop ?? DEFAULT_AVATAR_CROP }, 512),
-            ]);
-            portrait = pb ?? undefined;
-            avatar = ab ?? undefined;
+            // 动图源不走 canvas：烘焙会把动画压成第一帧。原图原样落盘，
+            // 显示端 img 直接播动画；静态源维持烘焙。
+            if (isAnimatedImage(raw)) {
+              portrait = raw;
+              avatar = raw;
+            } else {
+              const [pb, ab] = await Promise.all([
+                bakePortraitCrop(
+                  { dataUrl: raw, naturalWidth: 0, naturalHeight: 0, avatar: DEFAULT_AVATAR_CROP },
+                  crops?.portraitCrop,
+                ),
+                renderAvatarSquare({ dataUrl: raw, avatar: crops?.avatarCrop ?? DEFAULT_AVATAR_CROP }, 512),
+              ]);
+              portrait = pb ?? undefined;
+              avatar = ab ?? undefined;
+            }
           }
           // 只带**改过的**字段：值用 `write` 转成后端认的写法，与角色管理页同一条。
           const body = p.card as CharacterCardData;

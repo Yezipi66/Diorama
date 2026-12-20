@@ -2044,6 +2044,15 @@ export async function importCharacterChars(paths: string[]): Promise<CharImportR
 }
 
 /** 批量导出：每个角色一个 .char 写进 outDir，同批重名自动加 id 后缀。 */
+/** 导出角色为 PNG：立绘或头像源图内嵌 ccv3 与自家块（源必须是 PNG）。 */
+export async function exportCharacterPng(
+  characterId: string,
+  kind: "portrait" | "avatar",
+  outDir: string,
+): Promise<string> {
+  return invoke<string>("export_character_png", { characterId, kind, outDir });
+}
+
 export async function exportCharacterChars(
   characterIds: string[],
   outDir: string,
