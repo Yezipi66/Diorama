@@ -527,8 +527,21 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
       >
         <DialogHeader className="shrink-0 border-b border-border-hairline px-6 py-4">
           <DialogTitle>设置</DialogTitle>
-          <DialogDescription>
-            模型连接、密钥、提示词与调度参数保存在{configDir ? <code>{configDir}</code> : "本机配置目录"}；改动{APPLIES_NEXT_HINT}。
+          {/*
+            手机上整段居中、路径用等宽字体会折成三四行，把正文顶下去。
+            窄屏只说「本机配置目录」、左对齐、用说明字号；完整路径留给桌面。
+          */}
+          <DialogDescription className="text-left text-caption sm:text-center sm:text-sm">
+            模型连接、密钥、提示词与调度参数保存在
+            {configDir ? (
+              <>
+                <span className="sm:hidden">本机配置目录</span>
+                <code className="hidden break-all sm:inline">{configDir}</code>
+              </>
+            ) : (
+              "本机配置目录"
+            )}
+            ；改动{APPLIES_NEXT_HINT}。
           </DialogDescription>
         </DialogHeader>
 
