@@ -374,10 +374,10 @@ export function PortraitManagerModal({
           boxShadow: "var(--shadow-dialog)",
         }}
       >
-        <div className="flex items-center gap-2" style={{ marginBottom: 12 }}>
-          <Settings style={{ width: 15, height: 15, color: "var(--muted-foreground)" }} />
-          <span style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>立绘管理</span>
-          <span style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
+        <div className="flex items-center gap-2 mb-3" >
+          <Settings className="w-[15px] h-[15px] text-muted-foreground"  />
+          <span className="text-text-sm font-semibold" >立绘管理</span>
+          <span className="text-text-caption text-subtle-foreground" >
             上传和裁剪在保存前不生效，保存后记一次版本
           </span>
           <button
@@ -385,18 +385,18 @@ export function PortraitManagerModal({
             style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--muted-foreground)", cursor: "pointer" }}
             aria-label="关闭"
           >
-            <X style={{ width: 16, height: 16 }} />
+            <X className="w-4 h-4"  />
           </button>
         </div>
 
         {isDraft && (
-          <p style={{ fontSize: "var(--text-xs)", color: "var(--destructive)", marginBottom: 12 }}>
+          <p className="text-text-xs text-destructive mb-3" >
             角色尚未保存。立绘需待角色创建完成后保存。
           </p>
         )}
 
         {/* ── 预览 + 动作 ───────────────────────────────────────────── */}
-        <div className="flex gap-4" style={{ alignItems: "flex-start" }}>
+        <div className="flex gap-4 items-start" >
           <div
             style={{
               width: 180,
@@ -414,13 +414,13 @@ export function PortraitManagerModal({
             {previewPortrait ? (
               <img src={previewPortrait} alt="" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
             ) : (
-              <span style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>无立绘</span>
+              <span className="text-text-caption text-subtle-foreground" >无立绘</span>
             )}
           </div>
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2" style={{ marginBottom: 10 }}>
+            <div className="flex items-center gap-2 mb-[10px]" >
               <AvatarBadge src={previewAvatar} name={name} size={40} />
-              <span style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
+              <span className="text-text-caption text-subtle-foreground" >
                 头像（1:1，取景好的一张）
               </span>
               {staged && (
@@ -460,7 +460,7 @@ export function PortraitManagerModal({
                 className="cm-btn"
                 style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: isDraft ? 0.4 : 1 }}
               >
-                <Upload style={{ width: 12, height: 12 }} />
+                <Upload className="w-3 h-3"  />
                 {hasSavedArt ? "更换原图" : "上传原图"}
               </button>
               <button
@@ -470,7 +470,7 @@ export function PortraitManagerModal({
                 style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: !editSource ? 0.4 : 1 }}
                 title="在原图上取景，剪出来的是独立的一张立绘"
               >
-                <Crop style={{ width: 12, height: 12 }} />
+                <Crop className="w-3 h-3"  />
                 截取立绘
               </button>
               <button
@@ -480,7 +480,7 @@ export function PortraitManagerModal({
                 style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: !avatarEditSource ? 0.4 : 1 }}
                 title="取 1:1 方框，用于列表 / 聊天的圆头像"
               >
-                <Crop style={{ width: 12, height: 12 }} />
+                <Crop className="w-3 h-3"  />
                 截取头像
               </button>
               <button
@@ -490,7 +490,7 @@ export function PortraitManagerModal({
                 style={{ ...btnStyle, display: "inline-flex", alignItems: "center", gap: 5, opacity: isDraft ? 0.4 : 1 }}
                 title="头像用另一张图，和立绘分开"
               >
-                <Upload style={{ width: 12, height: 12 }} />
+                <Upload className="w-3 h-3"  />
                 单独上传头像
               </button>
               <button
@@ -537,23 +537,23 @@ export function PortraitManagerModal({
             )}
 
             {error && (
-              <p style={{ marginTop: 10, fontSize: "var(--text-caption)", color: "var(--destructive)" }}>{error}</p>
+              <p className="mt-[10px] text-text-caption text-destructive" >{error}</p>
             )}
             {notice && (
-              <p style={{ marginTop: 10, fontSize: "var(--text-caption)", color: "var(--muted-foreground)" }}>{notice}</p>
+              <p className="mt-[10px] text-text-caption text-muted-foreground" >{notice}</p>
             )}
           </div>
         </div>
 
         {/* ── 版本审计（角色卡链上关于立绘的那些 revision）────────────── */}
-        <div style={{ marginTop: 18 }}>
-          <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, marginBottom: 6 }}>版本审计</div>
+        <div className="mt-[18px]" >
+          <div className="text-text-xs font-semibold mb-[6px]" >版本审计</div>
           {audit.length === 0 ? (
-            <p style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
+            <p className="text-text-caption text-subtle-foreground" >
               尚无立绘保存记录。版本号与角色卡共用。
             </p>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <div className="flex flex-col gap-1" >
               {audit.map((r) => (
                 <div
                   key={r.version}
@@ -566,12 +566,12 @@ export function PortraitManagerModal({
                     background: r.is_head ? "var(--accent)" : "transparent",
                   }}
                 >
-                  <span style={{ fontWeight: 600, minWidth: 42 }}>v{r.version}</span>
-                  <span className="flex-1 min-w-0" style={{ color: "var(--muted-foreground)" }}>
+                  <span className="font-semibold min-w-[42px]" >v{r.version}</span>
+                  <span className="flex-1 min-w-0 text-muted-foreground" >
                     {r.reason}
                     {r.is_head ? "（当前）" : ""}
                   </span>
-                  <span style={{ color: "var(--subtle-foreground)" }}>{formatTime(r.recorded_at)}</span>
+                  <span className="text-subtle-foreground" >{formatTime(r.recorded_at)}</span>
                   {!r.is_head && (
                     <button
                       onClick={() =>
@@ -592,7 +592,7 @@ export function PortraitManagerModal({
                       style={{ ...btnStyle, padding: "2px 8px", display: "inline-flex", alignItems: "center", gap: 4, opacity: staged ? 0.4 : 1 }}
                       title={staged ? "先保存或放弃内存里的暂存，再回滚" : "卡片与立绘一起回到这一版"}
                     >
-                      <RotateCcw style={{ width: 11, height: 11 }} />
+                      <RotateCcw className="w-[11px] h-[11px]"  />
                       回滚
                     </button>
                   )}
@@ -604,16 +604,16 @@ export function PortraitManagerModal({
 
         {/* ── 已归档世代（被取代时整体存进 {id}_old/v{n}/ 的那些）──────── */}
         {archives.length > 0 && (
-          <div style={{ marginTop: 18 }}>
-            <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, marginBottom: 6 }}>已归档世代</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div className="mt-[18px]" >
+            <div className="text-text-xs font-semibold mb-[6px]" >已归档世代</div>
+            <div className="flex flex-col gap-[6px]" >
               {archives.map((a) => (
                 <div
                   key={a.version}
                   className="flex items-center gap-3"
                   style={{ padding: "6px 10px", fontSize: "var(--text-caption)", border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-md)" }}
                 >
-                  <div className="flex gap-1" style={{ flexShrink: 0 }}>
+                  <div className="flex gap-1 shrink-0" >
                     {[a.raw, a.portrait, a.avatar].map((thumb, i) =>
                       thumb ? (
                         <img
@@ -643,11 +643,11 @@ export function PortraitManagerModal({
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div style={{ color: "var(--muted-foreground)" }}>
+                    <div className="text-muted-foreground" >
                       v{a.version}
                       {a.card_version !== null ? `（被 v${a.card_version} 取代）` : "（旧实现归档，无版本号）"}
                     </div>
-                    <div style={{ color: "var(--subtle-foreground)" }}>
+                    <div className="text-subtle-foreground" >
                       {a.reason ?? ""} {a.recorded_at !== null ? formatTime(a.recorded_at) : ""}
                     </div>
                   </div>
@@ -664,7 +664,7 @@ export function PortraitManagerModal({
                     className="cm-btn-danger"
                     style={{ ...btnStyle, padding: "2px 8px" }}
                   >
-                    <Trash2 style={{ width: 11, height: 11 }} />
+                    <Trash2 className="w-[11px] h-[11px]"  />
                   </button>
                 </div>
               ))}
@@ -683,9 +683,9 @@ export function PortraitManagerModal({
               background: "var(--accent)",
             }}
           >
-            <div style={{ fontSize: "var(--text-xs)", marginBottom: 4 }}>{pending.title}</div>
-            <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginBottom: 10 }}>{pending.detail}</div>
-            <div className="flex gap-2" style={{ justifyContent: "flex-end" }}>
+            <div className="text-text-xs mb-1" >{pending.title}</div>
+            <div className="text-text-caption text-muted-foreground mb-[10px]" >{pending.detail}</div>
+            <div className="flex gap-2 justify-end" >
               <button className="cm-btn" style={btnStyle} onClick={() => setPending(null)}>
                 取消
               </button>

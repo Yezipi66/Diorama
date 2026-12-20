@@ -467,7 +467,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
             >
               {item.name}
-              <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>待保存</span>
+              <span className="text-text-micro text-subtle-foreground" >待保存</span>
             </span>
             <button
               type="button"
@@ -510,10 +510,10 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               )}
             </span>
             {item.level < 4 && kids.length > 0 ? (
-              <ChevronRight className="size-3" style={{ color: "var(--subtle-foreground)" }} />
+              <ChevronRight className="size-3 text-subtle-foreground"  />
             ) : null}
             {item.character_ids.length > 0 ? (
-              <span style={{ color: "var(--subtle-foreground)", fontSize: "var(--text-micro)" }}>
+              <span className="text-subtle-foreground text-text-micro" >
                 {item.character_ids.length}人
               </span>
             ) : null}
@@ -723,7 +723,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             </div>
             <div className="min-h-0 flex-1 overflow-auto p-6">
               {loadingSessions || loading ? (
-                <p style={{ color: "var(--muted-foreground)" }}>正在读取场景树…</p>
+                <p className="text-muted-foreground" >正在读取场景树…</p>
               ) : !selectedId ? (
                 <div className="flex h-full items-center justify-center">
                   <p style={{ color: "var(--muted-foreground)", textAlign: "center", lineHeight: 1.7 }}>
@@ -732,7 +732,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 </div>
               ) : !tree ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3">
-                  <p style={{ color: "var(--muted-foreground)" }}>无法读取场景树。</p>
+                  <p className="text-muted-foreground" >无法读取场景树。</p>
                   <button className="cm-btn-page" disabled={busy} onClick={() => load(selectedId)}>
                     重新读取
                   </button>
@@ -814,7 +814,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 </div>
                 {node.character_ids.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2" data-testid="scene-move">
-                    <span style={{ color: "var(--muted-foreground)", fontSize: "var(--text-caption)", whiteSpace: "nowrap" }}>
+                    <span className="text-muted-foreground text-text-caption whitespace-nowrap" >
                       在场角色
                     </span>
                     {node.character_ids.map((id) => {
@@ -869,9 +869,9 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                     </button>
                   </div>
                 ) : (
-                  <span style={{ color: "var(--muted-foreground)", fontSize: "var(--text-caption)" }}>在场角色：无</span>
+                  <span className="text-muted-foreground text-text-caption" >在场角色：无</span>
                 )}
-                <p style={{ color: "var(--subtle-foreground)", fontSize: "var(--text-caption)" }}>
+                <p className="text-subtle-foreground text-text-caption" >
                   改名会同步角色当前所在地点、历史记录与消息中的地点。
                 </p>
               </div>
@@ -904,11 +904,11 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 boxShadow: "var(--shadow-dialog)",
               }}
             >
-              <p style={{ fontSize: "var(--text-sm)", marginBottom: 4 }}>检测到有未保存的改动</p>
-              <p style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)", marginBottom: 18 }}>
+              <p className="text-text-sm mb-1" >检测到有未保存的改动</p>
+              <p className="text-text-xs text-muted-foreground mb-[18px]" >
                 场景的改动尚未保存。可保存后再继续，也可丢弃这次修改。
               </p>
-              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <div className="flex gap-2 justify-end" >
                 <button
                   className="cm-btn"
                   style={{ padding: "6px 14px", fontSize: "var(--text-xs)" }}
@@ -972,11 +972,11 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 boxShadow: "var(--shadow-dialog)",
               }}
             >
-              <p style={{ fontSize: "var(--text-sm)", marginBottom: 4 }}>删除节点</p>
-              <p style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)", marginBottom: 18 }}>
+              <p className="text-text-sm mb-1" >删除节点</p>
+              <p className="text-text-xs text-muted-foreground mb-[18px]" >
                 节点「{pendingDelete.name}」及其子节点在保存后删除。节点或子节点上仍有角色时，删除会被拒绝；角色移到其他地点后可删除。
               </p>
-              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <div className="flex gap-2 justify-end" >
                 <button
                   className="cm-btn"
                   style={{ padding: "6px 14px", fontSize: "var(--text-xs)" }}

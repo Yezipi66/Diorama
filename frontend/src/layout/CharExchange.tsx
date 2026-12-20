@@ -291,7 +291,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
   const importCount = selectedImport.size;
 
   return (
-    <div className="flex flex-1 min-h-0 flex-col overflow-hidden" style={{ background: "var(--background)" }}>
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-background" >
       {/* tab 行 */}
       <div
         className="flex items-center gap-4 border-b px-4"
@@ -349,7 +349,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               }}
               title={folderMode ? "选一个放 .char 包的文件夹" : "选一个 .char 角色包"}
             >
-              <FolderOpen size={14} style={{ color: "var(--subtle-foreground)" }} />
+              <FolderOpen className="text-subtle-foreground" size={14}  />
               {folder ? (
                 <span className="truncate" style={{ fontFamily: "monospace", fontSize: "var(--text-caption)" }}>
                   {folder}
@@ -429,11 +429,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         )}
                       </span>
                       {p.error ? (
-                        <span style={{ fontSize: "var(--text-micro)", color: "var(--destructive)", maxWidth: 220 }} className="truncate">
+                        <span className="text-text-micro text-destructive max-w-55 truncate">
                           {charFailureText(p.error)}
                         </span>
                       ) : (
-                        <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", maxWidth: 160 }} className="truncate">
+                        <span className="text-text-micro text-subtle-foreground max-w-40 truncate">
                           {p.file_name}
                         </span>
                       )}
@@ -449,7 +449,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 
             {/* 导入按钮 + 回执（移动端选完文件就直接导入，没有「选中几个」这一步） */}
             {folderMode && (
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div className="flex items-center gap-[10px]" >
                 <button
                   onClick={() => void doBatchImport()}
                   disabled={importCount === 0 || importing}
@@ -470,9 +470,9 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             )}
 
             {/* 导入的错误回执 / 未选文件夹提示：点击不会被静默吞掉 */}
-            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+            <div className="mt-2 flex flex-col gap-1" >
               {folderMode && !folder && (
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
+                <div className="text-text-caption text-subtle-foreground" >
                   未选择文件夹：点「选择文件夹」后，「导入选中」才可用。
                 </div>
               )}
@@ -484,8 +484,8 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             </div>
 
             {importRows && (
-              <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginBottom: 4 }}>
+              <div className="mt-3 flex flex-col gap-1" >
+                <div className="text-text-caption text-muted-foreground mb-1" >
                   导入结果：成功 {importRows.filter((r) => r.ok).length} 个，共 {importRows.length} 个
                 </div>
                 {importRows.map((r) => (
@@ -502,14 +502,14 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                     {r.ok ? "✓" : "✗"}{" "}
                     {r.name ?? r.path.split(/[\\/]/).pop()}
                     {r.ok && (
-                      <span style={{ color: "var(--muted-foreground)" }}>
+                      <span className="text-muted-foreground" >
                         {" "}
                         → {r.character_id}
                         {r.versions != null && `（${r.versions} 个版本）`}
                       </span>
                     )}
                     {r.ok && r.note && charImportNoteText(r.note) ? (
-                      <span style={{ color: "var(--muted-foreground)" }}> · {charImportNoteText(r.note)}</span>
+                      <span className="text-muted-foreground" > · {charImportNoteText(r.note)}</span>
                     ) : null}
                     {r.error && <span> · {charFailureText(r.error)}</span>}
                   </div>
@@ -580,7 +580,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         style={{ margin: 0, accentColor: "var(--primary)" }}
                       />
                       <span className="flex-1 truncate">{c.name || c.character_id}</span>
-                      <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>{c.character_id}</span>
+                      <span className="text-text-micro text-subtle-foreground" >{c.character_id}</span>
                     </label>
                   );
                 })}
@@ -588,7 +588,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             )}
 
             {/* 输出目录 + 导出按钮 */}
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div className="flex items-center gap-[10px] flex-wrap" >
               {folderMode && (
                 <button
                   onClick={() => void pickOutDir()}
@@ -611,7 +611,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                   }}
                   title="选导出目录"
                 >
-                  <FolderOpen size={14} style={{ color: "var(--subtle-foreground)" }} />
+                  <FolderOpen className="text-subtle-foreground" size={14}  />
                   {outDir ? (
                     <span className="truncate" style={{ fontFamily: "monospace", fontSize: "var(--text-caption)", maxWidth: 320 }}>
                       {outDir}
@@ -640,14 +640,14 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             </div>
 
             {/* 导出的错误回执 / 未选目录提示：点击不会被静默吞掉 */}
-            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+            <div className="mt-2 flex flex-col gap-1" >
               {folderMode && !outDir && (
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
+                <div className="text-text-caption text-subtle-foreground" >
                   未选择导出目录
                 </div>
               )}
               {!folderMode && (
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>
+                <div className="text-text-caption text-subtle-foreground" >
                   {canSaveFileOnAndroid() ? "导出后选择保存位置；取消则留在应用下载目录" : "导出到应用下载目录"}
                 </div>
               )}
@@ -660,8 +660,8 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 
             {/* 导出回执 */}
             {exportRows && (
-              <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginBottom: 4 }}>
+              <div className="mt-3 flex flex-col gap-1" >
+                <div className="text-text-caption text-muted-foreground mb-1" >
                   导出结果：成功 {exportRows.filter((r) => r.ok).length} 个，共 {exportRows.length} 个
                 </div>
                 {exportRows.map((r) => (
@@ -685,7 +685,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                       </div>
                     )}
                     {r.saveError && (
-                      <div style={{ color: "var(--destructive)" }}>保存到所选位置失败：{r.saveError}，文件仍在上面的路径</div>
+                      <div className="text-destructive" >保存到所选位置失败：{r.saveError}，文件仍在上面的路径</div>
                     )}
                     {r.error && <span> · {charFailureText(r.error)}</span>}
                   </div>

@@ -389,7 +389,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--foreground)" }}
     >
       <div className="cm-row">
-        <span style={{ fontSize: "var(--text-body)", fontWeight: 600 }}>角色卡提案</span>
+        <span className="text-text-body font-semibold" >角色卡提案</span>
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
           <button
             className="cm-btn"
@@ -412,7 +412,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
 
       {/* 草稿箱：拒绝过的卡没有销毁，用户得能看见它们、把其中一张放回审批。 */}
       <div className="cm-row" style={{ borderTop: "1px solid var(--border-hairline)" }}>
-        <span style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>草稿箱</span>
+        <span className="text-text-xs text-muted-foreground" >草稿箱</span>
         <button
           className="cm-btn"
           style={{ marginLeft: "auto", padding: "3px 10px", fontSize: "var(--text-caption)" }}
@@ -425,15 +425,15 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       {draftsOpen && (
         <div style={{ padding: "4px 14px 10px" }}>
           {draftsLoading ? (
-            <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>加载中…</div>
+            <div className="text-text-caption text-subtle-foreground" >加载中…</div>
           ) : drafts.length === 0 ? (
-            <div style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>草稿箱是空的</div>
+            <div className="text-text-caption text-subtle-foreground" >草稿箱是空的</div>
           ) : (
             drafts.map((d) => (
               <div key={d.proposal_id} className="cm-row" style={{ padding: "6px 0" }}>
                 <div style={{ flex: 1, minWidth: 140 }}>
-                  <div style={{ fontSize: "var(--text-xs)" }}>{d.card?.core?.name || "（无卡体）"}</div>
-                  <div style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>{d.intent}</div>
+                  <div className="text-text-xs" >{d.card?.core?.name || "（无卡体）"}</div>
+                  <div className="text-text-micro text-subtle-foreground" >{d.intent}</div>
                 </div>
                 <button
                   className="cm-btn"
@@ -463,28 +463,28 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
           const values = cardValues[p.proposal_id];
           return (
             <div key={p.proposal_id} style={{ borderTop: "1px solid var(--border-hairline)" }}>
-              <div className="cm-row" style={{ flexWrap: "wrap" }}>
+              <div className="cm-row flex-wrap" >
                 <div style={{ flex: 1, minWidth: 160 }}>
-                  <div style={{ fontSize: "var(--text-body)", fontWeight: 500 }}>{p.card?.core?.name || (isDraft ? "（未命名）" : "（无卡体）")}</div>
-                  <div style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginTop: 2 }}>{p.intent}</div>
-                  <div style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", marginTop: 2 }}>
+                  <div className="text-text-body font-medium" >{p.card?.core?.name || (isDraft ? "（未命名）" : "（无卡体）")}</div>
+                  <div className="text-text-caption text-muted-foreground mt-[2px]" >{p.intent}</div>
+                  <div className="text-text-micro text-subtle-foreground mt-[2px]" >
                     重要等级：{IMPORTANCE_LABELS[p.importance] ?? p.importance} · 来源：{CALLER_LABELS[p.caller] ?? p.caller}
                   </div>
                   {/* 保存前要先看见它会落在哪；空位置不画，不把「不知道」写成地点。 */}
                   {p.position && p.position.realm && p.position.zone && p.position.scene ? (
-                    <div style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", marginTop: 2 }}>
+                    <div className="text-text-micro text-subtle-foreground mt-[2px]" >
                       位置：{p.position.realm}/{p.position.zone}/{p.position.scene}
                     </div>
                   ) : null}
                 </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <div className="flex gap-[6px] flex-wrap items-center" >
                   {isDraft ? (
                     <>
                       {/* 草稿：还没有卡体。出口是「审阅」（把这张提案交给「生成角色」
                           对话框，同一套四行输入，预填好）与「拒绝」。「生成」是审阅之后
                           那一步的快捷方式：不打算改就不必先打开对话框。
                           没有「同意」——花钱的动作只有一个，就是「生成」。 */}
-                      <span style={{ fontSize: "var(--text-micro)", color: "var(--primary)" }}>草稿</span>
+                      <span className="text-text-micro text-primary" >草稿</span>
                       <button
                         className="cm-btn"
                         style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
@@ -533,7 +533,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       )}
                       {p.caller === "director" && (
                         //  生效时机要说在前面：这条保存会连带重启对话。
-                        <span style={{ fontSize: "var(--text-micro)", color: "var(--muted-foreground)" }}>
+                        <span className="text-text-micro text-muted-foreground" >
                           导演提案：保存后自动导入本世界
                         </span>
                       )}
@@ -591,7 +591,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                       className="cm-row"
                       style={{ padding: "6px 0", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                     >
-                      <span style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", minWidth: 84 }}>立绘 / 头像</span>
+                      <span className="text-text-caption text-muted-foreground min-w-21" >立绘 / 头像</span>
                       <button
                         className="cm-btn"
                         style={{ padding: "3px 10px", fontSize: "var(--text-caption)" }}
@@ -609,10 +609,10 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
                         裁剪头像
                       </button>
                       {cropsById[p.proposal_id]?.portraitCrop && (
-                        <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>立绘已裁</span>
+                        <span className="text-text-micro text-subtle-foreground" >立绘已裁</span>
                       )}
                       {cropsById[p.proposal_id]?.avatarCrop && (
-                        <span style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)" }}>头像已裁</span>
+                        <span className="text-text-micro text-subtle-foreground" >头像已裁</span>
                       )}
                     </div>
                   ) : (

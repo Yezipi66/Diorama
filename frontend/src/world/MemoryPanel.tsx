@@ -163,10 +163,10 @@ export function MemoryPanel({
   return (
     <div data-slot="memory-panel">
       <SectionTitle>记忆{visible ? `（${visible.length}）` : ""}</SectionTitle>
-      <div className="cm-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div className="cm-panel flex flex-col gap-[10px]" >
         {sources.length > 0 ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)" }}>
-            <span style={{ color: "var(--muted-foreground)" }}>筛选</span>
+          <div className="flex items-center gap-2 text-text-xs" >
+            <span className="text-muted-foreground" >筛选</span>
             <select
               aria-label="筛选记忆"
               className="cm-input"
@@ -210,20 +210,20 @@ export function MemoryPanel({
           </div>
         ) : null}
 
-        {error ? <p style={{ fontSize: "var(--text-xs)", color: "var(--destructive)" }}>读取记忆失败：{error}</p> : null}
+        {error ? <p className="text-text-xs text-destructive" >读取记忆失败：{error}</p> : null}
         {visible === null ? (
-          <p style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>正在读取记忆…</p>
+          <p className="text-text-xs text-muted-foreground" >正在读取记忆…</p>
         ) : visible.length === 0 && !error ? (
-          <p style={{ fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>
+          <p className="text-text-xs text-muted-foreground" >
             {items && items.length > 0 ? "没有符合筛选的记忆。" : "当前世界里还没有TA的记忆。"}
           </p>
         ) : (
-          <ul style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <ul className="flex flex-col gap-2" >
             {visible.map((m) => {
               const src = sourceOf.get(m.id);
               const unified = src?.mode === "unified";
               return (
-                <li key={m.id} data-testid="memory-item" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <li className="flex flex-col gap-[6px]" key={m.id} data-testid="memory-item" >
                   {editingId === m.id ? (
                     <>
                       <textarea
@@ -234,7 +234,7 @@ export function MemoryPanel({
                         rows={3}
                         style={{ fontSize: "var(--text-body)", padding: "6px 10px", resize: "vertical" }}
                       />
-                      <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      <div className="flex gap-[6px] justify-end" >
                         <button className="cm-btn" style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }} onClick={() => setEditingId(null)}>
                           取消
                         </button>
@@ -254,7 +254,7 @@ export function MemoryPanel({
                       </div>
                     </>
                   ) : (
-                    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                    <div className="flex items-start gap-2" >
                       {unified ? (
                         <input
                           type="checkbox"
@@ -275,11 +275,11 @@ export function MemoryPanel({
                         <p style={{ fontSize: "var(--text-body)", lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                           {m.content}
                           {m.category ? (
-                            <span style={{ marginLeft: 6, fontSize: "var(--text-caption)", color: "var(--muted-foreground)" }}>· {m.category}</span>
+                            <span className="ml-[6px] text-text-caption text-muted-foreground" >· {m.category}</span>
                           ) : null}
                         </p>
                         {src ? (
-                          <p data-slot="memory-source" style={{ fontSize: "var(--text-caption)", color: "var(--muted-foreground)", marginTop: 2 }}>
+                          <p className="text-text-caption text-muted-foreground mt-[2px]" data-slot="memory-source" >
                             出自「{titleOf.get(src.chapter_id) ?? "已删除的章节"}」 ·{" "}
                             {unified ? (src.include_private ? "统一写入，含心声" : "统一写入") : "分视角写入"}
                           </p>
@@ -312,7 +312,7 @@ export function MemoryPanel({
           </ul>
         )}
         {onlyChapters ? null : (
-          <div style={{ display: "flex", gap: 6, alignItems: "flex-end" }}>
+          <div className="flex gap-[6px] items-end" >
             <textarea
               aria-label="新记忆"
               className="cm-input"

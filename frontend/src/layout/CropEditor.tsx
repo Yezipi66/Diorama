@@ -161,13 +161,13 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
           maxWidth: 600,
         }}
       >
-        <div style={{ fontSize: "var(--text-body)", color: "var(--foreground)", marginBottom: 10, fontWeight: 600 }}>
+        <div className="text-text-body text-foreground mb-[10px] font-semibold" >
           {square ? "截取头像（1:1）" : "截取立绘（可自由裁剪）"}
         </div>
 
         {/* 预设比例（立绘模式） */}
         {!square && (
-          <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+          <div className="flex gap-[6px] mb-[10px] flex-wrap" >
             {PRESETS.map((p) => (
               <button
                 key={p.label}
@@ -254,7 +254,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
         </div>
 
         {/* [废案] 白底转透明（阈值算法误伤率高）——后续 flood-fill 版本恢复。
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+        <div className="flex items-center gap-2 mb-[10px]" >
           <label
             style={{
               fontSize: "var(--text-caption)",
@@ -276,7 +276,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
             白底转透明
           </label>
         </div> */}
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+        <div className="flex justify-end gap-2 mt-[14px]" >
           <button
             onClick={onCancel}
             style={{
