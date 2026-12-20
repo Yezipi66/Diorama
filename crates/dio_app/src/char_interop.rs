@@ -445,6 +445,11 @@ fn read_archive_entry<R: Read + Seek>(
 fn find_main_image<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
 ) -> Result<Option<String>, CharInteropError> {
+    // 三级优先：icon/main 显式标记 → assets 根下的第一张图（RisuAI 的惯例
+    // 是主图放 assets 根、表情放 assets/emotions/）→ ccdefault。
+    // 没有这级根图兜底时，不写 icon 元数据的卡（实测的 RisuAI 导出就是）
+    // 会把主图连同表情一起收进表情集 —— 主图丢了，表情里还混进一张主图。
+    let mut root_image = None;
     let mut fallback = None;
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|e| CharInteropError::Archive(e.to_string()))?;
@@ -457,11 +462,30 @@ fn find_main_image<R: Read + Seek>(
         if matches!(stem, "icon" | "main") {
             return Ok(Some(name.to_string()));
         }
+        if root_image.is_none()
+            && name.starts_with("assets/")
+            && !name.starts_with("assets/emotions/")
+            && crate::char_interop::is_image_entry(name)
+        {
+            root_image = Some(name.to_string());
+        }
         if fallback.is_none() && stem == "ccdefault" {
             fallback = Some(name.to_string());
         }
     }
-    Ok(fallback)
+    Ok(root_image.or(fallback))
+}
+
+/// assets 下的图是不是主图候选（根图与 emotions/ 表情之外的都不算表情）。
+fn is_image_entry(name: &str) -> bool {
+    matches!(
+        Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png") | Some("apng") | Some("jpg") | Some("jpeg") | Some("webp") | Some("gif")
+    )
 }
 
 fn is_emotion_asset(name: &str) -> bool {
@@ -470,8 +494,12 @@ fn is_emotion_asset(name: &str) -> bool {
     if stem == "ccdefault" || !base.contains('.') || !is_image(name) {
         return false;
     }
+    // 表情只认 emotions/ 目录（assets/emotions/ 或 emotions/）：assets 根下
+    // 放的是主图与头像 —— 旧语义把整个 assets/ 都当表情，实测 RisuAI 导出
+    // 会把头像 APNG 与主图一起混进表情集。
     let parent = name.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
-    parent == "assets" || parent.starts_with("assets/") || parent == "emotions" || parent.starts_with("emotions/")
+    parent == "assets/emotions" || parent.starts_with("assets/emotions/")
+        || parent == "emotions" || parent.starts_with("emotions/")
 }
 
 fn is_image(name: &str) -> bool {

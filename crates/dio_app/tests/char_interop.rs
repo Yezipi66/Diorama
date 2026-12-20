@@ -446,3 +446,97 @@ fn exported_png_imports_back_losslessly() {
     assert!(out.windows(4).any(|c| c == b"IEND"));
 }
 
+
+// ── 完善 RisuAI 风格卡（含表情/动图头像/配角/世界书）的端到端链路 ─────────
+
+const RISU_FULL_CARD: &[u8] = include_bytes!("fixtures/cards/mikael-risu-full.charx");
+
+#[test]
+fn risu_full_charx_maps_expressions_and_keeps_companions() {
+    // 完善卡：6 张表情图（4 张标准命名 + happy 别名 + custom 自由命名）、
+    // APNG 动图头像源、1 个配角、2 条世界书。
+    let dto = parse_charx(std::io::Cursor::new(RISU_FULL_CARD.to_vec()), "玩家").unwrap();
+    assert_eq!(dto.name, "米迦勒");
+    assert_eq!(dto.companions.len(), 1, "配角加百列单独解析");
+    assert_eq!(dto.companions[0].name, "加百列");
+    assert_eq!(dto.world_book_entries.len(), 2);
+    let emotion_names: Vec<&str> = dto
+        .emotion_assets
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    let stems: Vec<&str> = emotion_names
+        .iter()
+        .map(|n| n.rsplit('/').next().unwrap())
+        .collect();
+    assert!(stems.contains(&"joy.apng"), "{emotion_names:?}");
+    assert!(stems.contains(&"custom_mood.png"), "{emotion_names:?}");
+    assert!(stems.contains(&"neutral.png"), "{emotion_names:?}");
+    assert!(
+        !stems.contains(&"portrait.png"),
+        "主图不再混进表情集：{emotion_names:?}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let proposal = dio_app::char_interop::stage_import_proposal(dir.path(), &dto).unwrap();
+    let repo = dio_store::SqliteCharacterMemoryRepository::open(dir.path().join("store.db")).unwrap();
+    let character = dio_app::card_pending::approve_proposal(
+        &dio_app::card_pending::PendingStore::new(dir.path()),
+        &proposal.proposal_id,
+        &repo,
+        7,
+        dio_app::card_pending::ApprovalAssets::default(),
+        dio_app::cards::IdNamespace::Cast,
+        &[],
+    )
+    .unwrap();
+
+    // 批准后卡里的表情映射：标准命名 + 别名命中，自由命名被丢弃（走 neutral）。
+    let saved = dio_app::cards::load_card(dir.path().join(format!("{character}.json"))).unwrap();
+    let refs = &saved.extensions.expression_refs;
+    assert!(refs.contains_key("joy"), "标准命名映射：{refs:?}");
+    assert!(refs.contains_key("sadness"), "{refs:?}");
+    assert!(refs.contains_key("anger"), "{refs:?}");
+    assert!(refs.contains_key("neutral"), "{refs:?}");
+    assert!(
+        !refs.iter().any(|(k, _)| k.contains("custom") || k.contains("happy")),
+        "别名与自由命名不该以原名出现在映射里：{refs:?}"
+    );
+    // 映射指向落盘的表情图文件，且文件真实存在。
+    for (label, file) in refs {
+        assert!(dir.path().join(file).exists(), "{label} → {file} 不存在");
+    }
+    // 情绪 → 图的三级回退：指定 → neutral → 无。
+    use dio_core::expression::emotional_state_image_ref;
+    let joy_ref = emotional_state_image_ref("joy", refs);
+    assert!(joy_ref.is_some(), "joy 有图");
+    assert!(
+        emotional_state_image_ref("desire", refs).is_some(),
+        "desire 无专图 → 回退 neutral"
+    );
+    // 别名（happy）走同一映射：解析即 joy。
+    assert_eq!(
+        dio_core::expression::StandardExpression::parse_label("happy"),
+        Some(dio_core::expression::StandardExpression::Joy)
+    );
+}
+
+#[test]
+fn animated_avatar_source_is_detected_as_png_and_kept_verbatim() {
+    // APNG 头像源：解析时 main_image/APNG 判定正确（charx 里 avatar.apng
+    // 作为 assets 的一员存在，acTL 标记保留 —— 动图不走烘焙的前提）。
+    let dto = parse_charx(std::io::Cursor::new(RISU_FULL_CARD.to_vec()), "玩家").unwrap();
+    // 动图表情：标准命名 + APNG 扩展 → 自动成为 joy 的动图表情。
+    let joy_anim = dto
+        .emotion_assets
+        .iter()
+        .find(|a| a.name.ends_with("joy.apng"))
+        .expect("APNG 表情在 emotion assets 里");
+    assert!(
+        joy_anim.data.windows(4).any(|c| c == b"acTL"),
+        "APNG 的 acTL 标记原样保留"
+    );
+    // 主图也不丢：assets 根下的 portrait.png 是主图。
+    let main = dto.main_image.expect("主图被识别");
+    assert_eq!(main.name, "assets/portrait.png");
+}
