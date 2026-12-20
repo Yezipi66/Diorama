@@ -159,6 +159,14 @@
 }
 
 @layer base {
+  /* 安卓 WebView 默认会「字体放大」（font boosting）：一段字越长、所在块越宽，
+   * 就把它的字号自动放大，于是同一个 --text-micro 的说明文字有的大有的小。
+   * 关掉它，字号只听这里的档位表。 */
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   /* 系统栏留白。
    *
    * 安卓 WebView **不认** `env(safe-area-inset-*)`（那是 iOS Safari 的机制），
