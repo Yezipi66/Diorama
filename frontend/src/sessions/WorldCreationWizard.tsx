@@ -1500,7 +1500,7 @@ function SceneEditor({
             <div className="min-h-0 flex-1 overflow-auto p-6">
               {topNodes.length === 0 && !addOpen ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3">
-                  <p className="text-xs text-muted-foreground" style={{ lineHeight: 1.8 }}>
+                  <p className="text-xs text-muted-foreground leading-[1.8]" >
                     还没有场景。场景可以留空，需要时再建。
                   </p>
                   <Button

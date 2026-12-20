@@ -49,7 +49,7 @@ const COMMANDS: Record<string, () => unknown> = {
 const tab = (new URLSearchParams(location.search).get("tab") ?? "book") as "book";
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <div style={{ height: "100dvh" }}>
+    <div className="h-[100dvh]" >
       <WorldManager sessionId={S} initialTab={tab} onClose={() => {}} onOpenLore={() => {}} onOpenScenes={() => {}} onOpenCharacter={() => {}} />
     </div>
     <Toaster />

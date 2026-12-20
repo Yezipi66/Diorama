@@ -411,7 +411,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       {error && errorFor === null ? <div style={{ padding: "8px 14px", fontSize: "var(--text-caption)", color: "var(--destructive)" }}>{error}</div> : null}
 
       {/* 草稿箱：拒绝过的卡没有销毁，用户得能看见它们、把其中一张放回审批。 */}
-      <div className="cm-row" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+      <div className="cm-row border-t1 border-t-border-hairline" >
         <span className="text-text-xs text-muted-foreground" >草稿箱</span>
         <button
           className="cm-btn"
@@ -431,7 +431,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
           ) : (
             drafts.map((d) => (
               <div key={d.proposal_id} className="cm-row" style={{ padding: "6px 0" }}>
-                <div style={{ flex: 1, minWidth: 140 }}>
+                <div className="flex-1 min-w-35" >
                   <div className="text-text-xs" >{d.card?.core?.name || "（无卡体）"}</div>
                   <div className="text-text-micro text-subtle-foreground" >{d.intent}</div>
                 </div>
@@ -462,9 +462,9 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
           const body: CharacterCardData = { ...p.card, character_id: `proposal-${p.proposal_id}` };
           const values = cardValues[p.proposal_id];
           return (
-            <div key={p.proposal_id} style={{ borderTop: "1px solid var(--border-hairline)" }}>
+            <div className="border-t1 border-t-border-hairline" key={p.proposal_id} >
               <div className="cm-row flex-wrap" >
-                <div style={{ flex: 1, minWidth: 160 }}>
+                <div className="flex-1 min-w-40" >
                   <div className="text-text-body font-medium" >{p.card?.core?.name || (isDraft ? "（未命名）" : "（无卡体）")}</div>
                   <div className="text-text-caption text-muted-foreground mt-[2px]" >{p.intent}</div>
                   <div className="text-text-micro text-subtle-foreground mt-[2px]" >

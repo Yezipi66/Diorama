@@ -61,7 +61,7 @@ function App() {
     return () => clearTimeout(t);
   }, [view]);
   return (
-    <div style={{ height: "100dvh", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
+    <div className="h-[100dvh] flex flex-col justify-end" >
       <Composer onSend={async () => {}} sessionId="s1" roster={{ user_00000001: "阿周" }} />
     </div>
   );

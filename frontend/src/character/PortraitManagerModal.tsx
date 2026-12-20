@@ -412,7 +412,7 @@ export function PortraitManagerModal({
             }}
           >
             {previewPortrait ? (
-              <img src={previewPortrait} alt="" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+              <img className="w-full h-full object-contain" src={previewPortrait} alt=""  />
             ) : (
               <span className="text-text-caption text-subtle-foreground" >无立绘</span>
             )}

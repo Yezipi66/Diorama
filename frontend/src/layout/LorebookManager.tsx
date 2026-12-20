@@ -359,7 +359,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     <>
       <style>{CSS_VARS}</style>
       <div className="lb-root cm-root relative flex h-full flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center gap-2 border-b px-4 sm:gap-3" style={{ minHeight: 44, borderColor: "var(--border-hairline)" }}>
+        <header className="flex shrink-0 items-center gap-2 border-b px-4 sm:gap-3 min-h-11 border-border-hairline" >
           <button className="cm-btn-page" disabled={busy} onClick={() => dirty && !needsReload ? confirm("放弃未保存的内容修改并返回？即时开关不受影响。", onClose) : onClose()}>← 返回</button>
           <span className="cm-page-title">世界设定</span>
           {listDrawer.phone && (
@@ -449,7 +449,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
                 {historical ? <>
                   <h2 className="font-semibold text-text-sm" >版本 {historical.version} · 只读预览</h2>
-                  <p style={{ color: "var(--muted-foreground)", lineHeight: 1.7 }}>历史启用快照仅记录该版本当时的状态，不代表当前运行时开关；回退不会更改运行时开关。</p>
+                  <p className="text-muted-foreground leading-[1.7]" >历史启用快照仅记录该版本当时的状态，不代表当前运行时开关；回退不会更改运行时开关。</p>
                   {historical.chapters.length === 0 ? <p>此版本没有章节。</p> : historical.chapters.map((ch) => <div key={ch.id} className="space-y-3">
                     <h3 className="font-semibold text-text-sm" >{ch.title || "（未命名章节）"}</h3>
                     {ch.entries.length === 0 ? <p className="text-subtle-foreground" >这一章还没有条目。</p> : ch.entries.map((item) => <article key={item.id} aria-label={item.name || "（未命名条目）"}
@@ -481,7 +481,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             </div>
             <div className="min-h-0 max-h-[45%] shrink-0 overflow-y-auto border-b border-border-hairline" >
               {loading ? <p className="px-4 py-4">正在读取世界设定…</p> : !view ? <p className="px-4 py-4">无法读取世界设定。</p> : draft.length === 0 ? (
-                <p className="px-4 py-4" style={{ color: "var(--muted-foreground)", lineHeight: 1.7 }}>{view.present ? "设定集尚无章节。" : "还没有写过设定集。"}<br />从新增章节开始。</p>
+                <p className="px-4 py-4 text-muted-foreground leading-[1.7]" >{view.present ? "设定集尚无章节。" : "还没有写过设定集。"}<br />从新增章节开始。</p>
               ) : draft.map((ch) => {
                 const isCollapsed = collapsed.has(ch.key);
                 const label = ch.title || "（未命名章节）";

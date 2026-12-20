@@ -726,7 +726,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 <p className="text-muted-foreground" >正在读取场景树…</p>
               ) : !selectedId ? (
                 <div className="flex h-full items-center justify-center">
-                  <p style={{ color: "var(--muted-foreground)", textAlign: "center", lineHeight: 1.7 }}>
+                  <p className="text-muted-foreground text-center leading-[1.7]" >
                     还没有任何世界。
                   </p>
                 </div>
@@ -739,7 +739,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 </div>
               ) : roots.length === 0 && addingUnder === null ? (
                 <div className="flex h-full flex-col items-center justify-center gap-3">
-                  <p style={{ color: "var(--muted-foreground)", textAlign: "center", lineHeight: 1.7 }}>
+                  <p className="text-muted-foreground text-center leading-[1.7]" >
                     该世界还没有场景节点。
                   </p>
                   <button

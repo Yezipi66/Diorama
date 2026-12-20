@@ -477,7 +477,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 </div>
               )}
               {importError && (
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--destructive)", lineHeight: 1.4 }}>
+                <div className="text-text-caption text-destructive leading-[1.4]" >
                   {importError}
                 </div>
               )}
@@ -652,7 +652,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 </div>
               )}
               {exportError && (
-                <div style={{ fontSize: "var(--text-caption)", color: "var(--destructive)", lineHeight: 1.4 }}>
+                <div className="text-text-caption text-destructive leading-[1.4]" >
                   {exportError}
                 </div>
               )}

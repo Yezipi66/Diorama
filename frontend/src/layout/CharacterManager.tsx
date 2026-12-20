@@ -1144,7 +1144,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
 
         {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}
         {error && (
-          <div className="flex items-center gap-2 px-4 py-1.5" style={{ background: "var(--destructive-soft)", color: "var(--destructive)", fontSize: "var(--text-xs)", borderBottom: "1px solid var(--border-hairline)" }}>
+          <div className="flex items-center gap-2 px-4 py-1.5 bg-destructive-soft text-destructive text-text-xs border-b1 border-b-border-hairline" >
             <span className="flex-1">{error}</span>
             <button className="text-muted-foreground text-text-caption" onClick={() => setError(null)} >✕</button>
           </div>
@@ -1256,7 +1256,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               <div style={{ fontSize: "var(--text-micro)", fontWeight: 600, letterSpacing: "0.09em", textTransform: "uppercase", color: "var(--subtle-foreground)", padding: "8px 14px 2px" }}>
                 用户
               </div>
-              <div className="overflow-y-auto" style={{ maxHeight: "38%", minHeight: "150px" }}>
+              <div className="overflow-y-auto max-h-[38%] min-h-[150px]" >
                 {userCards.length === 0 ? (
                   <div style={{ padding: "4px 14px 10px", fontSize: "var(--text-caption)", color: "var(--subtle-foreground)" }}>暂无用户卡</div>
                 ) : (
@@ -1338,7 +1338,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             <div className="flex flex-col h-full">
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
-                <User className="mb-3 size-16" style={{ color: "var(--subtle-foreground)", opacity: 0.3 }} />
+                <User className="mb-3 size-16 text-subtle-foreground opacity-30"  />
                 <p className="text-muted-foreground text-text-sm" >选择一个角色</p>
               </div>
             ) : (
@@ -1732,7 +1732,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               onCancel={cancelCardGeneration}
             />
             {genError ? (
-              <p role="alert" style={{ fontSize: "var(--text-caption)", color: "var(--destructive)", lineHeight: 1.5 }}>
+              <p className="text-text-caption text-destructive leading-[1.5]" role="alert" >
                 {genError}
               </p>
             ) : null}
@@ -1906,9 +1906,9 @@ function StateTab({
         className="cm-panel flex flex-col items-center justify-center"
         style={{ padding: "40px 24px", textAlign: "center", gap: 6 }}
       >
-        <User className="size-8" style={{ color: "var(--subtle-foreground)", opacity: 0.4 }} />
+        <User className="size-8 text-subtle-foreground opacity-40"  />
         <p className="text-text-body text-muted-foreground" >角色状态属于某个世界</p>
-        <p style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", lineHeight: 1.7 }}>
+        <p className="text-text-caption text-subtle-foreground leading-[1.7]" >
           健康、位置、情绪、关系、内在的当前值
           <br />
           全部存在某个世界的名册里。先进入一个世界，再回来看。
@@ -1968,7 +1968,7 @@ function StateTab({
             ))}
           </div>
           <div className="flex items-center gap-2 mt-2" >
-            <span style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", flex: 1 }}>
+            <span className="text-text-caption text-subtle-foreground flex-1" >
               {positionText({ realm, zone, scene, detail }) || "位置未设置"}
             </span>
             <button
@@ -2276,11 +2276,11 @@ function RoleWorldSection({ characterId }: { characterId: string }) {
       <SectionTitle>角色立场</SectionTitle>
       <div className="cm-panel" style={{ padding: "12px 14px" }}>
         {failed ? (
-          <p style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", lineHeight: 1.7 }}>
+          <p className="text-text-caption text-subtle-foreground leading-[1.7]" >
             读取失败 — 存储没有回答。这与「尚未形成」不同。
           </p>
         ) : reading === null ? (
-          <p style={{ fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", lineHeight: 1.7 }}>
+          <p className="text-text-caption text-subtle-foreground leading-[1.7]" >
             尚未形成 · 约五个用户回合后由后台生成，也可在对话中由角色要求重新考虑。
           </p>
         ) : (
@@ -2376,7 +2376,7 @@ function CardTab({
       <div>
         <SectionTitle>立绘</SectionTitle>
         <div className="cm-panel" style={{ padding: "10px 14px" }}>
-          <div className="flex items-center gap-3" style={{ flexWrap: "nowrap" }}>
+          <div className="flex items-center gap-3 flex-nowrap" >
             {portraitUrl ? (
               <img
                 src={portraitUrl}
@@ -2510,7 +2510,7 @@ function CardTab({
                       style={{ padding: "5px 8px", fontSize: "var(--text-xs)", fontFamily: "var(--font-serif)", boxSizing: "border-box" }}
                     />
                   ) : (
-                    <span className="min-w-0 flex-1 break-words" style={{ fontSize: "var(--text-body)", color: "var(--foreground)", fontFamily: "var(--font-serif)" }}>
+                    <span className="min-w-0 flex-1 break-words text-text-body text-foreground font-serif" >
                       {current || DASH}
                     </span>
                   )}
@@ -2587,7 +2587,7 @@ function FieldCard({ label, value }: { label: string; value: string }) {
   return (
     <div className="cm-row">
       <span className="text-text-xs text-muted-foreground min-w-18" >{label}</span>
-      <span className="flex-1" style={{ fontSize: "var(--text-body)", color: "var(--foreground)", fontFamily: "var(--font-serif)" }}>{value}</span>
+      <span className="flex-1 text-text-body text-foreground font-serif" >{value}</span>
     </div>
   );
 }
@@ -2644,7 +2644,7 @@ function RelationshipsSection({
                     style={{ padding: "5px 8px", fontSize: "var(--text-xs)", fontFamily: "var(--font-serif)" }}
                   />
                 ) : (
-                  <span className="flex-1" style={{ fontSize: "var(--text-body)", color: "var(--muted-foreground)", fontFamily: "var(--font-serif)" }}>
+                  <span className="flex-1 text-text-body text-muted-foreground font-serif" >
                     {r.summary}
                   </span>
                 )}
@@ -2798,7 +2798,7 @@ function InteriorSection({
         ))}
       </FieldGroup>
       <div className="flex items-center gap-2 mt-[6px]" >
-        <p style={{ fontSize: "var(--text-micro)", color: "var(--subtle-foreground)", flex: 1 }}>
+        <p className="text-text-micro text-subtle-foreground flex-1" >
           多项用「; 」分隔。保存后立即作为角色的当前状态生效，角色卡不变；
           要同时修改角色卡，点「角色卡」标签。
         </p>

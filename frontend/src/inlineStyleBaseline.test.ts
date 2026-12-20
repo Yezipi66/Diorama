@@ -15,21 +15,21 @@ import { describe, it, expect } from "vitest";
 // @ts-expect-error type error without @types/node package
 const SRC = path.resolve(process.cwd(), "src");
 
-/** 各文件当前的内联 style 出现次数（2026-12-21 校准）。只许往下改。 */
+/** 各文件当前的内联 style 出现次数（2026-12-21 v3 批次后校准）。只许往下改。 */
 const BASELINE: Record<string, number> = {
-  "layout/CharacterManager.tsx": 87,
-  "character/CardProposalPanel.tsx": 30,
-  "layout/SceneManager.tsx": 30,
-  "layout/CharExchange.tsx": 25,
-  "character/PortraitManagerModal.tsx": 19,
-  "layout/LorebookManager.tsx": 17,
-  "world/MemoryPanel.tsx": 16,
+  "layout/CharacterManager.tsx": 73,
+  "layout/SceneManager.tsx": 28,
+  "character/CardProposalPanel.tsx": 26,
+  "layout/CharExchange.tsx": 23,
+  "character/PortraitManagerModal.tsx": 18,
+  "world/MemoryPanel.tsx": 14,
+  "layout/LorebookManager.tsx": 14,
   "layout/CropEditor.tsx": 11,
   "character/CardFieldRow.tsx": 8,
   "world/WorldManager.tsx": 8,
   "world/StoryBook.tsx": 5,
   "layout/ThreeColumn.tsx": 4,
-  "sessions/WorldCreationWizard.tsx": 4,
+  "sessions/WorldCreationWizard.tsx": 3,
 };
 
 function countFile(file: string): number {

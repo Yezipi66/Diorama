@@ -32,7 +32,7 @@ function Ideas() {
     return () => clearTimeout(t);
   }, []);
   return (
-    <div style={{ height: "100dvh", display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
+    <div className="h-[100dvh] flex flex-col justify-end" >
       <Composer onSend={async () => {}} onDraft={() => never() as Promise<string[]>} />
     </div>
   );

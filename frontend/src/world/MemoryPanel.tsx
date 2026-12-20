@@ -195,7 +195,7 @@ export function MemoryPanel({
             data-slot="memory-batch-bar"
             style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)" }}
           >
-            <span style={{ flex: 1, color: "var(--muted-foreground)" }}>已选 {picked.size} 条统一记忆</span>
+            <span className="flex-1 text-muted-foreground" >已选 {picked.size} 条统一记忆</span>
             <button className="cm-btn" style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }} onClick={() => setPicked(new Set())}>
               取消选择
             </button>
@@ -271,7 +271,7 @@ export function MemoryPanel({
                           }
                         />
                       ) : null}
-                      <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="flex-1 min-w-0" >
                         <p style={{ fontSize: "var(--text-body)", lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                           {m.content}
                           {m.category ? (
