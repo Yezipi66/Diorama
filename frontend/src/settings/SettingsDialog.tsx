@@ -71,7 +71,7 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   { id: "state", label: "状态", group: "模型与通道", child: true },
   { id: "write", label: "写入", group: "模型与通道", child: true },
   { id: "card", label: "角色与立绘", group: "模型与通道", child: true },
-  { id: "session", label: "世界与数据", group: "数据与界面" },
+  { id: "session", label: "世界与数据", group: "进阶" },
   { id: "semantic-model", label: "语义召回模型", group: "进阶", child: true },
   { id: "advanced", label: "提示词模板", group: "进阶" },
 ];
