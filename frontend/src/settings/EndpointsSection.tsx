@@ -910,8 +910,12 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       ) : null}
                     </div>
 
+                    {/* 网关动辄上百个模型，默认收起；选模型用「模型分配」里的选择器。 */}
                     {models.length > 0 ? (
-                      <p className="text-caption text-muted-foreground">{models.join("、")}</p>
+                      <details className="text-caption text-muted-foreground">
+                        <summary className="cursor-pointer select-none">查看全部 {models.length} 个模型</summary>
+                        <p className="mt-1 break-words">{models.join("、")}</p>
+                      </details>
                     ) : null}
                   </>
                 ) : null}
@@ -921,31 +925,11 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
         </div>
       )}
 
-      <div className="space-y-3 rounded-lg border border-border-hairline p-3">
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" aria-label="对话流式输出" checked={chatOptions.streaming}
-            onChange={(e) => { setChatOptions((p) => ({ ...p, streaming: e.target.checked })); setDirty(true); }}
-            className="size-3.5 accent-primary" />
-          <span>对话流式输出</span>
-          <span className="text-caption text-muted-foreground">边生成边显示；不支持时退回完整回复</span>
-        </label>
-        <div className="grid grid-cols-3 gap-2">
-          {([["conversationTemperature", "temperature", "温度"], ["conversationTopP", "top_p", "Top P"], ["conversationMaxTokens", "max_tokens", "最大输出"]] as const).map(([id, key, label]) => (
-            <div key={id} className="min-w-0 space-y-1">
-              <Label htmlFor={id} className="text-micro text-muted-foreground">{label}</Label>
-              <Input id={id} aria-label={`对话${label}`} inputMode="decimal" placeholder="默认" value={chatOptions[key]}
-                onChange={(e) => { setChatOptions((p) => ({ ...p, [key]: e.target.value })); setDirty(true); }} className="h-8 text-xs" />
-            </div>
-          ))}
-        </div>
-        <p className="text-caption text-muted-foreground">温度、Top P、最大输出留空就不发送，保留服务商默认。</p>
-      </div>
-
       {lanes === null ? null : (
         <div className="space-y-2">
           <div>
             <h3 className="text-sm font-medium">模型分配</h3>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-caption text-muted-foreground">
               每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。立绘一路另可使用 ComfyUI 与 SD WebUI 端点，未绑定时不生成立绘，角色卡文字照常生成。
             </p>
           </div>
@@ -1067,10 +1051,31 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       />
                     </div>
                   ) : null}
+                  {lane.id === "chat" ? (
+                    // 对话的流式与采样参数放在「对话」这一路里，和其他几路的采样同处一格。
+                    <div className="col-span-2 space-y-2 sm:col-span-full">
+                      <label className="flex items-center gap-2 text-xs">
+                        <input type="checkbox" aria-label="对话流式输出" checked={chatOptions.streaming}
+                          onChange={(e) => { setChatOptions((p) => ({ ...p, streaming: e.target.checked })); setDirty(true); }}
+                          className="size-3.5 accent-primary" />
+                        <span>流式输出</span>
+                        <span className="text-caption text-muted-foreground">边生成边显示；不支持时退回完整回复</span>
+                      </label>
+                      <div className="grid grid-cols-3 gap-2 sm:max-w-sm">
+                        {([["conversationTemperature", "temperature", "温度"], ["conversationTopP", "top_p", "Top P"], ["conversationMaxTokens", "max_tokens", "最大输出"]] as const).map(([id, key, label]) => (
+                          <div key={id} className="min-w-0 space-y-1">
+                            <Label htmlFor={id} className="whitespace-nowrap text-micro text-muted-foreground">{label}</Label>
+                            <Input id={id} aria-label={`对话${label}`} inputMode="decimal" placeholder="默认" value={chatOptions[key]}
+                              onChange={(e) => { setChatOptions((p) => ({ ...p, [key]: e.target.value })); setDirty(true); }} className="h-8 min-w-0 text-xs" />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
-          <p className="text-caption text-muted-foreground">思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
+          <p className="text-caption text-muted-foreground">温度、Top P、最大输出、超时留空就不发送，用服务商默认。思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
         </div>
       )}
 

@@ -8,7 +8,17 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.graphics.Bitmap
+import android.os.Process
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -163,6 +173,10 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
     webView.addJavascriptInterface(Bridge(), "DioramaHost")
+    // WebView 自己的默认底色是白的，和窗口底一样要改成界面色（见 colors.xml）。
+    webView.setBackgroundColor(ContextCompat.getColor(this, R.color.app_background))
+    // wry 的 WebViewClient 是在这之后才装上的，等一帧再包。
+    webView.post { guardRenderProcess(webView) }
 
     // 只**读**不消费：回调里原样返回 insets，界面仍然是全屏，留白交给网页。
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
@@ -179,6 +193,59 @@ class MainActivity : TauriActivity() {
       insets
     }
     webView.post { ViewCompat.requestApplyInsets(webView) }
+  }
+
+  /**
+   * 渲染进程兜底。
+   *
+   * 内存紧时系统可能单独杀掉 WebView 的渲染进程。wry 的 RustWebViewClient
+   * 没处理 `onRenderProcessGone`，默认返回 false，系统就把整个应用一起杀掉
+   * （用户看到的是闪退）。死掉的 WebView 不能复用，Tauri 也没有重建它的入口，
+   * 所以这里改成：干净地重启一次应用。后台队列落在 SQLite 里，重启后接着跑；
+   * 只有正在生成的那一句会丢 —— 和闪退一样，但不会弹崩溃，并直接回到应用。
+   *
+   * 做法是包一层：原 client 的五个方法原样转交（资源拦截、导航、页面事件
+   * 都还是 wry 在管），只多接 `onRenderProcessGone` 这一个。
+   */
+  private fun guardRenderProcess(webView: WebView) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_CLIENT)) return
+    val inner = WebViewCompat.getWebViewClient(webView)
+    if (inner is RenderGuardClient) return
+    webView.webViewClient = RenderGuardClient(inner) { relaunch() }
+  }
+
+  private fun relaunch() {
+    Log.e("Diorama", "WebView 渲染进程已结束，重启应用")
+    val intent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    }
+    if (intent != null) startActivity(intent)
+    finish()
+    Process.killProcess(Process.myPid())
+  }
+
+  private class RenderGuardClient(
+    private val inner: WebViewClient,
+    private val onGone: () -> Unit,
+  ) : WebViewClient() {
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+      inner.shouldInterceptRequest(view, request)
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+      inner.shouldOverrideUrlLoading(view, request)
+
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) =
+      inner.onPageStarted(view, url, favicon)
+
+    override fun onPageFinished(view: WebView, url: String) = inner.onPageFinished(view, url)
+
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
+      inner.onReceivedError(view, request, error)
+
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+      onGone()
+      return true
+    }
   }
 
   /** 把当前 inset 推给网页。网页还没加载完时 `__dioramaHostInsets` 不存在，推了也无害。 */

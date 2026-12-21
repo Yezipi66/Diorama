@@ -1,6 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.diorama_ui" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- 界面固定暗色（index.html 写死 class="dark"），窗口底也固定暗色，
+             不跟系统亮暗走；否则亮色模式下切回前台会闪白。 -->
+        <item name="android:windowBackground">@color/app_background</item>
     </style>
 </resources>

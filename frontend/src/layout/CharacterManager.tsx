@@ -35,6 +35,7 @@ import {
   requestCardGeneration,
   saveCharacterPortrait,
   getRoleWorld,
+  NO_ACTIVE_SESSION,
   type CardProposalDto,
   type RuntimeStateDto,
   cancelLlmCall,
@@ -161,6 +162,18 @@ ${MANAGER_TOKENS_CSS}
   background: var(--surface-veil);
 }
 /* 面板里的一行：没有自己的底色，只有一条极淡的分隔线 */
+/* 字段下的说明文字。有立绘时补一层底，否则字直接压在图上看不清。 */
+.cm-hint {
+  margin-top: 6px;
+  font-size: var(--text-caption);
+  line-height: 1.6;
+  color: var(--subtle-foreground);
+}
+[data-has-portrait="true"] .cm-hint {
+  background: var(--surface-veil);
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+}
 .cm-row {
   display: flex;
   align-items: center;
@@ -1945,8 +1958,8 @@ function StateTab({
             </button>
           </div>
         </div>
-        <p className="mt-[6px] text-text-micro text-subtle-foreground" >
-          正常、受伤可说话可行动；昏迷、睡着不可；死亡不可。
+        <p className="cm-hint">
+          正常、受伤：照常说话和行动。昏迷、睡着：暂时无法说话和行动。死亡：不再说话和行动。
         </p>
       </div>
 
@@ -2013,8 +2026,8 @@ function StateTab({
             保存情绪
           </button>
         </div>
-        <p className="mt-1 text-text-micro text-subtle-foreground" >
-          此项通常由角色在发言时自动更新；此处可手动改写。清空表示角色尚未形成相关记录。
+        <p className="cm-hint">
+          角色发言时会自动更新，也可以在此页手动改。留空表示还没有记录。
         </p>
       </div>
 
@@ -2097,12 +2110,6 @@ function companionName(id: string, roster: SessionRosterEntryDto[]): string {
   if (hit?.name) return hit.name;
   return id.startsWith("user_") ? "玩家" : "未知角色";
 }
-
-const COMPANION_HINT_STYLE: React.CSSProperties = {
-  fontSize: "var(--text-micro)",
-  color: "var(--subtle-foreground)",
-  lineHeight: 1.7,
-};
 
 /**
  * 角色状态页的随身关系。
@@ -2210,11 +2217,10 @@ function CompanionSection({
           ))}
         </div>
       </div>
-      <p className="mt-[6px]" >
-        随身关系只有当事双方知道：追随者与被追随者、寄宿者与宿主。玩家的心声只有寄宿在玩家身上的角色听得到。
-      </p>
-      <p style={COMPANION_HINT_STYLE}>
-        可自行离开：角色可自己结束追随。可自行现身：寄宿时角色可自己现身或隐去。
+      <p className="cm-hint">
+        随身关系只有当事双方知道（追随者与被追随者、寄宿者与宿主）。玩家的心声只有寄宿在玩家身上的角色听得到。
+        <br />
+        可自行离开：角色能自己决定不再追随。可自行现身：寄宿中的角色能自己决定现身或隐身。
       </p>
     </div>
   );
@@ -2248,41 +2254,46 @@ function CompanionSection({
  */
 function RoleWorldSection({ characterId }: { characterId: string }) {
   const [reading, setReading] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  // none：未进入世界（立场按世界分别记录，没开局就没有可看的）；error：真读不到。
+  const [problem, setProblem] = useState<"none" | "error" | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    // Reset before fetching, so switching from a character who has a reading to
-    // one who does not shows "not yet" immediately rather than the previous
-    // character's opinion for as long as the fetch takes — the stale value would
-    // otherwise be on screen under a different name.
+    // Reset before fetching, so switching characters never shows the previous
+    // character's reading under a new name while the fetch is in flight.
     setReading(null);
-    setFailed(false);
+    setProblem(null);
     let cancelled = false;
     void (async () => {
       try {
         const value = await getRoleWorld(characterId);
         if (!cancelled) setReading(value);
-      } catch {
-        if (!cancelled) setFailed(true);
+      } catch (e) {
+        if (cancelled) return;
+        setProblem(String(e).includes(NO_ACTIVE_SESSION) ? "none" : "error");
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [characterId]);
+  }, [characterId, attempt]);
 
+  const quiet = { fontSize: "var(--text-caption)", color: "var(--subtle-foreground)", lineHeight: 1.6 } as const;
   return (
     <div>
       <SectionTitle>角色立场</SectionTitle>
       <div className="cm-panel" style={{ padding: "12px 14px" }}>
-        {failed ? (
-          <p className="text-text-caption text-subtle-foreground leading-[1.7]" >
-            读取失败 — 存储没有回答。这与「尚未形成」不同。
-          </p>
+        {problem === "none" ? (
+          <p className="text-text-caption text-subtle-foreground leading-[1.6]">进入世界后才能查看。立场是角色对当前世界的看法，每个世界各有一份。</p>
+        ) : problem === "error" ? (
+          <div className="flex items-center gap-2">
+            <p className="flex-1 text-text-caption text-subtle-foreground leading-[1.6]">暂时没能读取到角色立场。</p>
+            <button className="cm-btn shrink-0" onClick={() => setAttempt((n) => n + 1)}>
+              重试
+            </button>
+          </div>
         ) : reading === null ? (
-          <p className="text-text-caption text-subtle-foreground leading-[1.7]" >
-            尚未形成 · 约五个用户回合后由后台生成，也可在对话中由角色要求重新考虑。
-          </p>
+          <p style={quiet}>还没有形成。对话约五个回合后会自动生成。</p>
         ) : (
           <p
             style={{
@@ -2729,8 +2740,8 @@ function RelationshipsSection({
           </button>
         </div>
       </div>
-      <p className="mt-[6px] text-text-micro text-subtle-foreground" >
-        此项通常由角色在发言时自动更新；此处可手动改写。每条关系按方向分别记录，A 对 B 与 B 对 A 为两条。
+      <p className="cm-hint">
+        角色发言时会自动更新，也可以在此页手动改。关系分方向记录：A 对 B、B 对 A 是两条。
       </p>
     </div>
   );
@@ -2797,10 +2808,9 @@ function InteriorSection({
           </div>
         ))}
       </FieldGroup>
-      <div className="flex items-center gap-2 mt-[6px]" >
-        <p className="text-text-micro text-subtle-foreground flex-1" >
-          多项用「; 」分隔。保存后立即作为角色的当前状态生效，角色卡不变；
-          要同时修改角色卡，点「角色卡」标签。
+      <div className="mt-[6px] flex items-center gap-2">
+        <p className="cm-hint mt-0 flex-1">
+          多项用「; 」分隔。保存后只改角色当前的状态，角色卡不变；要改角色卡，去「角色卡」标签。
         </p>
         <button
           onClick={() => void onSave({ personality, principles, long_term_goals: goals, role_anchors: anchors })}

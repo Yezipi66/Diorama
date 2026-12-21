@@ -6330,6 +6330,43 @@ pub struct CharExportRow {
 ///
 /// 文件名用角色名（导出方知道名字，接收方好认）；两个角色同名时后一个
 /// 追加 id 后缀，同批里不落两个同名文件。目录不存在时创建。
+/// 导出角色为 PNG：立绘或头像源图内嵌 ccv3 与自家两块 tEXt（源必须是 PNG）。
+#[tauri::command]
+fn export_character_png(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    kind: String,
+    out_dir: String,
+) -> Result<String, String> {
+    let (_repo, cards_dir) = read_store_for(&state)?;
+    let cards_dir_str = cards_dir
+        .to_str()
+        .ok_or_else(|| format!("卡目录不是合法路径: {}", cards_dir.display()))?;
+    let parsed_kind = match kind.as_str() {
+        "portrait" => dio_app::char_interop::PngExportKind::Portrait,
+        "avatar" => dio_app::char_interop::PngExportKind::Avatar,
+        other => return Err(format!("未知导出图类型: {other}")),
+    };
+    let out = std::path::Path::new(&out_dir);
+    std::fs::create_dir_all(out).map_err(|e| format!("无法创建导出目录 {out_dir}: {e}"))?;
+    let name = character_name(std::path::Path::new(&cards_dir), &character_id)
+        .unwrap_or_else(|| character_id.clone());
+    let mut file_name = format!("{name}.png");
+    if out.join(&file_name).exists() {
+        file_name = format!("{name}_{character_id}.png");
+    }
+    let bytes = dio_app::char_interop::export_character_png(
+        std::path::Path::new(&cards_dir_str),
+        &dio_core::session::CharacterId::new(character_id.clone()),
+        parsed_kind,
+        &std::env::var("DIORAMA_USER_NAME").unwrap_or_else(|_| "玩家".to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    let out_path = out.join(&file_name);
+    std::fs::write(&out_path, bytes).map_err(|e| format!("无法写入 {file_name}: {e}"))?;
+    Ok(out_path.display().to_string())
+}
+
 #[tauri::command]
 fn export_character_chars(
     state: tauri::State<'_, AppState>,
@@ -11665,6 +11702,7 @@ pub fn run() {
             stage_external_character_import,
             refine_import_proposal,
             export_character_chars,
+            export_character_png,
             list_char_packages,
             list_slash_commands,
             save_file_dialog,

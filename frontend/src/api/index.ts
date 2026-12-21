@@ -1948,7 +1948,7 @@ export async function openFileDialog(): Promise<string | null> {
 // ─── 角色状态 ───
 
 export async function getRoleWorld(characterId: string): Promise<string | null> {
-  return invoke<string | null>("get_role_world", { characterId });
+  return invoke<string | null>("get_role_world", { character: characterId });
 }
 
 // ─── 批量导出/导入（统一管理页）───
