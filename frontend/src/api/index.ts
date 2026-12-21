@@ -1498,7 +1498,9 @@ export interface SemanticModelFilesStatus {
   bytes: number;
 }
 
-/** 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值。 */
+/**
+ * 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值。
+ */
 export interface SemanticRuntimeStatus {
   installed: boolean;
   variant: "cpu" | "gpu" | null;
@@ -1526,9 +1528,19 @@ export async function getSemanticModelStatus(): Promise<SemanticModelStatus> {
   return invoke<SemanticModelStatus>("get_semantic_model_status", {});
 }
 
-/** 下载模型与运行时；进度走 `semantic-model-progress` 事件，不在返回值里。 */
-export async function downloadSemanticModel(variant: "cpu" | "gpu"): Promise<void> {
-  await invoke<void>("download_semantic_model", { variant });
+/** 模型下载源：`hf` 直连 huggingface.co，`hf-mirror` 走国内镜像 hf-mirror.com。 */
+export type SemanticModelSource = "hf" | "hf-mirror";
+
+/**
+ * 下载模型与运行时；进度走 `semantic-model-progress` 事件，不在返回值里。
+ * 安卓只有一种运行时（Maven 上 onnxruntime-android 的 AAR），`variant` 不起作用；
+ * `source` 为 `hf-mirror` 时运行时也改走阿里云 Maven 镜像。
+ */
+export async function downloadSemanticModel(
+  variant: "cpu" | "gpu",
+  source: SemanticModelSource = "hf",
+): Promise<void> {
+  await invoke<void>("download_semantic_model", { variant, source });
 }
 
 /** 删除模型与运行时目录；删完后续查询的 `active` 自然变 false。 */

@@ -2,7 +2,7 @@
 
 状态：设计定稿，实施中。Owner 裁决（2026-11-26）：用 `bge-small-zh-v1.5`，
 模型不随软件发行，用户直连下载，延迟权重 0.7 / 准确 0.3。
-安卓端暂无方案（见「平台分支」）。
+2026-12-21：安卓端接入，模型与运行时同桌面一样由用户在设置页选装，安装包不带（见「平台分支」）。
 
 ## 归属
 
@@ -39,9 +39,18 @@
 |---|---|---|---|
 | Linux x86_64 | HF resolve 直连 | 官方 release，CPU / GPU 两版 | supported |
 | Windows x86_64 | 同上 | 同上（GPU 走 DirectML 版） | supported |
-| Android | — | — | **unsupported**，UI 显示说明，不显示下载按钮 |
+| Android | 同上 | Maven Central 的 `onnxruntime-android-1.21.0.aar`（MIT），解出本机 ABI 的 `jni/<abi>/libonnxruntime.so` 放进 cache 根 `models/onnxruntime/`；国内源用阿里云 Maven 镜像 | supported，选装，安装包不带 |
 
-安卓没有方案的原因（记录在案，避免反复重查）：
+不把运行时打进 APK 的原因：分发即要随包附 ONNX Runtime 的许可与第三方声明，
+并承担 AGPL 对应源码的说明义务；改为用户自行下载后，Diorama 不分发任何第三方二进制。
+已知风险：运行时 .so 从应用私有目录 dlopen，需真机确认；若将来上架 Google Play，
+其政策禁止从 Play 以外下载可执行代码，届时要改用 Play Feature Delivery。
+
+模型文件来源：BAAI 原仓库没有 ONNX 导出（`model.onnx` 404），改用
+`Xenova/bge-small-zh-v1.5` 的 `onnx/model.onnx`（同一份权重），钉在提交
+`75c43b06…`。下载源可选 huggingface.co 或国内镜像 hf-mirror.com。
+
+安卓原先没有方案的原因（已按下列方式解决：模型与运行时都在 App 内选装）：
 1. 发行：APK 是手工产物，CI 无 android job / SDK / NDK / 签名。
 2. 运行时：当前 `ort` 用 `load-dynamic` 加载桌面 `.so`；
    Android 需要 arm64-v8a 的 onnxruntime-android AAR / `.so`，另一条构建路径。

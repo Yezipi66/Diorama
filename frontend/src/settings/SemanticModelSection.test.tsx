@@ -23,7 +23,7 @@ vi.mock("../layout/windowApi", () => ({
 // SettingsDialog 整页渲染还要这几路；缺一路它会在读取设置时抛错，新页根本出不来。
 vi.mock("../api", () => ({
   getSemanticModelStatus: () => getSemanticModelStatus(),
-  downloadSemanticModel: (variant: "cpu" | "gpu") => downloadSemanticModel(variant),
+  downloadSemanticModel: (variant: "cpu" | "gpu", source?: string) => downloadSemanticModel(variant, source),
   deleteSemanticModel: () => deleteSemanticModel(),
   getSettings: () =>
     Promise.resolve({
@@ -105,15 +105,22 @@ describe(
   "语义召回模型区块",
   { timeout: 15_000 },
   () => {
-  it("安卓端只显示说明，没有下载按钮与变体选择", async () => {
-    getSemanticModelStatus.mockResolvedValue(
-      makeStatus({ platform: "android", supported: false }),
-    );
+  it("安卓端选装：没有 CPU/GPU 变体选择，可选国内镜像", async () => {
+    getSemanticModelStatus.mockResolvedValue(makeStatus({ platform: "android" }));
+    render(<SemanticModelSection />);
+    expect(await screen.findByTestId("semantic-download")).toBeTruthy();
+    expect(screen.queryByTestId("semantic-variant-cpu")).toBeNull();
+    expect(screen.getByText(/阿里云 Maven/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("semantic-source-mirror"));
+    fireEvent.click(screen.getByTestId("semantic-download"));
+    await waitFor(() => expect(downloadSemanticModel).toHaveBeenCalledWith("cpu", "hf-mirror"));
+  });
+
+  it("平台不支持时只显示说明", async () => {
+    getSemanticModelStatus.mockResolvedValue(makeStatus({ supported: false }));
     render(<SemanticModelSection />);
     expect(await screen.findByTestId("semantic-unsupported")).toBeTruthy();
     expect(screen.queryByTestId("semantic-download")).toBeNull();
-    expect(screen.queryByTestId("semantic-variant-cpu")).toBeNull();
-    expect(screen.queryByTestId("semantic-delete")).toBeNull();
   });
 
   it("未安装时显示下载按钮、来源与 CPU/GPU 变体选择", async () => {
@@ -121,7 +128,8 @@ describe(
     expect(await screen.findByTestId("semantic-download")).toBeTruthy();
     expect((screen.getByTestId("semantic-variant-cpu") as HTMLInputElement).checked).toBe(true);
     expect((screen.getByTestId("semantic-variant-gpu") as HTMLInputElement).checked).toBe(false);
-    expect(screen.getByText(/来源：Hugging Face/)).toBeTruthy();
+    expect(screen.getByText(/来源：bge-small-zh-v1.5/)).toBeTruthy();
+    expect((screen.getByTestId("semantic-source-hf") as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/体积：/)).toBeTruthy();
   });
 
@@ -143,14 +151,14 @@ describe(
     expect(screen.getByTestId("semantic-progress-text").textContent).toContain("50%");
     expect(screen.queryByTestId("semantic-download")).toBeNull();
     finishDownload();
-    await waitFor(() => expect(downloadSemanticModel).toHaveBeenCalledWith("cpu"));
+    await waitFor(() => expect(downloadSemanticModel).toHaveBeenCalledWith("cpu", "hf"));
   });
 
   it("已安装但当前未启用时照实显示未启用", async () => {
     getSemanticModelStatus.mockResolvedValue({ ...INSTALLED, active: false });
     render(<SemanticModelSection />);
     const label = await screen.findByTestId("semantic-active");
-    expect(label.textContent).toContain("当前未启用");
+    expect(label.textContent).toContain("重启应用后启用");
     expect(label.textContent).toContain("已安装");
     expect(label.textContent).not.toContain("当前已启用");
   });
@@ -185,7 +193,7 @@ describe(
   });
 });
 
-describe("实验性功能导航按平台生成", () => {
+describe("实验性功能导航在各平台都生成", () => {
   it("桌面端生成「实验性功能」与「语义召回模型」两项", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     expect(await screen.findByRole("button", { name: "实验性功能" })).toBeTruthy();
@@ -193,18 +201,13 @@ describe("实验性功能导航按平台生成", () => {
     expect(screen.getByTestId("settings-page-semantic-model")).toBeTruthy();
   });
 
-  it("安卓端不生成那两项，其余设置页照常可用", async () => {
+  it("安卓端同样生成那两项，其余设置页照常可用", async () => {
     isAndroid.value = true;
     render(<SettingsDialog open onOpenChange={() => {}} />);
-
-    // 不生成节点，不是渲染一个点了没反应的入口。
-    expect(screen.queryByRole("button", { name: "实验性功能" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "语义召回模型" })).toBeNull();
-    expect(screen.queryByTestId("settings-page-semantic-model")).toBeNull();
-
-    // 安卓端仍然能配 LLM 接口与各系统页。
-    expect(await screen.findByRole("button", { name: "连接与模型" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "世界与数据" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "实验性功能" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "语义召回模型" })).toBeTruthy();
+    expect(screen.getByTestId("settings-page-semantic-model")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "连接与模型" })).toBeTruthy();
     expect(screen.getByTestId("settings-page-overview")).toBeTruthy();
   });
 });

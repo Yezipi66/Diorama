@@ -347,6 +347,12 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun insets(): String = insetsJson
 
+    /** 语义召回模型装好后，进程级单例要重启才会重新加载。 */
+    @JavascriptInterface
+    fun relaunch() {
+      runOnUiThread { this@MainActivity.relaunch() }
+    }
+
     @JavascriptInterface
     fun saveFile(srcPath: String, suggestedName: String, mime: String, callbackId: String) {
       runOnUiThread {
