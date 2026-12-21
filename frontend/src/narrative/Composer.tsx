@@ -26,7 +26,7 @@ import { isAndroidPlatform } from "../layout/windowApi";
  * | 模型 | 输入框 | 按钮 |
  * |---|---|---|
  * | 空闲 | 有字 | `→`，`text-primary` —— 普通状态 |
- * | 回答中 | 空 | 转圈（`LoaderCircle` + `animate-spin`），灰的；传了 `onStop` 时转圈里套一个方块，点它停止本轮回复（所有者 2026-12-21） |
+ * | 回答中 | 空 | 转圈（`LoaderCircle` + `animate-spin`），灰的；传了 `onStop` 时转圈里套一个方块，点它停止用户回合的回复（所有者 2026-12-21） |
  * | 回答中 | 有字 | `→`，`text-muted-foreground` —— **灰的**，这就是「换个颜色」 |
  *
  * 灰箭头那一格是这套设计的重点：它不是「普通状态的 →」，而是「模型还在忙，
@@ -57,7 +57,7 @@ export interface ComposerProps {
   /** 这一回合正在被回答（`chat-busy` 事件，#47）。 */
   generating?: boolean;
   /**
-   * 停止本轮回复（对话继续）。传了才能点转圈那个按钮；点完到 `generating`
+   * 停止用户回合的回复（对话继续）。传了才能点转圈那个按钮；点完到 `generating`
    * 变回 false 之前按钮保持禁用，避免连点。
    */
   onStop?: () => Promise<void>;
@@ -713,7 +713,7 @@ export function Composer({
             // 回答中按下是排队，不是插队 —— 提示语按这个说法写。
             title={
               showSpinner && onStop
-                ? "停止本轮回复，对话不会结束"
+                ? "停止用户回合的回复，对话不会结束"
                 : generating && hasText
                   ? "当前回复结束后发送"
                   : undefined
