@@ -10746,14 +10746,45 @@ use dio_retrieval::embedding::real::backend::{BGE_SMALL_ZH_MODEL_ENV, ONNXRUNTIM
 const SEMANTIC_MODEL_DIR_NAME: &str = "bge-small-zh-v1.5";
 const SEMANTIC_RUNTIME_DIR_NAME: &str = "onnxruntime";
 const REQUIRED_MODEL_FILES: [&str; 3] = ["model.onnx", "tokenizer.json", "config.json"];
-const HF_BGE_BASE: &str = "https://huggingface.co/BAAI/bge-small-zh-v1.5/resolve/main";
+// BAAI/bge-small-zh-v1.5 原仓库只有 safetensors / pytorch 权重，没有 model.onnx
+// （原先拼 `BAAI/.../resolve/main/model.onnx` 一直是 404）。ONNX 用 Xenova 的
+// 官方导出（同一份权重，输入 input_ids/attention_mask/token_type_ids、输出
+// last_hidden_state，与 onnx.rs 的约定一致），并钉到具体提交，避免上游改文件后
+// 悄悄换掉模型、改变 ContractId。
+const SEMANTIC_MODEL_REPO: &str = "Xenova/bge-small-zh-v1.5";
+const SEMANTIC_MODEL_REVISION: &str = "75c43b069aac4d136ba6bc1122f995fedcfd2781";
+/// 本地文件名 → 仓库内路径。
+const SEMANTIC_MODEL_REMOTE: [(&str, &str); 3] = [
+    ("model.onnx", "onnx/model.onnx"),
+    ("tokenizer.json", "tokenizer.json"),
+    ("config.json", "config.json"),
+];
+/// 下载源。国内直连 huggingface.co 基本不通，给出镜像作为可选项。
+fn semantic_model_host(source: Option<&str>) -> &'static str {
+    match source {
+        Some("hf-mirror") => "https://hf-mirror.com",
+        _ => "https://huggingface.co",
+    }
+}
+
+fn semantic_model_urls(source: Option<&str>) -> Vec<(&'static str, String)> {
+    let host = semantic_model_host(source);
+    SEMANTIC_MODEL_REMOTE
+        .iter()
+        .map(|(local, remote)| {
+            (
+                *local,
+                format!("{host}/{SEMANTIC_MODEL_REPO}/resolve/{SEMANTIC_MODEL_REVISION}/{remote}"),
+            )
+        })
+        .collect()
+}
 const ORT_RELEASE_BASE: &str =
     "https://github.com/microsoft/onnxruntime/releases/download/v1.21.0";
 const SEMANTIC_PROGRESS_EVENT: &str = "semantic-model-progress";
 
 const ERR_CACHE: &str = "缓存目录暂不可用，操作未开始。";
 const ERR_VARIANT: &str = "运行时版本参数无效，下载未开始。";
-const ERR_ANDROID: &str = "安卓端暂不支持语义召回模型下载，当前仅有桌面版方案。";
 const ERR_PLATFORM: &str = "当前系统架构的运行时版本暂未支持，桌面 x86_64 可用。";
 const ERR_WIN_GPU: &str = "Windows 图形加速版运行时没有可直接下载的官方压缩包，CPU 版可用。";
 const ERR_NETWORK: &str = "下载失败：网络连接中断，重新下载可恢复。";
@@ -10898,10 +10929,19 @@ fn semantic_status_from(
     model_env: Option<&str>,
     runtime_env: Option<&str>,
 ) -> SemanticModelStatus {
-    let supported = platform != "android";
+    let supported = true;
     let missing = missing_model_files(model_dir);
     let installed = missing.is_empty();
-    let dylib = runtime_dylib(runtime_dir);
+    // 安卓的运行时打在 APK 里（Gradle 依赖 onnxruntime-android），安装时解压到
+    // nativeLibraryDir，MainActivity 在 Rust 启动前把路径写进环境变量；
+    // 这里认那条路径，不看 cache 下的 runtime 目录（安卓上它永远不存在）。
+    let dylib = if platform == "android" {
+        runtime_env
+            .filter(|path| !path.is_empty() && Path::new(path).is_file())
+            .map(PathBuf::from)
+    } else {
+        runtime_dylib(runtime_dir)
+    };
     let runtime_installed = dylib.is_some();
     let runtime_bytes = dylib
         .as_deref()
@@ -10911,7 +10951,6 @@ fn semantic_status_from(
     SemanticModelStatus {
         platform: platform.to_string(),
         supported,
-        // 安卓端即使本机碰巧有文件，也不会真正启用语义召回。
         active: supported && active_from_env(model_env, runtime_env),
         model: SemanticModelFilesStatus {
             installed,
@@ -10921,8 +10960,16 @@ fn semantic_status_from(
         },
         runtime: SemanticRuntimeStatus {
             installed: runtime_installed,
-            variant: runtime_variant(runtime_dir, runtime_installed),
-            path: runtime_installed.then(|| runtime_dir.to_string_lossy().into_owned()),
+            variant: if platform == "android" {
+                runtime_installed.then(|| "bundled".to_string())
+            } else {
+                runtime_variant(runtime_dir, runtime_installed)
+            },
+            path: if platform == "android" {
+                dylib.as_ref().map(|path| path.to_string_lossy().into_owned())
+            } else {
+                runtime_installed.then(|| runtime_dir.to_string_lossy().into_owned())
+            },
             bytes: runtime_bytes,
         },
     }
@@ -11212,15 +11259,22 @@ fn extract_dylib_from_zip(archive: &Path, target: &Path, wanted: &str) -> Result
     Err(ERR_EXTRACT.to_string())
 }
 
-fn download_semantic_model_blocking(app: &tauri::AppHandle, variant: &str) -> Result<(), String> {
+fn download_semantic_model_blocking(
+    app: &tauri::AppHandle,
+    variant: &str,
+    source: Option<&str>,
+) -> Result<(), String> {
     let variant = variant.trim().to_ascii_lowercase();
     if variant != "cpu" && variant != "gpu" {
         return Err(ERR_VARIANT.to_string());
     }
-    if semantic_platform() == "android" {
-        return Err(ERR_ANDROID.to_string());
-    }
-    let asset = runtime_asset(&variant)?;
+    // 安卓的运行时随 APK 发行，只下模型。
+    let bundled_runtime = semantic_platform() == "android";
+    let asset = if bundled_runtime {
+        None
+    } else {
+        Some(runtime_asset(&variant)?)
+    };
     let (model_dir, runtime_dir) = semantic_model_paths()?;
     let models_root = model_dir
         .parent()
@@ -11239,54 +11293,67 @@ fn download_semantic_model_blocking(app: &tauri::AppHandle, variant: &str) -> Re
     let staged_model = work.join("model");
     let staged_runtime = work.join("runtime");
     fs::create_dir_all(&staged_model).map_err(|_| ERR_INSTALL.to_string())?;
-    fs::create_dir_all(&staged_runtime).map_err(|_| ERR_INSTALL.to_string())?;
+    if !bundled_runtime {
+        fs::create_dir_all(&staged_runtime).map_err(|_| ERR_INSTALL.to_string())?;
+    }
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
         .build()
         .map_err(|_| ERR_NETWORK.to_string())?;
 
-    let model_urls: Vec<String> = REQUIRED_MODEL_FILES
-        .iter()
-        .map(|name| format!("{HF_BGE_BASE}/{name}"))
-        .collect();
-    let runtime_url = asset.url();
-    let mut total = head_len(&client, &runtime_url)
+    let model_urls = semantic_model_urls(source);
+    let runtime_url = asset.as_ref().map(|asset| asset.url());
+    let mut total = runtime_url
+        .as_deref()
+        .map(|url| head_len(&client, url))
+        .unwrap_or(0)
         + model_urls
             .iter()
-            .map(|url| head_len(&client, url))
+            .map(|(_, url)| head_len(&client, url))
             .sum::<u64>();
     emit_progress(app, 0, total);
 
-    let archive_tmp = work.join(format!("{}.tmp", asset.asset_name));
-    let mut downloaded =
-        download_file(&client, &runtime_url, &archive_tmp, app, 0, &mut total)?;
-    let staged_dylib = staged_runtime.join(asset.dylib_name);
-    match asset.kind {
-        ArchiveKind::Tgz => {
-            extract_dylib_from_tgz(&archive_tmp, &staged_dylib, asset.dylib_name)?
+    let mut downloaded = 0;
+    let mut staged_dylib = None;
+    if let (Some(asset), Some(runtime_url)) = (asset.as_ref(), runtime_url.as_deref()) {
+        let archive_tmp = work.join(format!("{}.tmp", asset.asset_name));
+        downloaded += download_file(&client, runtime_url, &archive_tmp, app, 0, &mut total)?;
+        let staged_dylib_path = staged_runtime.join(asset.dylib_name);
+        match asset.kind {
+            ArchiveKind::Tgz => {
+                extract_dylib_from_tgz(&archive_tmp, &staged_dylib_path, asset.dylib_name)?
+            }
+            ArchiveKind::Zip => {
+                extract_dylib_from_zip(&archive_tmp, &staged_dylib_path, asset.dylib_name)?
+            }
         }
-        ArchiveKind::Zip => {
-            extract_dylib_from_zip(&archive_tmp, &staged_dylib, asset.dylib_name)?
-        }
+        fs::write(staged_runtime.join("variant.txt"), variant.as_bytes())
+            .map_err(|_| ERR_INSTALL.to_string())?;
+        staged_dylib = Some(staged_dylib_path);
     }
-    fs::write(staged_runtime.join("variant.txt"), variant.as_bytes())
-        .map_err(|_| ERR_INSTALL.to_string())?;
 
-    for (name, url) in REQUIRED_MODEL_FILES.iter().zip(model_urls.iter()) {
+    for (name, url) in model_urls.iter() {
         let tmp = staged_model.join(format!("{name}.tmp"));
         downloaded += download_file(&client, url, &tmp, app, downloaded, &mut total)?;
         fs::rename(&tmp, staged_model.join(name)).map_err(|_| ERR_INSTALL.to_string())?;
     }
 
-    if downloaded == 0 || !model_installed(&staged_model) || !staged_dylib.is_file() {
+    let runtime_ok = bundled_runtime || staged_dylib.as_deref().is_some_and(Path::is_file);
+    if downloaded == 0 || !model_installed(&staged_model) || !runtime_ok {
         return Err(ERR_VERIFY.to_string());
     }
 
     // 先把旧安装挪开再放新的；第二个 swap 失败时第一个会自动回滚。
-    let runtime_swap = DirSwap::install(&staged_runtime, &runtime_dir)?;
+    let runtime_swap = if bundled_runtime {
+        None
+    } else {
+        Some(DirSwap::install(&staged_runtime, &runtime_dir)?)
+    };
     let model_swap = DirSwap::install(&staged_model, &model_dir)?;
-    runtime_swap.commit();
+    if let Some(swap) = runtime_swap {
+        swap.commit();
+    }
     model_swap.commit();
 
     let _ = wire_env_from_paths(&model_dir, &runtime_dir);
@@ -11312,9 +11379,10 @@ fn get_semantic_model_status() -> Result<SemanticModelStatus, String> {
 async fn download_semantic_model(
     app: tauri::AppHandle,
     variant: String,
+    source: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        download_semantic_model_blocking(&app, &variant)
+        download_semantic_model_blocking(&app, &variant, source.as_deref())
     })
     .await
     .map_err(|_| ERR_NETWORK.to_string())?
@@ -11421,9 +11489,10 @@ mod semantic_model_tests {
     }
 
     #[test]
-    fn android_status_is_unsupported_and_inactive() {
+    fn android_runtime_comes_from_bundled_env_not_cache_dir() {
         let scratch = Scratch::new();
         let (model, runtime, dylib) = complete_install(&scratch);
+        // 安卓：运行时路径来自 MainActivity 写的环境变量（nativeLibraryDir 下）。
         let status = semantic_status_from(
             "android",
             &model,
@@ -11432,10 +11501,17 @@ mod semantic_model_tests {
             Some(dylib.to_str().unwrap()),
         );
         assert_eq!(status.platform, "android");
-        assert!(!status.supported);
-        assert!(!status.active, "安卓端不启用语义召回");
+        assert!(status.supported);
+        assert!(status.active);
         assert!(status.model.installed);
         assert!(status.runtime.installed);
+        assert_eq!(status.runtime.variant.as_deref(), Some("bundled"));
+        assert_eq!(status.runtime.path.as_deref(), dylib.to_str());
+
+        // 环境变量没接（壳没打进运行时）：如实报未安装、未启用，不去 cache 下找。
+        let missing = semantic_status_from("android", &model, &runtime, Some(model.to_str().unwrap()), None);
+        assert!(!missing.runtime.installed);
+        assert!(!missing.active);
 
         let desktop = semantic_status_from(
             "desktop",
@@ -11446,6 +11522,18 @@ mod semantic_model_tests {
         );
         assert!(desktop.supported);
         assert!(desktop.active);
+    }
+
+    #[test]
+    fn semantic_model_urls_are_pinned_onnx_export_and_honor_mirror() {
+        let urls = semantic_model_urls(None);
+        let names: Vec<&str> = urls.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, REQUIRED_MODEL_FILES.to_vec());
+        assert!(urls[0].1.starts_with("https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/"));
+        assert!(urls[0].1.ends_with("/onnx/model.onnx"));
+        assert!(urls.iter().all(|(_, url)| url.contains(SEMANTIC_MODEL_REVISION)));
+        let mirror = semantic_model_urls(Some("hf-mirror"));
+        assert!(mirror.iter().all(|(_, url)| url.starts_with("https://hf-mirror.com/")));
     }
 
     #[test]
@@ -11570,6 +11658,9 @@ pub fn run() {
                     // 非空、绝对路径才会被 adoptable 接受（见 paths.rs）。
                     std::env::set_var("DIORAMA_HOME", &dir);
                     eprintln!("[diorama] Android data dir: {}", dir.display());
+                    // run() 开头那次接线时 DIORAMA_HOME 还没设，cache 根指错了地方，
+                    // 已下载的模型找不到。这里在任何会话开始前再接一次。
+                    wire_semantic_env_at_startup();
                 }
             }
             // 窗口开多大、开在哪：**都在屏幕里**。

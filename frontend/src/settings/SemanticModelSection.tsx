@@ -3,8 +3,10 @@ import {
   deleteSemanticModel,
   downloadSemanticModel,
   getSemanticModelStatus,
+  type SemanticModelSource,
   type SemanticModelStatus,
 } from "../api";
+import { canRelaunchOnAndroid, relaunchOnAndroid } from "../layout/androidHost";
 import { Button } from "../components/ui/button";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 
@@ -58,6 +60,7 @@ function SemanticModelPanel() {
   const [status, setStatus] = useState<SemanticModelStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [variant, setVariant] = useState<Variant>("cpu");
+  const [source, setSource] = useState<SemanticModelSource>("hf");
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -87,7 +90,7 @@ function SemanticModelPanel() {
     setProgress(null);
     setActionError(null);
     try {
-      await downloadSemanticModel(variant);
+      await downloadSemanticModel(variant, source);
       await refresh();
     } catch {
       setActionError("下载模型失败，操作未生效。");
@@ -133,12 +136,14 @@ function SemanticModelPanel() {
     return (
       <SectionFrame>
         <p data-testid="semantic-unsupported" className="text-sm">
-          安卓端暂不支持语义召回模型，发行与运行时构建尚无对应方案。
+          当前平台暂不支持语义召回模型。
         </p>
       </SectionFrame>
     );
   }
 
+  // 安卓的运行时随应用内置，只需下载模型；壳里没带运行时就如实说明，不给下载按钮。
+  const android = status.platform === "android";
   const installed = status.model.installed && status.runtime.installed;
   const totalBytes = status.model.bytes + status.runtime.bytes;
   const percent =
@@ -149,7 +154,7 @@ function SemanticModelPanel() {
   if (downloading) {
     return (
       <SectionFrame>
-        <p className="text-sm">正在下载模型与运行时…</p>
+        <p className="text-sm">{android ? "正在下载模型…" : "正在下载模型与运行时…"}</p>
         <div
           data-testid="semantic-progress"
           role="progressbar"
@@ -168,46 +173,87 @@ function SemanticModelPanel() {
     );
   }
 
+  if (android && !status.runtime.installed) {
+    return (
+      <SectionFrame>
+        <p data-testid="semantic-runtime-missing" className="text-sm">
+          这个安装包没有内置 ONNX Runtime，语义召回无法启用；现有词法召回不受影响。
+        </p>
+      </SectionFrame>
+    );
+  }
+
   if (!installed) {
-    const missing = !status.model.installed && !status.runtime.installed
-      ? "模型与运行时未安装，现有词法召回不受影响。"
-      : !status.model.installed
-        ? "模型文件未齐备，现有词法召回不受影响。"
-        : "运行时未安装，现有词法召回不受影响。";
+    const missing = android
+      ? "模型未下载，现有词法召回不受影响。"
+      : !status.model.installed && !status.runtime.installed
+        ? "模型与运行时未安装，现有词法召回不受影响。"
+        : !status.model.installed
+          ? "模型文件未齐备，现有词法召回不受影响。"
+          : "运行时未安装，现有词法召回不受影响。";
     return (
       <SectionFrame>
         <p className="text-sm">{missing}</p>
         <p className="text-xs text-muted-foreground">
-          来源：Hugging Face 的 BAAI/bge-small-zh-v1.5 与 ONNX Runtime 官方发布。
+          {android
+            ? "来源：bge-small-zh-v1.5 的 ONNX 导出（Xenova），运行时已随应用内置。"
+            : "来源：bge-small-zh-v1.5 的 ONNX 导出（Xenova）与 ONNX Runtime 官方发布。"}
         </p>
         <p className="text-xs text-muted-foreground">
-          体积：{totalBytes > 0 ? formatBytes(totalBytes) : "下载时显示实际大小"}。
+          {android ? "体积：模型约 95 MB，建议连 Wi-Fi 下载。" : "体积：模型约 95 MB，另加运行时。"}
         </p>
         <fieldset className="grid gap-2">
-          <legend className="text-xs font-medium">运行时版本</legend>
+          <legend className="text-xs font-medium">下载源</legend>
           <label className="flex items-center gap-2 text-sm">
             <input
               type="radio"
-              name="semantic-variant"
-              value="cpu"
-              data-testid="semantic-variant-cpu"
-              checked={variant === "cpu"}
-              onChange={() => setVariant("cpu")}
+              name="semantic-source"
+              value="hf"
+              data-testid="semantic-source-hf"
+              checked={source === "hf"}
+              onChange={() => setSource("hf")}
             />
-            CPU 版
+            Hugging Face
           </label>
           <label className="flex items-center gap-2 text-sm">
             <input
               type="radio"
-              name="semantic-variant"
-              value="gpu"
-              data-testid="semantic-variant-gpu"
-              checked={variant === "gpu"}
-              onChange={() => setVariant("gpu")}
+              name="semantic-source"
+              value="hf-mirror"
+              data-testid="semantic-source-mirror"
+              checked={source === "hf-mirror"}
+              onChange={() => setSource("hf-mirror")}
             />
-            GPU 版（需要对应运行时）
+            国内镜像 hf-mirror.com
           </label>
         </fieldset>
+        {android ? null : (
+          <fieldset className="grid gap-2">
+            <legend className="text-xs font-medium">运行时版本</legend>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="radio"
+                name="semantic-variant"
+                value="cpu"
+                data-testid="semantic-variant-cpu"
+                checked={variant === "cpu"}
+                onChange={() => setVariant("cpu")}
+              />
+              CPU 版
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="radio"
+                name="semantic-variant"
+                value="gpu"
+                data-testid="semantic-variant-gpu"
+                checked={variant === "gpu"}
+                onChange={() => setVariant("gpu")}
+              />
+              GPU 版（需要对应运行时）
+            </label>
+          </fieldset>
+        )}
         <Button type="button" size="sm" data-testid="semantic-download" onClick={() => void handleDownload()}>
           下载模型
         </Button>
@@ -217,19 +263,35 @@ function SemanticModelPanel() {
   }
 
   const runtimeLabel =
-    status.runtime.variant === "gpu" ? "GPU 版" : status.runtime.variant === "cpu" ? "CPU 版" : "未标明版本";
+    status.runtime.variant === "bundled"
+      ? "随应用内置"
+      : status.runtime.variant === "gpu"
+        ? "GPU 版"
+        : status.runtime.variant === "cpu"
+          ? "CPU 版"
+          : "未标明版本";
 
   return (
     <SectionFrame>
       <p className="text-sm">版本：bge-small-zh-v1.5。</p>
       <p data-testid="semantic-active" className="text-sm">
-        {status.active ? "当前已启用。" : "已安装，当前未启用。"}
+        {status.active ? "当前已启用。" : "已安装，重启应用后启用。"}
       </p>
+      {!status.active && android && canRelaunchOnAndroid() ? (
+        <Button type="button" size="sm" variant="outline" data-testid="semantic-relaunch" onClick={() => relaunchOnAndroid()}>
+          重启应用
+        </Button>
+      ) : null}
       <p className="text-xs text-muted-foreground">运行时：{runtimeLabel}。</p>
+      {totalBytes > 0 ? (
+        <p className="text-xs text-muted-foreground">占用：{formatBytes(totalBytes)}。</p>
+      ) : null}
       {confirmingDelete ? (
         <div className="grid gap-2">
           <p data-testid="semantic-delete-warning" className="text-xs text-muted-foreground">
-            删除后模型与运行时文件将从本机清除，语义召回回到词法方式。
+            {android
+              ? "删除后模型文件将从本机清除，语义召回回到词法方式。"
+              : "删除后模型与运行时文件将从本机清除，语义召回回到词法方式。"}
           </p>
           <div className="flex gap-2">
             <Button

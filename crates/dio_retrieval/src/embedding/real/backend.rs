@@ -409,8 +409,16 @@ impl OnnxE5SmallBackend {
         // EVIDENCE for three fixtures at dim=384. See the module doc for the
         // residual teardown-SIGSEGV risk.
         let tokenizer = TokenizerWrapper::from_file(&tokenizer_path)?;
-        let session = ort::session::Session::builder()
-            .map_err(|e| EmbeddingError::RuntimeInit(super::safe_msg(&e.to_string())))?
+        #[allow(unused_mut)]
+        let mut builder = ort::session::Session::builder()
+            .map_err(|e| EmbeddingError::RuntimeInit(super::safe_msg(&e.to_string())))?;
+        // 手机上默认会按核数开满线程，后台消化时会抢大核、发热。两条足够：
+        // bge-small 一次只编码几句短文本。
+        #[cfg(target_os = "android")]
+        let mut builder = builder
+            .with_intra_threads(2)
+            .map_err(|e| EmbeddingError::RuntimeInit(super::safe_msg(&e.to_string())))?;
+        let session = builder
             .commit_from_file(&model_path)
             .map_err(|e| EmbeddingError::RuntimeInit(super::safe_msg(&e.to_string())))?;
 

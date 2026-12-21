@@ -1487,10 +1487,13 @@ export interface SemanticModelFilesStatus {
   bytes: number;
 }
 
-/** 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值。 */
+/**
+ * 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值；
+ * 安卓上运行时随应用内置，值为 `bundled`。
+ */
 export interface SemanticRuntimeStatus {
   installed: boolean;
-  variant: "cpu" | "gpu" | null;
+  variant: "cpu" | "gpu" | "bundled" | null;
   path: string | null;
   bytes: number;
 }
@@ -1515,9 +1518,18 @@ export async function getSemanticModelStatus(): Promise<SemanticModelStatus> {
   return invoke<SemanticModelStatus>("get_semantic_model_status", {});
 }
 
-/** 下载模型与运行时；进度走 `semantic-model-progress` 事件，不在返回值里。 */
-export async function downloadSemanticModel(variant: "cpu" | "gpu"): Promise<void> {
-  await invoke<void>("download_semantic_model", { variant });
+/** 模型下载源：`hf` 直连 huggingface.co，`hf-mirror` 走国内镜像 hf-mirror.com。 */
+export type SemanticModelSource = "hf" | "hf-mirror";
+
+/**
+ * 下载模型与运行时；进度走 `semantic-model-progress` 事件，不在返回值里。
+ * 安卓的运行时随应用内置，只下模型，`variant` 不起作用。
+ */
+export async function downloadSemanticModel(
+  variant: "cpu" | "gpu",
+  source: SemanticModelSource = "hf",
+): Promise<void> {
+  await invoke<void>("download_semantic_model", { variant, source });
 }
 
 /** 删除模型与运行时目录；删完后续查询的 `active` 自然变 false。 */

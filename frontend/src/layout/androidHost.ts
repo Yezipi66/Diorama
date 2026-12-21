@@ -44,6 +44,8 @@ declare global {
       pickFile(mime: string, callbackId: string): void;
       /** 旧版安装包没有这个方法。 */
       saveFile?(srcPath: string, suggestedName: string, mime: string, callbackId: string): void;
+      /** 重启应用；旧版安装包没有这个方法。 */
+      relaunch?(): void;
     };
     /** 原生推送的 inset 变化。 */
     __dioramaHostInsets?: (v: HostInsets) => void;
@@ -162,6 +164,16 @@ export function pickFileOnAndroid(mime = "*/*"): Promise<string | null> {
       reject(e instanceof Error ? e : new Error(String(e)));
     }
   });
+}
+
+/** 当前安卓宿主能否自行重启（旧安装包不能）。 */
+export function canRelaunchOnAndroid(): boolean {
+  return typeof window.DioramaHost?.relaunch === "function";
+}
+
+/** 重启整个应用。用于语义召回模型装好后让进程级单例重新加载。 */
+export function relaunchOnAndroid(): void {
+  window.DioramaHost?.relaunch?.();
 }
 
 /** 当前安卓宿主是否支持「另存为」（旧安装包不支持）。 */

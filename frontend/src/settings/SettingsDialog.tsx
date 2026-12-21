@@ -19,7 +19,6 @@ import {
   type AppSettingsDto,
   type PromptTemplate,
 } from "../api";
-import { isAndroidPlatform } from "../layout/windowApi";
 import { EndpointsSection } from "./EndpointsSection";
 import { PortraitSection } from "./PortraitSection";
 import { ContextSection, type ContextWindowValue } from "./ContextSection";
@@ -56,8 +55,7 @@ type SettingsPage =
  *
  * `available` 是「这一项在当前平台是否生成」的谓词，不是显示开关：
  * 返回 false 时**不生成节点**，而不是渲染一个点了没反应的入口。
- * 实验性功能依赖可下载的 ONNX Runtime，安卓没有对应方案，
- * 所以那两项在安卓端连节点都不出现 —— 设置页其余各页照常可用。
+ * 目前所有页在各平台都生成；语义召回在安卓上用随应用内置的 ONNX Runtime。
  */
 interface SettingsPageItem {
   id: SettingsPage;
@@ -80,8 +78,8 @@ const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
   // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
   // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
   { id: "appearance", label: "外观" },
-  { id: "experimental", label: "实验性功能", available: () => !isAndroidPlatform() },
-  { id: "semantic-model", label: "语义召回模型", child: true, available: () => !isAndroidPlatform() },
+  { id: "experimental", label: "实验性功能" },
+  { id: "semantic-model", label: "语义召回模型", child: true },
   // 全部提示词的编辑都在这里（2026-12-11）：改提示词是高风险操作，不和各通道的
   // 日常参数混在一起。
   { id: "advanced", label: "高级" },
@@ -716,37 +714,34 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               <AppearanceSection />
             </div>
 
-            {!isAndroidPlatform() ? (
-              <>
-                <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
-                  <section data-slot="settings-experimental" className="grid gap-2">
-                    <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
-                    <p className="text-xs text-muted-foreground">
-                      以下功能默认关闭，未安装时不影响现有行为。
-                    </p>
-                  </section>
-                </div>
+            <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
+              <section data-slot="settings-experimental" className="grid gap-2">
+                <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
+                <p className="text-xs text-muted-foreground">
+                  以下功能默认关闭，未安装时不影响现有行为。
+                </p>
+              </section>
+            </div>
 
-                <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
-                  <section data-slot="settings-semantic-recall" className="grid gap-2">
-                    <h3 className="font-serif text-sm font-semibold">记忆召回</h3>
-                    <p className="text-xs text-muted-foreground">
-                      查询与记忆分别编码为向量并做 L2 归一化，查询带 bge 指令前缀。两者用余弦相似度比较。
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      相似度达到门槛的记忆按相似度排序，最多 5 条进入对话。默认值 0.5 经五类角色扮演场景实测：正确召回 15 条，误召回 0 条。
-                    </p>
-                  </section>
-                  <SemanticModelSection active={activePage === "semantic-model"} />
-                  <NumberFieldSection
-                    title="召回门槛"
-                    fields={SEMANTIC_FIELDS}
-                    settings={settings}
-                    onSaved={reload}
-                  />
-                </div>
-              </>
-            ) : null}
+            <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">
+              <section data-slot="settings-semantic-recall" className="grid gap-2">
+                <h3 className="font-serif text-sm font-semibold">记忆召回</h3>
+                <p className="text-xs text-muted-foreground">
+                  查询与记忆分别编码为向量并做 L2 归一化，查询带 bge 指令前缀。两者用余弦相似度比较。
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  相似度达到门槛的记忆按相似度排序，最多 5 条进入对话。默认值 0.5 经五类角色扮演场景实测：正确召回 15 条，误召回 0 条。
+                </p>
+              </section>
+              <SemanticModelSection active={activePage === "semantic-model"} />
+              <NumberFieldSection
+                title="召回门槛"
+                fields={SEMANTIC_FIELDS}
+                settings={settings}
+                onSaved={reload}
+              />
+            </div>
+
 
             <div data-testid={`settings-page-advanced`} hidden={activePage !== "advanced"} className="space-y-5">
               <PromptSection

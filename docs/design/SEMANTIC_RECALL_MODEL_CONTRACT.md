@@ -2,7 +2,7 @@
 
 状态：设计定稿，实施中。Owner 裁决（2026-11-26）：用 `bge-small-zh-v1.5`，
 模型不随软件发行，用户直连下载，延迟权重 0.7 / 准确 0.3。
-安卓端暂无方案（见「平台分支」）。
+2026-12-21：安卓端接入，运行时随 APK 内置，只下载模型（见「平台分支」）。
 
 ## 归属
 
@@ -39,9 +39,13 @@
 |---|---|---|---|
 | Linux x86_64 | HF resolve 直连 | 官方 release，CPU / GPU 两版 | supported |
 | Windows x86_64 | 同上 | 同上（GPU 走 DirectML 版） | supported |
-| Android | — | — | **unsupported**，UI 显示说明，不显示下载按钮 |
+| Android | 同上（只下模型） | 随 APK 内置：Gradle 依赖 `com.microsoft.onnxruntime:onnxruntime-android:1.21.0`，`useLegacyPackaging` 解压到 nativeLibraryDir，MainActivity 启动前写 `DIORAMA_ONNXRUNTIME_DYLIB` | supported；壳里没带运行时则如实显示，不给下载按钮 |
 
-安卓没有方案的原因（记录在案，避免反复重查）：
+模型文件来源：BAAI 原仓库没有 ONNX 导出（`model.onnx` 404），改用
+`Xenova/bge-small-zh-v1.5` 的 `onnx/model.onnx`（同一份权重），钉在提交
+`75c43b06…`。下载源可选 huggingface.co 或国内镜像 hf-mirror.com。
+
+安卓原先没有方案的原因（已按下列方式解决：运行时打进 APK、模型 App 内下载）：
 1. 发行：APK 是手工产物，CI 无 android job / SDK / NDK / 签名。
 2. 运行时：当前 `ort` 用 `load-dynamic` 加载桌面 `.so`；
    Android 需要 arm64-v8a 的 onnxruntime-android AAR / `.so`，另一条构建路径。
