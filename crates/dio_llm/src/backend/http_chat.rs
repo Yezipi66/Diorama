@@ -413,13 +413,13 @@ impl HttpChatModel {
         cancel: Option<&AtomicBool>,
     ) -> Result<ChatReply, ChatModelError> {
         use std::sync::atomic::Ordering;
-        if !self.config.streaming || self.streaming_unsupported() {
-            return self.reply(request);
-        }
         let cancel_owned = AtomicBool::new(false);
         let flag = cancel.unwrap_or(&cancel_owned);
         if flag.load(Ordering::Relaxed) {
             return Err(ChatModelError::Cancelled);
+        }
+        if !self.config.streaming || self.streaming_unsupported() {
+            return self.reply(request);
         }
         let use_tools = request.uses_tool_protocol() && !self.tools_unsupported();
         let mut attempt: u32 = 1;
@@ -457,7 +457,18 @@ impl HttpChatModel {
                         error: fault.error.clone(),
                         delay,
                     });
-                    std::thread::sleep(delay);
+                    // 退避期间也要能被取消：分段睡，每 100ms 看一次。
+                    let deadline = std::time::Instant::now() + delay;
+                    loop {
+                        if flag.load(Ordering::Relaxed) {
+                            return Err(ChatModelError::Cancelled);
+                        }
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(100)));
+                    }
                     attempt += 1;
                 }
             }

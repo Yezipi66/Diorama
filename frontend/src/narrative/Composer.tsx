@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, PenLine, RefreshCw, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, ImagePlus, LoaderCircle, PenLine, RefreshCw, Square, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { PendingLines } from "../components/wait/PendingLines";
@@ -26,7 +26,7 @@ import { isAndroidPlatform } from "../layout/windowApi";
  * | 模型 | 输入框 | 按钮 |
  * |---|---|---|
  * | 空闲 | 有字 | `→`，`text-primary` —— 普通状态 |
- * | 回答中 | 空 | 转圈（`LoaderCircle` + `animate-spin`），灰的，不可点 |
+ * | 回答中 | 空 | 转圈（`LoaderCircle` + `animate-spin`），灰的；传了 `onStop` 时转圈里套一个方块，点它停止本轮回复（所有者 2026-12-21） |
  * | 回答中 | 有字 | `→`，`text-muted-foreground` —— **灰的**，这就是「换个颜色」 |
  *
  * 灰箭头那一格是这套设计的重点：它不是「普通状态的 →」，而是「模型还在忙，
@@ -56,6 +56,11 @@ export interface ComposerProps {
   disabledReason?: string | null;
   /** 这一回合正在被回答（`chat-busy` 事件，#47）。 */
   generating?: boolean;
+  /**
+   * 停止本轮回复（对话继续）。传了才能点转圈那个按钮；点完到 `generating`
+   * 变回 false 之前按钮保持禁用，避免连点。
+   */
+  onStop?: () => Promise<void>;
   /**
    * 「帮我回复」：让对话模型写几句备选，摆成灵感卡片，点一张填进输入框。
    *
@@ -117,6 +122,7 @@ export function Composer({
   disabled = false,
   disabledReason = null,
   generating = false,
+  onStop,
   onDraft,
   draftKey = null,
   onStageImage,
@@ -126,6 +132,11 @@ export function Composer({
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  /** 点了停止、还在等这一轮收尾。`generating` 变回 false 时清掉。 */
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    if (!generating) setStopping(false);
+  }, [generating]);
   /** 「帮我回复」正在等模型 —— 那一刻灯泡转圈，避免连点发两次请求。 */
   const [drafting, setDrafting] = useState(false);
   /**
@@ -278,6 +289,17 @@ export function Composer({
   // 模型在忙、输入框是空的 —— 「没东西可发，正在等它写完」。一旦有字就回到
   // 箭头（灰色），因为用户确实有东西要发。
   const showSpinner = generating && !hasText && !sending;
+  // 转圈时这个按钮就是「停止」：传了 onStop 才可点。
+  const canStop = showSpinner && !!onStop && !stopping;
+  const stop = async () => {
+    if (!onStop || stopping) return;
+    setStopping(true);
+    try {
+      await onStop();
+    } catch {
+      setStopping(false);
+    }
+  };
   const busyTint = generating || sending;
 
   /**
@@ -683,17 +705,30 @@ export function Composer({
           <Button
             size="icon"
                 className="size-8 shrink-0 sm:size-9"
-            onClick={() => void submit()}
-            disabled={!canSend}
-            aria-label={showSpinner ? "等待回复" : "发送"}
+            // 停止时不用主色：它和发送是同一个位置，但不是同一件事。
+            variant={showSpinner ? "secondary" : "default"}
+            onClick={() => void (showSpinner ? stop() : submit())}
+            disabled={showSpinner ? !canStop : !canSend}
+            aria-label={showSpinner ? (onStop ? (stopping ? "正在停止" : "停止回复") : "等待回复") : "发送"}
             // 回答中按下是排队，不是插队 —— 提示语按这个说法写。
-            title={generating && hasText ? "当前回复结束后发送" : undefined}
+            title={
+              showSpinner && onStop
+                ? "停止本轮回复，对话不会结束"
+                : generating && hasText
+                  ? "当前回复结束后发送"
+                  : undefined
+            }
           >
             {showSpinner ? (
-              <LoaderCircle
-                className="h-4 w-4 animate-spin text-muted-foreground"
-                data-testid="send-spinner"
-              />
+              <span className="relative inline-flex size-4 items-center justify-center">
+                <LoaderCircle
+                  className="absolute inset-0 size-4 animate-spin text-muted-foreground"
+                  data-testid="send-spinner"
+                />
+                {onStop ? (
+                  <Square className="size-2 fill-current text-foreground" data-testid="stop-icon" />
+                ) : null}
+              </span>
             ) : (
               <ArrowRight
                 className={`h-4 w-4 ${busyTint ? "text-muted-foreground" : "text-primary-foreground"}`}

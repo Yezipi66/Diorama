@@ -1164,6 +1164,17 @@ export async function stopChat(): Promise<string> {
   return result ?? "Chat stopped";
 }
 
+/**
+ * 停止这一轮回复，对话本身继续。
+ *
+ * 流式输出会立刻断开，重试等待也会提前结束；服务商不支持流式时那一次请求只能
+ * 等它回来，结果作废。对话线程写一行「已停止本轮回复」后回到等待输入，
+ * `chat-busy` 随之变成空闲。
+ */
+export async function cancelChatRound(): Promise<void> {
+  await invoke<void>("cancel_chat_round", {});
+}
+
 // ─── 设置 ───
 
 /**

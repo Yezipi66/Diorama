@@ -25,7 +25,7 @@ import {
 } from "../api";
 import { CreateChapterDialog, SummaryDialog } from "../world/ChapterDialogs";
 import type { ChapterDto, SessionRosterEntryDto } from "../api";
-import { deleteTurns } from "../api";
+import { cancelChatRound, deleteTurns } from "../api";
 import { speakerChoices } from "./speakerChoices";
 import { rosterName } from "../utils/roster";
 import { toast } from "sonner";
@@ -713,6 +713,7 @@ export function NarrativeStream({
         disabled={disabled}
         disabledReason={disabledReason}
         generating={stream.generating}
+        onStop={disabled ? undefined : cancelChatRound}
         onDraft={disabled ? undefined : stream.requestDraft}
         draftKey={stream.messages[stream.messages.length - 1]?.id ?? null}
         onStageImage={disabled ? undefined : stream.stagePicture}

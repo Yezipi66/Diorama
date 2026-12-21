@@ -110,6 +110,7 @@ pub mod image_input;
 pub mod import_refine;
 pub mod instance_edit;
 pub mod interrupt;
+pub mod round_cancel;
 pub mod judge;
 pub mod long_term;
 pub mod lore;

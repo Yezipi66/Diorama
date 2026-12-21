@@ -47,6 +47,22 @@ describe("Composer", () => {
     expect(button.disabled).toBe(true);
   });
 
+  it("传了 onStop 时转圈就是停止按钮，点一次后禁用直到回合结束", async () => {
+    const onStop = vi.fn(async () => {});
+    const { rerender } = render(<Composer onSend={async () => {}} generating onStop={onStop} />);
+    const button = screen.getByRole("button", { name: "停止回复" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(screen.getByTestId("stop-icon")).toBeTruthy();
+    fireEvent.click(button);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    const stopping = (await screen.findByRole("button", { name: "正在停止" })) as HTMLButtonElement;
+    expect(stopping.disabled).toBe(true);
+    // 回合结束：回到普通发送按钮；下一轮又能停。
+    rerender(<Composer onSend={async () => {}} generating={false} onStop={onStop} />);
+    rerender(<Composer onSend={async () => {}} generating onStop={onStop} />);
+    expect((screen.getByRole("button", { name: "停止回复" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("一旦有输入，立刻变回箭头 —— 即使模型还在回答", () => {
     render(<Composer onSend={async () => {}} generating />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "下一句" } });

@@ -1559,6 +1559,12 @@ fn take_cancelled(call_id: Option<&str>) -> bool {
     call_id.is_some_and(|id| cancelled_calls().lock().unwrap().remove(id))
 }
 
+/// 输入框的「停止回复」：只取消这一轮，对话继续（见 `dio_app::round_cancel`）。
+#[tauri::command]
+fn cancel_chat_round() {
+    dio_app::round_cancel::request();
+}
+
 /// 前端「取消」按钮。调用已经结束时标记无害：没有人再来拿，下次启动即消失。
 #[tauri::command]
 fn cancel_llm_call(call_id: String) {
@@ -11658,6 +11664,7 @@ pub fn run() {
             save_llm_routing,
             probe_endpoint_models,
             cancel_llm_call,
+            cancel_chat_round,
             draft_user_reply,
             draft_user_replies,
             reply_candidates,

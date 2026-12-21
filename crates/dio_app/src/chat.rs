@@ -3055,6 +3055,7 @@ where
 
     let leaving = 'outer: loop {
         crate::interrupt::arm();
+        crate::round_cancel::clear();
 
         //  Back to waiting for the next line: whatever the last round did,
         //  it is over. Written here rather than at each round's end so a
@@ -5010,6 +5011,11 @@ where
             crate::director_cast::render_world(lore.as_ref(), scene.as_deref())
         };
         loop {
+            //  界面按了「停止回复」：不再开始下一次请求，回到等待输入。
+            if crate::round_cancel::requested() {
+                writeln!(out, "{}", crate::round_cancel::CANCELLED_LINE).map_err(io_failed)?;
+                continue 'outer;
+            }
             // @mentions only apply to the first iteration; clear after
             let current_mentions = std::mem::take(&mut mentions);
 
@@ -5381,7 +5387,11 @@ where
                                     delay_ms
                                 )
                                 .map_err(io_failed)?;
-                                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                                if crate::round_cancel::sleep(std::time::Duration::from_millis(
+                                    delay_ms,
+                                )) {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -6459,7 +6469,10 @@ where
                     //  重试的通知在传输层的循环里发生，那时这里正阻塞在
                     // `reply` 上；回调借 `out` 写一行进度。写失败不打断重试 ——
                     // 进度行丢了，回复还在路上。
-                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    //  已经按过「停止」就以取消态开始，这次请求不会真的发出去。
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                        crate::round_cancel::requested(),
+                    ));
                     let _stream_guard = track_active_stream(std::sync::Arc::clone(&cancel));
                     let stream_text = std::cell::RefCell::new(String::new());
                     let stream_visible = std::cell::Cell::new(false);
@@ -6533,6 +6546,11 @@ where
                             if stream_visible.get() {
                                 writeln!(out).map_err(io_failed)?;
                                 writeln!(out, "@stream-reset").map_err(io_failed)?;
+                            }
+                            //  用户自己停的：不是故障，不报错；回合顶上的检查会
+                            //  写「已停止」并回到等待输入。
+                            if crate::round_cancel::requested() {
+                                break;
                             }
                             writeln!(out, "{phase_head} error {}", chat_error_label(&err))
                                 .map_err(io_failed)?;
@@ -7235,6 +7253,11 @@ where
             if crate::interrupt::taken() {
                 writeln!(out, "^C  (reply discarded)").map_err(io_failed)?;
                 continue;
+            }
+            //  回复回来了，但用户已经按了停止（整段请求停不住，只能作废）。
+            if crate::round_cancel::requested() {
+                writeln!(out, "{}", crate::round_cancel::CANCELLED_LINE).map_err(io_failed)?;
+                continue 'outer;
             }
 
             let tool_calls_json = if !tool_calls_meta.is_empty() {
