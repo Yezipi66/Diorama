@@ -1959,7 +1959,7 @@ function StateTab({
           </div>
         </div>
         <p className="cm-hint">
-          正常、受伤：照常说话和行动。昏迷、睡着：暂时不能说话和行动。死亡：不再说话和行动。
+          正常、受伤：照常说话和行动。昏迷、睡着：暂时无法说话和行动。死亡：不再说话和行动。
         </p>
       </div>
 
@@ -2027,7 +2027,7 @@ function StateTab({
           </button>
         </div>
         <p className="cm-hint">
-          角色发言时会自动更新，也可以在这里手动改。留空表示还没有记录。
+          角色发言时会自动更新，也可以在此页手动改。留空表示还没有记录。
         </p>
       </div>
 
@@ -2284,7 +2284,7 @@ function RoleWorldSection({ characterId }: { characterId: string }) {
       <SectionTitle>角色立场</SectionTitle>
       <div className="cm-panel" style={{ padding: "12px 14px" }}>
         {problem === "none" ? (
-          <p style={quiet}>进入世界后才能查看。立场是角色对当前这个世界的看法，每个世界各有一份。</p>
+          <p style={quiet}>进入世界后才能查看。立场是角色对当前世界的看法，每个世界各有一份。</p>
         ) : problem === "error" ? (
           <div className="flex items-center gap-2">
             <p style={{ ...quiet, flex: 1 }}>暂时没能读取到角色立场。</p>
@@ -2741,7 +2741,7 @@ function RelationshipsSection({
         </div>
       </div>
       <p className="cm-hint">
-        角色发言时会自动更新，也可以在这里手动改。关系分方向记录：A 对 B、B 对 A 是两条。
+        角色发言时会自动更新，也可以在此页手动改。关系分方向记录：A 对 B、B 对 A 是两条。
       </p>
     </div>
   );
