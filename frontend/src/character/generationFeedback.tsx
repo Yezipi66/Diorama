@@ -19,6 +19,11 @@ export function explainGenerationError(raw: string): string {
   for (const [prefix, chinese] of rules) {
     if (text.startsWith(prefix)) return `${chinese}${text.slice(prefix.length)}`;
   }
+  //  传输层失败（reqwest 的连接错误）：真机上最常见的是网络波动。
+  //  这是 contains 匹配 —— 这个错误可能被任何一层调用包在任何位置。
+  if (text.includes("chat model transport failed") || text.includes("error sending request")) {
+    return "连接模型服务失败（网络原因），可直接重试；连续失败时检查模型服务的连接设置。";
+  }
   const noCard = text.match(/^no card written within (\d+) rounds; last reply: ([\s\S]*)$/);
   if (noCard) {
     return `模型在 ${noCard[1]} 次尝试内没有提交完整卡体。最后一条回复：${noCard[2]}`;

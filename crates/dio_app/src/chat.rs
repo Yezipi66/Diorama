@@ -7291,7 +7291,10 @@ where
                 &args.user,
                 &persona_name,
             );
-            let (checked_body, audit) = audit_placeholders(&reply.text, &referable);
+            // 说话人显示名随行：行首「自己的名字：」是模型重复标注，剥掉。
+            let speaker_label = referable.name_of(&target_character);
+            let (checked_body, audit) =
+                audit_placeholders(&reply.text, &referable, speaker_label);
             placeholder_tally.record(&audit);
 
             let character_turn = NewTurn::new(
@@ -10088,7 +10091,11 @@ impl PlaceholderTally {
 ///
 /// 返回的正文里，占位符是**原文**（`{{id:名字}}`）。id 是身份，名字是
 /// 快照，改名之后由读时的 cast 纠正；人看到名字是在渲染的那一步。
-pub fn audit_placeholders(body: &str, cast: &ReferableCast) -> (String, PlaceholderAudit) {
+pub fn audit_placeholders(
+    body: &str,
+    cast: &ReferableCast,
+    speaker_label: Option<&str>,
+) -> (String, PlaceholderAudit) {
     let merged = merge_placeholder_newlines(body);
     let (repaired, repairs, degraded_fragments) = repair_malformed_spans(&merged, cast);
 
@@ -10104,7 +10111,8 @@ pub fn audit_placeholders(body: &str, cast: &ReferableCast) -> (String, Placehol
     //  为什么剥掉的是**称呼**而不是修好它：前缀是称呼，不是内容 —— 说话人
     //  框架已经说明了谁在说，前缀没有信息量。而它指的多半是「我」，所以
     //  它还常常是**错的**。
-    let (stripped, prefixes_stripped) = strip_leading_vocative_prefix(&repaired);
+    let (stripped, prefixes_stripped) =
+        strip_leading_vocative_prefix(&repaired, speaker_label);
 
     //  剥过一遍之后一定是能扫出来的；扫不出来说明残片处理没走完，
     //  那时正文已经被剥干净了（`strip_all_reference_shaped`）。
@@ -10163,9 +10171,45 @@ pub fn audit_placeholders(body: &str, cast: &ReferableCast) -> (String, Placehol
 /// 指的多半是「我」，但也常常是别人（实测 12 条里 8 条指错了人）。既然它
 /// 常常是错的，而它又没有信息量（说话人框架已经说了谁在说），那就没有
 /// 理由留着它 —— 留着它，读者会以为那是另一个人说的。
-fn strip_leading_vocative_prefix(text: &str) -> (String, usize) {
+fn strip_leading_vocative_prefix(text: &str, speaker_label: Option<&str>) -> (String, usize) {
     let mut out = text.to_owned();
     let mut stripped = 0usize;
+    //  行首「说话人自己的名字：」也剥：多角色回合里，模型在回复中间重复
+    //  标注说话人（实测：加百列接话时正文里又写「加百列：」开头的第二段）。
+    //  说话人框架已经说明了谁在说，这个前缀没有信息量，留着它会被当成
+    //  正文渲染成裸文本段。只剥**说话人本人**的名字 —— 别人的名字出现在
+    //  行首可能是模型扮演他人的信号，也可能是内容称呼，保守不剥。
+    if let Some(name) = speaker_label.map(str::trim).filter(|n| !n.is_empty()) {
+        //  逐**行**剥：模型重复标注说话人的位置是段落开头（前面常有空行），
+        //  不在全文开头 —— 只看 out.trim_start() 会漏掉中间的段落。
+        let mut rebuilt = String::with_capacity(out.len());
+        for line in out.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with(name) {
+                let after = &trimmed[name.len()..];
+                let after_trimmed = after.trim_start();
+                let Some(colon) = after_trimmed
+                    .chars()
+                    .next()
+                    .filter(|c| matches!(c, '：' | ':'))
+                else {
+                    rebuilt.push_str(line);
+                    continue;
+                };
+                if after_trimmed[colon.len_utf8()..].trim().is_empty() {
+                    rebuilt.push_str(line);
+                    continue;
+                }
+                let lead = line.len() - trimmed.len();
+                rebuilt.push_str(&line[..lead]);
+                rebuilt.push_str(&after_trimmed[colon.len_utf8()..]);
+                stripped += 1;
+            } else {
+                rebuilt.push_str(line);
+            }
+        }
+        out = rebuilt;
+    }
     loop {
         // 行首（允许前面有空白，因为模型有时会先空一行）。
         let trimmed = out.trim_start();

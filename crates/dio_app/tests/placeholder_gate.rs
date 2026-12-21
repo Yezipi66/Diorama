@@ -70,7 +70,7 @@ fn cast() -> ReferableCast {
 fn a_reference_to_someone_in_the_candidate_set_is_kept_verbatim() {
     let (body, audit) = audit_placeholders(
         "（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。",
-        &cast(),
+        &cast(), None,
     );
     assert_eq!(body, "（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。");
     assert_eq!(audit.kept, 1);
@@ -90,7 +90,7 @@ fn a_reference_to_someone_in_the_candidate_set_is_kept_verbatim() {
 /// 降级之后是**名字**而不是 id：用户看到的是故事，不是 `char_00000003`。
 #[test]
 fn a_reference_to_someone_out_of_reach_is_degraded_to_plain_text() {
-    let (body, audit) = audit_placeholders("{{char_00000003:陌生人}}在门外站着。", &cast());
+    let (body, audit) = audit_placeholders("{{char_00000003:陌生人}}在门外站着。", &cast(), None);
     assert_eq!(body, "陌生人在门外站着。");
     assert_eq!(audit.kept, 0);
     assert_eq!(audit.degraded, 1);
@@ -103,7 +103,7 @@ fn a_reference_to_someone_out_of_reach_is_degraded_to_plain_text() {
 /// 编造的 id（不在任何名册里）也一样降级。
 #[test]
 fn an_invented_id_is_degraded_to_plain_text() {
-    let (body, audit) = audit_placeholders("{{char_00009999:某人}}说了一句。", &cast());
+    let (body, audit) = audit_placeholders("{{char_00009999:某人}}说了一句。", &cast(), None);
     assert_eq!(body, "某人说了一句。");
     assert_eq!(audit.degraded, 1);
     assert!(!body.contains("char_"), "{body}");
@@ -114,7 +114,7 @@ fn an_invented_id_is_degraded_to_plain_text() {
 fn a_mixed_sentence_keeps_what_it_may_and_degrades_what_it_may_not() {
     let (body, audit) = audit_placeholders(
         "{{char_00000002:药师}}和{{char_00000003:陌生人}}一起站在门外。",
-        &cast(),
+        &cast(), None,
     );
     assert_eq!(body, "{{char_00000002:药师}}和陌生人一起站在门外。");
     assert_eq!(audit.kept, 1);
@@ -130,7 +130,7 @@ fn a_mixed_sentence_keeps_what_it_may_and_degrades_what_it_may_not() {
 /// 这是规格第 3 节的核心用例，也是「先合并再扫描」这条顺序存在的理由。
 #[test]
 fn a_reference_split_across_lines_is_merged_before_it_is_scanned() {
-    let (body, audit) = audit_placeholders("他说：{{char_0000\n0002:药师}}来了。", &cast());
+    let (body, audit) = audit_placeholders("他说：{{char_0000\n0002:药师}}来了。", &cast(), None);
     assert!(
         !body.contains("{{char_0000\n"),
         "the fragment must not survive: {body}"
@@ -145,7 +145,7 @@ fn a_reference_split_across_lines_is_merged_before_it_is_scanned() {
 /// 留着它等于把 `char_00000002` 露给用户。
 #[test]
 fn a_fragment_without_a_name_is_dropped_whole() {
-    let (body, audit) = audit_placeholders("他说：{{char_0000\n0002}}来了。", &cast());
+    let (body, audit) = audit_placeholders("他说：{{char_0000\n0002}}来了。", &cast(), None);
     assert!(!body.contains("{{"), "{body}");
     assert!(!body.contains("char_"), "{body}");
     assert_eq!(body, "他说：来了。");
@@ -158,7 +158,7 @@ fn a_fragment_without_a_name_is_dropped_whole() {
 /// 人才留名字（越界的人连名字都不该出现在这句话里）。
 #[test]
 fn the_old_spelling_is_degraded_and_the_reader_sees_a_name() {
-    let (body, audit) = audit_placeholders("{{char:char_00000002}}点了点头。", &cast());
+    let (body, audit) = audit_placeholders("{{char:char_00000002}}点了点头。", &cast(), None);
     assert_eq!(body, "药师点了点头。");
     assert!(!body.contains("{{"), "{body}");
     assert_eq!(audit.degraded, 1);
@@ -167,7 +167,7 @@ fn the_old_spelling_is_degraded_and_the_reader_sees_a_name() {
 /// 旧写法指着一个越界的人：连名字都不给。
 #[test]
 fn the_old_spelling_pointing_out_of_reach_gives_no_name() {
-    let (body, _) = audit_placeholders("{{char:char_00000003}}点了点头。", &cast());
+    let (body, _) = audit_placeholders("{{char:char_00000003}}点了点头。", &cast(), None);
     assert!(!body.contains("陌生人"), "{body}");
     assert!(!body.contains("char_"), "{body}");
 }
@@ -175,7 +175,7 @@ fn the_old_spelling_pointing_out_of_reach_gives_no_name() {
 /// 不闭合的 `{{` 整段剥掉。
 #[test]
 fn an_unclosed_brace_is_dropped_whole() {
-    let (body, audit) = audit_placeholders("他说：{{char_00000002 来了。", &cast());
+    let (body, audit) = audit_placeholders("他说：{{char_00000002 来了。", &cast(), None);
     assert!(!body.contains("{{"), "{body}");
     assert!(!body.contains("char_"), "{body}");
     assert_eq!(audit.degraded, 1);
@@ -187,7 +187,7 @@ fn an_unclosed_brace_is_dropped_whole() {
 /// 救回来 —— 这正是「名字是快照、cast 是真相」的一个小体现。
 #[test]
 fn a_reference_with_no_name_beside_it_falls_back_to_the_cast() {
-    let (body, audit) = audit_placeholders("{{char_00000002:}}点了点头。", &cast());
+    let (body, audit) = audit_placeholders("{{char_00000002:}}点了点头。", &cast(), None);
     assert_eq!(body, "药师点了点头。");
     assert_eq!(audit.degraded, 1);
 }
@@ -199,7 +199,7 @@ fn a_reference_with_no_name_beside_it_falls_back_to_the_cast() {
 /// 候选集里**恰好**匹配一个的裸名字 → 转成占位符。
 #[test]
 fn a_bare_name_matching_exactly_one_candidate_is_transcribed() {
-    let (body, audit) = audit_placeholders("药师把伞递了过来。", &cast());
+    let (body, audit) = audit_placeholders("药师把伞递了过来。", &cast(), None);
     assert_eq!(body, "{{char_00000002:药师}}把伞递了过来。");
     assert_eq!(audit.transcribed, 1);
     assert_eq!(audit.kept, 0);
@@ -208,7 +208,7 @@ fn a_bare_name_matching_exactly_one_candidate_is_transcribed() {
 /// 候选集里**零个**匹配的裸名字 → 保留纯文本。
 #[test]
 fn a_bare_name_matching_nothing_is_left_alone() {
-    let (body, audit) = audit_placeholders("那个陌生人站在门口。", &cast());
+    let (body, audit) = audit_placeholders("那个陌生人站在门口。", &cast(), None);
     assert_eq!(body, "那个陌生人站在门口。");
     assert_eq!(audit.transcribed, 0);
 }
@@ -221,7 +221,7 @@ fn a_bare_name_matching_two_candidates_is_left_alone() {
     let mut cast = ReferableCast::empty();
     cast.add(CharacterId::new(HEALER), "无名", true);
     cast.add(CharacterId::new(STRANGER), "无名", true);
-    let (body, audit) = audit_placeholders("无名走了过来。", &cast);
+    let (body, audit) = audit_placeholders("无名走了过来。", &cast, None);
     assert_eq!(body, "无名走了过来。");
     assert_eq!(audit.transcribed, 0);
 }
@@ -229,7 +229,7 @@ fn a_bare_name_matching_two_candidates_is_left_alone() {
 /// 泛称前缀不转：「一个旅人」说的是一类人，不是某个人。
 #[test]
 fn a_generic_mention_is_not_transcribed() {
-    let (body, audit) = audit_placeholders("一个旅人走了进来。", &cast());
+    let (body, audit) = audit_placeholders("一个旅人走了进来。", &cast(), None);
     assert_eq!(body, "一个旅人走了进来。");
     assert_eq!(audit.transcribed, 0);
 }
@@ -239,11 +239,11 @@ fn a_generic_mention_is_not_transcribed() {
 /// 但模型**明确写了占位符**时，玩家的占位符是留着的 —— 那个形式不含糊。
 #[test]
 fn the_players_bare_name_is_not_transcribed_but_their_placeholder_is_kept() {
-    let (body, audit) = audit_placeholders("旅人走了进来。", &cast());
+    let (body, audit) = audit_placeholders("旅人走了进来。", &cast(), None);
     assert_eq!(body, "旅人走了进来。");
     assert_eq!(audit.transcribed, 0);
 
-    let (body, audit) = audit_placeholders("{{user_00000001:旅人}}走了进来。", &cast());
+    let (body, audit) = audit_placeholders("{{user_00000001:旅人}}走了进来。", &cast(), None);
     assert_eq!(body, "{{user_00000001:旅人}}走了进来。");
     assert_eq!(audit.kept, 1);
     assert_eq!(audit.degraded, 0);
@@ -252,7 +252,7 @@ fn the_players_bare_name_is_not_transcribed_but_their_placeholder_is_kept() {
 /// 复数后缀不转：「药师们」不是那一个人。
 #[test]
 fn a_plural_mention_is_not_transcribed() {
-    let (body, audit) = audit_placeholders("药师们站在门口。", &cast());
+    let (body, audit) = audit_placeholders("药师们站在门口。", &cast(), None);
     assert_eq!(body, "药师们站在门口。");
     assert_eq!(audit.transcribed, 0);
 }
@@ -330,7 +330,7 @@ fn a_bare_name_referring_to_someone_in_the_same_zone_but_a_different_scene_is_tr
 
     // 兜底那一侧：模型只能写裸名（工具没给他 id），落库前必须转成占位符。
     // 断言看**转录后的正文** —— 「转了」和「没转」必须能区分开。
-    let (body, audit) = audit_placeholders("药师隔着墙应了一声。", &cast);
+    let (body, audit) = audit_placeholders("药师隔着墙应了一声。", &cast, None);
     assert_eq!(
         body, "{{char_00000002:药师}}隔着墙应了一声。",
         "the bare name is the only way in for someone the tool gives no id for"
@@ -351,13 +351,13 @@ fn a_bare_name_referring_to_someone_in_the_same_zone_but_a_different_scene_is_tr
 fn the_tally_counts_the_three_tiers() {
     let mut tally = PlaceholderTally::default();
 
-    let (_, direct) = audit_placeholders("{{char_00000002:药师}}来了。", &cast());
+    let (_, direct) = audit_placeholders("{{char_00000002:药师}}来了。", &cast(), None);
     tally.record(&direct);
 
-    let (_, transcribed) = audit_placeholders("药师来了。", &cast());
+    let (_, transcribed) = audit_placeholders("药师来了。", &cast(), None);
     tally.record(&transcribed);
 
-    let (_, plain) = audit_placeholders("他来了。", &cast());
+    let (_, plain) = audit_placeholders("他来了。", &cast(), None);
     tally.record(&plain);
 
     assert_eq!(tally.lines, 3);
@@ -370,7 +370,7 @@ fn the_tally_counts_the_three_tiers() {
 #[test]
 fn a_sentence_that_was_written_correctly_counts_as_direct() {
     let mut tally = PlaceholderTally::default();
-    let (_, audit) = audit_placeholders("{{char_00000002:药师}}和画师一起来了。", &cast());
+    let (_, audit) = audit_placeholders("{{char_00000002:药师}}和画师一起来了。", &cast(), None);
     tally.record(&audit);
     assert_eq!(tally.direct, 1);
     assert_eq!(tally.transcribed, 0);
@@ -458,7 +458,7 @@ fn someone_on_file_but_out_of_reach_cannot_be_referenced() {
         "旅人",
     );
 
-    let (body, audit) = audit_placeholders("{{char_00000003:陌生人}}来过。", &cast);
+    let (body, audit) = audit_placeholders("{{char_00000003:陌生人}}来过。", &cast, None);
     assert_eq!(body, "陌生人来过。");
     assert_eq!(audit.degraded, 1);
 }
@@ -504,7 +504,7 @@ fn the_prompt_carries_the_section_about_referring_to_others() {
 /// 模型照样 100% 犯，所以这一层必须兜住。
 #[test]
 fn a_line_leading_reference_with_a_colon_is_stripped() {
-    let (body, audit) = audit_placeholders("{{char_00000002:药师}}：我把伞递了过来。", &cast());
+    let (body, audit) = audit_placeholders("{{char_00000002:药师}}：我把伞递了过来。", &cast(), None);
     assert_eq!(body, "我把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 1);
 }
@@ -517,7 +517,7 @@ fn a_line_leading_reference_with_a_colon_is_stripped() {
 fn a_line_leading_prefix_naming_someone_else_is_stripped_too() {
     let (body, audit) = audit_placeholders(
         "{{char_00000003:陌生人}}：（我把琴往膝上搁稳，没动那根没松开的弦）\n我没说话。",
-        &cast(),
+        &cast(), None,
     );
     assert!(
         !body.starts_with("{{char_00000003:陌生人}}"),
@@ -530,7 +530,7 @@ fn a_line_leading_prefix_naming_someone_else_is_stripped_too() {
 /// 前缀是**自己**时也剥 —— 它同样没有信息量。
 #[test]
 fn a_line_leading_prefix_naming_the_speaker_is_stripped_too() {
-    let (body, audit) = audit_placeholders("{{char_00000001:画师}}：（我点了点头）", &cast());
+    let (body, audit) = audit_placeholders("{{char_00000001:画师}}：（我点了点头）", &cast(), None);
     assert_eq!(body, "（我点了点头）");
     assert_eq!(audit.prefixes_stripped, 1);
 }
@@ -540,7 +540,7 @@ fn a_line_leading_prefix_naming_the_speaker_is_stripped_too() {
 /// 剥掉它就把一句话挖空了 —— 「我看见鬼差在弹琴」里的鬼差是内容。
 #[test]
 fn a_reference_in_the_middle_of_a_sentence_is_not_stripped() {
-    let (body, audit) = audit_placeholders("我看见{{char_00000002:药师}}在弹琴。", &cast());
+    let (body, audit) = audit_placeholders("我看见{{char_00000002:药师}}在弹琴。", &cast(), None);
     assert_eq!(body, "我看见{{char_00000002:药师}}在弹琴。");
     assert_eq!(audit.prefixes_stripped, 0);
     assert_eq!(audit.kept, 1);
@@ -552,7 +552,7 @@ fn a_reference_in_the_middle_of_a_sentence_is_not_stripped() {
 /// 照抄的坏形状。
 #[test]
 fn a_bare_name_vocative_is_left_alone() {
-    let (body, audit) = audit_placeholders("药师：把伞递了过来。", &cast());
+    let (body, audit) = audit_placeholders("药师：把伞递了过来。", &cast(), None);
     assert_eq!(body, "药师：把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 0);
     assert_eq!(
@@ -567,7 +567,7 @@ fn stripping_a_prefix_does_not_change_the_tier() {
     let mut tally = PlaceholderTally::default();
     let (_, audit) = audit_placeholders(
         "{{char_00000002:药师}}：我把伞递了过来，{{char_00000001:画师}}看见了。",
-        &cast(),
+        &cast(), None,
     );
     tally.record(&audit);
     assert_eq!(
@@ -582,8 +582,60 @@ fn stripping_a_prefix_does_not_change_the_tier() {
 fn two_leading_prefixes_are_both_stripped() {
     let (body, audit) = audit_placeholders(
         "{{char_00000001:画师}}：{{char_00000002:药师}}：把伞递了过来。",
-        &cast(),
+        &cast(), None,
     );
     assert_eq!(body, "把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 2);
+}
+
+// ── 行首「说话人自己的名字：」剥掉（#真机实测：多角色回合里模型重复标注说话人）──
+
+#[test]
+fn a_leading_prefix_of_the_speaker_himself_is_stripped() {
+    let mut cast = ReferableCast::empty();
+    cast.add(CharacterId::new("char_00000001"), "加百列", false);
+    cast.add(CharacterId::new(HEALER), "药师", true);
+
+    let (body, audit) = audit_placeholders(
+        "上前半步，把手按在守卫的枪杆上。\n\n加百列：喏，手续齐全，我签的字。",
+        &cast,
+        Some("加百列"),
+    );
+    assert!(
+        !body.contains("加百列："),
+        "说话人自己的前缀要剥掉：{body}"
+    );
+    assert!(body.contains("喏，手续齐全"), "正文保留：{body}");
+    assert_eq!(audit.prefixes_stripped, 1);
+}
+
+#[test]
+fn a_leading_prefix_of_someone_else_is_kept() {
+    // 别人的名字出现在行首：可能是模型扮演他人，也可能是内容称呼 ——
+    // 保守不剥，交给人编辑。
+    let mut cast = ReferableCast::empty();
+    cast.add(CharacterId::new("char_00000001"), "加百列", false);
+    cast.add(CharacterId::new("char_00000002"), "米迦勒", false);
+
+    let (body, audit) = audit_placeholders(
+        "米迦勒：手续我担着。",
+        &cast,
+        Some("加百列"),
+    );
+    assert!(body.contains("米迦勒："), "别人的前缀保留：{body}");
+    assert_eq!(audit.prefixes_stripped, 0, "不是说话人的名字不剥");
+}
+
+#[test]
+fn speaker_prefix_without_a_name_is_not_stripped() {
+    // 没有名字（UnknownRole 之类的 caller）时不做裸名字剥离。
+    let mut cast = ReferableCast::empty();
+    cast.add(CharacterId::new("char_00000001"), "加百列", false);
+
+    let (body, _) = audit_placeholders(
+        "加百列：喏，手续齐全，我签的字。",
+        &cast,
+        None,
+    );
+    assert!(body.contains("加百列："), "无说话人名时不剥：{body}");
 }

@@ -13,6 +13,7 @@ import {
 } from "../components/ui/dialog";
 import { Textarea } from "../components/ui/textarea";
 import { PendingLines } from "../components/wait/PendingLines";
+import { explainGenerationError } from "../character/generationFeedback";
 import {
   editLineText,
   getSettings,
@@ -120,7 +121,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
         setSelected(null);
       } catch (e) {
         if (isCancelled(e)) return;
-        setError(`生成失败：${String(e)}`);
+        setError(`生成失败：${explainGenerationError(String(e))}`);
         setCandidates([]);
       } finally {
         if (liveCall.current === callId) liveCall.current = null;
@@ -179,7 +180,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
       setSelected(index);
     } catch (e) {
       if (isCancelled(e)) return;
-      setError(`重新生成失败：${String(e)}`);
+      setError(`重新生成失败：${explainGenerationError(String(e))}`);
     } finally {
       liveCall.current = null;
       setRefreshing(null);
