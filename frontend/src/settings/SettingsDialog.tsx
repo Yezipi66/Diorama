@@ -55,7 +55,7 @@ type SettingsPage =
  *
  * `available` 是「这一项在当前平台是否生成」的谓词，不是显示开关：
  * 返回 false 时**不生成节点**，而不是渲染一个点了没反应的入口。
- * 目前所有页在各平台都生成；语义召回在安卓上用随应用内置的 ONNX Runtime。
+ * 目前所有页在各平台都生成；语义召回的模型与运行时在各平台都由用户选装。
  */
 interface SettingsPageItem {
   id: SettingsPage;

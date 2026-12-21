@@ -160,7 +160,6 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    exportBundledOnnxRuntime()
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // 返回键**必须**用回调而不是覆写 `onBackPressed()`：安卓 13 起系统走
@@ -246,23 +245,6 @@ class MainActivity : TauriActivity() {
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
       onGone()
       return true
-    }
-  }
-
-  /**
-   * 告诉 Rust 侧 ONNX Runtime 在哪。
-   *
-   * 运行时随 APK 发行（Gradle 依赖 onnxruntime-android，useLegacyPackaging 让它
-   * 安装时解压到 nativeLibraryDir）。ort 用 load-dynamic 按 `DIORAMA_ONNXRUNTIME_DYLIB`
-   * 给的路径加载，所以必须在 `super.onCreate`（Rust 的 run() 在里面启动）之前写好。
-   * 文件不在就不写，语义召回如实显示运行时未安装，仍走词法召回。
-   */
-  private fun exportBundledOnnxRuntime() {
-    try {
-      val lib = File(applicationInfo.nativeLibraryDir, "libonnxruntime.so")
-      if (lib.isFile) Os.setenv("DIORAMA_ONNXRUNTIME_DYLIB", lib.absolutePath, true)
-    } catch (e: Exception) {
-      Log.w("Diorama", "ONNX Runtime 路径未能写入环境变量", e)
     }
   }
 

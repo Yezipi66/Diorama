@@ -10929,19 +10929,12 @@ fn semantic_status_from(
     model_env: Option<&str>,
     runtime_env: Option<&str>,
 ) -> SemanticModelStatus {
+    // 安卓与桌面同一套：模型与运行时都由用户在设置页选装（运行时取自
+    // Maven Central 上 onnxruntime-android 的 AAR），不随安装包发行。
     let supported = true;
     let missing = missing_model_files(model_dir);
     let installed = missing.is_empty();
-    // 安卓的运行时打在 APK 里（Gradle 依赖 onnxruntime-android），安装时解压到
-    // nativeLibraryDir，MainActivity 在 Rust 启动前把路径写进环境变量；
-    // 这里认那条路径，不看 cache 下的 runtime 目录（安卓上它永远不存在）。
-    let dylib = if platform == "android" {
-        runtime_env
-            .filter(|path| !path.is_empty() && Path::new(path).is_file())
-            .map(PathBuf::from)
-    } else {
-        runtime_dylib(runtime_dir)
-    };
+    let dylib = runtime_dylib(runtime_dir);
     let runtime_installed = dylib.is_some();
     let runtime_bytes = dylib
         .as_deref()
@@ -10960,16 +10953,8 @@ fn semantic_status_from(
         },
         runtime: SemanticRuntimeStatus {
             installed: runtime_installed,
-            variant: if platform == "android" {
-                runtime_installed.then(|| "bundled".to_string())
-            } else {
-                runtime_variant(runtime_dir, runtime_installed)
-            },
-            path: if platform == "android" {
-                dylib.as_ref().map(|path| path.to_string_lossy().into_owned())
-            } else {
-                runtime_installed.then(|| runtime_dir.to_string_lossy().into_owned())
-            },
+            variant: runtime_variant(runtime_dir, runtime_installed),
+            path: runtime_installed.then(|| runtime_dir.to_string_lossy().into_owned()),
             bytes: runtime_bytes,
         },
     }
@@ -11005,21 +10990,57 @@ enum ArchiveKind {
 }
 
 struct RuntimeAsset {
-    asset_name: &'static str,
-    kind: ArchiveKind,
+    url: String,
+    /// 本地文件名（也是 tgz 里按文件名找的那一项）。
     dylib_name: &'static str,
+    /// 压缩包内的完整路径；AAR 里四个 ABI 各有一份同名 .so，必须按路径取。
+    entry: Option<&'static str>,
+    kind: ArchiveKind,
 }
 
 impl RuntimeAsset {
-    fn url(&self) -> String {
-        format!("{ORT_RELEASE_BASE}/{}", self.asset_name)
+    fn file_name(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or("runtime")
     }
 }
 
 /// 版本锁 1.21.x：本地验证过 `libonnxruntime.so.1.21.0` 满足 ort 的 API 17。
 /// 拿不准的官方资产不猜 URL，返回可直接展示的中文说明。
-fn runtime_asset(variant: &str) -> Result<RuntimeAsset, String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+fn runtime_asset(variant: &str, source: Option<&str>) -> Result<RuntimeAsset, String> {
+    runtime_asset_for(std::env::consts::OS, std::env::consts::ARCH, variant, source)
+}
+
+/// 安卓的运行时取自 Maven 上 `onnxruntime-android` 的 AAR（就是个 zip），
+/// 解出本机 ABI 那份 `libonnxruntime.so`。国内源走阿里云 Maven 镜像。
+const ORT_ANDROID_AAR: &str =
+    "com/microsoft/onnxruntime/onnxruntime-android/1.21.0/onnxruntime-android-1.21.0.aar";
+
+fn runtime_asset_for(
+    os: &str,
+    arch: &str,
+    variant: &str,
+    source: Option<&str>,
+) -> Result<RuntimeAsset, String> {
+    if os == "android" {
+        let entry = match arch {
+            "aarch64" => "jni/arm64-v8a/libonnxruntime.so",
+            "arm" => "jni/armeabi-v7a/libonnxruntime.so",
+            "x86_64" => "jni/x86_64/libonnxruntime.so",
+            "x86" => "jni/x86/libonnxruntime.so",
+            _ => return Err(ERR_PLATFORM.to_string()),
+        };
+        let base = match source {
+            Some("hf-mirror") => "https://maven.aliyun.com/repository/public",
+            _ => "https://repo1.maven.org/maven2",
+        };
+        return Ok(RuntimeAsset {
+            url: format!("{base}/{ORT_ANDROID_AAR}"),
+            dylib_name: "libonnxruntime.so",
+            entry: Some(entry),
+            kind: ArchiveKind::Zip,
+        });
+    }
+    match (os, arch) {
         ("linux", "x86_64") => {
             let asset_name = if variant == "gpu" {
                 "onnxruntime-linux-x64-gpu-1.21.0.tgz"
@@ -11027,9 +11048,10 @@ fn runtime_asset(variant: &str) -> Result<RuntimeAsset, String> {
                 "onnxruntime-linux-x64-1.21.0.tgz"
             };
             Ok(RuntimeAsset {
-                asset_name,
-                kind: ArchiveKind::Tgz,
+                url: format!("{ORT_RELEASE_BASE}/{asset_name}"),
                 dylib_name: "libonnxruntime.so.1.21.0",
+                entry: None,
+                kind: ArchiveKind::Tgz,
             })
         }
         ("windows", "x86_64") => {
@@ -11037,9 +11059,10 @@ fn runtime_asset(variant: &str) -> Result<RuntimeAsset, String> {
                 return Err(ERR_WIN_GPU.to_string());
             }
             Ok(RuntimeAsset {
-                asset_name: "onnxruntime-win-x64-1.21.0.zip",
-                kind: ArchiveKind::Zip,
+                url: format!("{ORT_RELEASE_BASE}/onnxruntime-win-x64-1.21.0.zip"),
                 dylib_name: "onnxruntime.dll",
+                entry: None,
+                kind: ArchiveKind::Zip,
             })
         }
         _ => Err(ERR_PLATFORM.to_string()),
@@ -11244,12 +11267,21 @@ fn extract_dylib_from_tgz(archive: &Path, target: &Path, wanted: &str) -> Result
     Err(ERR_EXTRACT.to_string())
 }
 
-fn extract_dylib_from_zip(archive: &Path, target: &Path, wanted: &str) -> Result<(), String> {
+fn extract_dylib_from_zip(
+    archive: &Path,
+    target: &Path,
+    wanted: &str,
+    entry_path: Option<&str>,
+) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|_| ERR_EXTRACT.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| ERR_EXTRACT.to_string())?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|_| ERR_EXTRACT.to_string())?;
-        if entry.is_file() && entry.name().rsplit('/').next() == Some(wanted) {
+        let hit = match entry_path {
+            Some(path) => entry.name() == path,
+            None => entry.name().rsplit('/').next() == Some(wanted),
+        };
+        if entry.is_file() && hit {
             let mut out = fs::File::create(target).map_err(|_| ERR_EXTRACT.to_string())?;
             std::io::copy(&mut entry, &mut out).map_err(|_| ERR_EXTRACT.to_string())?;
             out.sync_all().map_err(|_| ERR_EXTRACT.to_string())?;
@@ -11268,13 +11300,7 @@ fn download_semantic_model_blocking(
     if variant != "cpu" && variant != "gpu" {
         return Err(ERR_VARIANT.to_string());
     }
-    // 安卓的运行时随 APK 发行，只下模型。
-    let bundled_runtime = semantic_platform() == "android";
-    let asset = if bundled_runtime {
-        None
-    } else {
-        Some(runtime_asset(&variant)?)
-    };
+    let asset = runtime_asset(&variant, source)?;
     let (model_dir, runtime_dir) = semantic_model_paths()?;
     let models_root = model_dir
         .parent()
@@ -11293,9 +11319,7 @@ fn download_semantic_model_blocking(
     let staged_model = work.join("model");
     let staged_runtime = work.join("runtime");
     fs::create_dir_all(&staged_model).map_err(|_| ERR_INSTALL.to_string())?;
-    if !bundled_runtime {
-        fs::create_dir_all(&staged_runtime).map_err(|_| ERR_INSTALL.to_string())?;
-    }
+    fs::create_dir_all(&staged_runtime).map_err(|_| ERR_INSTALL.to_string())?;
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
@@ -11303,35 +11327,24 @@ fn download_semantic_model_blocking(
         .map_err(|_| ERR_NETWORK.to_string())?;
 
     let model_urls = semantic_model_urls(source);
-    let runtime_url = asset.as_ref().map(|asset| asset.url());
-    let mut total = runtime_url
-        .as_deref()
-        .map(|url| head_len(&client, url))
-        .unwrap_or(0)
+    let mut total = head_len(&client, &asset.url)
         + model_urls
             .iter()
             .map(|(_, url)| head_len(&client, url))
             .sum::<u64>();
     emit_progress(app, 0, total);
 
-    let mut downloaded = 0;
-    let mut staged_dylib = None;
-    if let (Some(asset), Some(runtime_url)) = (asset.as_ref(), runtime_url.as_deref()) {
-        let archive_tmp = work.join(format!("{}.tmp", asset.asset_name));
-        downloaded += download_file(&client, runtime_url, &archive_tmp, app, 0, &mut total)?;
-        let staged_dylib_path = staged_runtime.join(asset.dylib_name);
-        match asset.kind {
-            ArchiveKind::Tgz => {
-                extract_dylib_from_tgz(&archive_tmp, &staged_dylib_path, asset.dylib_name)?
-            }
-            ArchiveKind::Zip => {
-                extract_dylib_from_zip(&archive_tmp, &staged_dylib_path, asset.dylib_name)?
-            }
+    let archive_tmp = work.join(format!("{}.tmp", asset.file_name()));
+    let mut downloaded = download_file(&client, &asset.url, &archive_tmp, app, 0, &mut total)?;
+    let staged_dylib = staged_runtime.join(asset.dylib_name);
+    match asset.kind {
+        ArchiveKind::Tgz => extract_dylib_from_tgz(&archive_tmp, &staged_dylib, asset.dylib_name)?,
+        ArchiveKind::Zip => {
+            extract_dylib_from_zip(&archive_tmp, &staged_dylib, asset.dylib_name, asset.entry)?
         }
-        fs::write(staged_runtime.join("variant.txt"), variant.as_bytes())
-            .map_err(|_| ERR_INSTALL.to_string())?;
-        staged_dylib = Some(staged_dylib_path);
     }
+    fs::write(staged_runtime.join("variant.txt"), variant.as_bytes())
+        .map_err(|_| ERR_INSTALL.to_string())?;
 
     for (name, url) in model_urls.iter() {
         let tmp = staged_model.join(format!("{name}.tmp"));
@@ -11339,21 +11352,14 @@ fn download_semantic_model_blocking(
         fs::rename(&tmp, staged_model.join(name)).map_err(|_| ERR_INSTALL.to_string())?;
     }
 
-    let runtime_ok = bundled_runtime || staged_dylib.as_deref().is_some_and(Path::is_file);
-    if downloaded == 0 || !model_installed(&staged_model) || !runtime_ok {
+    if downloaded == 0 || !model_installed(&staged_model) || !staged_dylib.is_file() {
         return Err(ERR_VERIFY.to_string());
     }
 
     // 先把旧安装挪开再放新的；第二个 swap 失败时第一个会自动回滚。
-    let runtime_swap = if bundled_runtime {
-        None
-    } else {
-        Some(DirSwap::install(&staged_runtime, &runtime_dir)?)
-    };
+    let runtime_swap = DirSwap::install(&staged_runtime, &runtime_dir)?;
     let model_swap = DirSwap::install(&staged_model, &model_dir)?;
-    if let Some(swap) = runtime_swap {
-        swap.commit();
-    }
+    runtime_swap.commit();
     model_swap.commit();
 
     let _ = wire_env_from_paths(&model_dir, &runtime_dir);
@@ -11489,10 +11495,9 @@ mod semantic_model_tests {
     }
 
     #[test]
-    fn android_runtime_comes_from_bundled_env_not_cache_dir() {
+    fn android_is_supported_like_desktop() {
         let scratch = Scratch::new();
         let (model, runtime, dylib) = complete_install(&scratch);
-        // 安卓：运行时路径来自 MainActivity 写的环境变量（nativeLibraryDir 下）。
         let status = semantic_status_from(
             "android",
             &model,
@@ -11505,23 +11510,18 @@ mod semantic_model_tests {
         assert!(status.active);
         assert!(status.model.installed);
         assert!(status.runtime.installed);
-        assert_eq!(status.runtime.variant.as_deref(), Some("bundled"));
-        assert_eq!(status.runtime.path.as_deref(), dylib.to_str());
+    }
 
-        // 环境变量没接（壳没打进运行时）：如实报未安装、未启用，不去 cache 下找。
-        let missing = semantic_status_from("android", &model, &runtime, Some(model.to_str().unwrap()), None);
-        assert!(!missing.runtime.installed);
-        assert!(!missing.active);
-
-        let desktop = semantic_status_from(
-            "desktop",
-            &model,
-            &runtime,
-            Some(model.to_str().unwrap()),
-            Some(dylib.to_str().unwrap()),
-        );
-        assert!(desktop.supported);
-        assert!(desktop.active);
+    #[test]
+    fn android_runtime_is_the_abi_entry_of_the_maven_aar() {
+        let arm = runtime_asset_for("android", "aarch64", "cpu", None).unwrap();
+        assert!(arm.url.starts_with("https://repo1.maven.org/maven2/com/microsoft/onnxruntime/"));
+        assert!(arm.url.ends_with("onnxruntime-android-1.21.0.aar"));
+        assert_eq!(arm.entry, Some("jni/arm64-v8a/libonnxruntime.so"));
+        assert_eq!(arm.dylib_name, "libonnxruntime.so");
+        let mirror = runtime_asset_for("android", "aarch64", "cpu", Some("hf-mirror")).unwrap();
+        assert!(mirror.url.starts_with("https://maven.aliyun.com/repository/public/"));
+        assert!(runtime_asset_for("android", "riscv64", "cpu", None).is_err());
     }
 
     #[test]

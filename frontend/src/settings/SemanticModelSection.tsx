@@ -142,7 +142,7 @@ function SemanticModelPanel() {
     );
   }
 
-  // 安卓的运行时随应用内置，只需下载模型；壳里没带运行时就如实说明，不给下载按钮。
+  // 安卓只有一种运行时（Maven 上 onnxruntime-android 的 AAR），不给 CPU/GPU 选择。
   const android = status.platform === "android";
   const installed = status.model.installed && status.runtime.installed;
   const totalBytes = status.model.bytes + status.runtime.bytes;
@@ -154,7 +154,7 @@ function SemanticModelPanel() {
   if (downloading) {
     return (
       <SectionFrame>
-        <p className="text-sm">{android ? "正在下载模型…" : "正在下载模型与运行时…"}</p>
+        <p className="text-sm">正在下载模型与运行时…</p>
         <div
           data-testid="semantic-progress"
           role="progressbar"
@@ -173,20 +173,8 @@ function SemanticModelPanel() {
     );
   }
 
-  if (android && !status.runtime.installed) {
-    return (
-      <SectionFrame>
-        <p data-testid="semantic-runtime-missing" className="text-sm">
-          这个安装包没有内置 ONNX Runtime，语义召回无法启用；现有词法召回不受影响。
-        </p>
-      </SectionFrame>
-    );
-  }
-
   if (!installed) {
-    const missing = android
-      ? "模型未下载，现有词法召回不受影响。"
-      : !status.model.installed && !status.runtime.installed
+    const missing = !status.model.installed && !status.runtime.installed
         ? "模型与运行时未安装，现有词法召回不受影响。"
         : !status.model.installed
           ? "模型文件未齐备，现有词法召回不受影响。"
@@ -195,12 +183,12 @@ function SemanticModelPanel() {
       <SectionFrame>
         <p className="text-sm">{missing}</p>
         <p className="text-xs text-muted-foreground">
-          {android
-            ? "来源：bge-small-zh-v1.5 的 ONNX 导出（Xenova），运行时已随应用内置。"
-            : "来源：bge-small-zh-v1.5 的 ONNX 导出（Xenova）与 ONNX Runtime 官方发布。"}
+          来源：bge-small-zh-v1.5 的 ONNX 导出（Xenova）与 ONNX Runtime 官方发布（MIT 许可）。
         </p>
         <p className="text-xs text-muted-foreground">
-          {android ? "体积：模型约 95 MB，建议连 Wi-Fi 下载。" : "体积：模型约 95 MB，另加运行时。"}
+          {android
+            ? "体积：模型约 95 MB，运行时安装包约 29 MB，建议连 Wi-Fi 下载。"
+            : "体积：模型约 95 MB，另加运行时。"}
         </p>
         <fieldset className="grid gap-2">
           <legend className="text-xs font-medium">下载源</legend>
@@ -224,7 +212,7 @@ function SemanticModelPanel() {
               checked={source === "hf-mirror"}
               onChange={() => setSource("hf-mirror")}
             />
-            国内镜像 hf-mirror.com
+            国内镜像（hf-mirror.com{android ? "、阿里云 Maven" : ""}）
           </label>
         </fieldset>
         {android ? null : (
@@ -263,9 +251,7 @@ function SemanticModelPanel() {
   }
 
   const runtimeLabel =
-    status.runtime.variant === "bundled"
-      ? "随应用内置"
-      : status.runtime.variant === "gpu"
+    status.runtime.variant === "gpu"
         ? "GPU 版"
         : status.runtime.variant === "cpu"
           ? "CPU 版"
@@ -289,9 +275,7 @@ function SemanticModelPanel() {
       {confirmingDelete ? (
         <div className="grid gap-2">
           <p data-testid="semantic-delete-warning" className="text-xs text-muted-foreground">
-            {android
-              ? "删除后模型文件将从本机清除，语义召回回到词法方式。"
-              : "删除后模型与运行时文件将从本机清除，语义召回回到词法方式。"}
+            删除后模型与运行时文件将从本机清除，语义召回回到词法方式。
           </p>
           <div className="flex gap-2">
             <Button

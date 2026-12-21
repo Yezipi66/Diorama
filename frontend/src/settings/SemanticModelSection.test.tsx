@@ -105,27 +105,15 @@ describe(
   "语义召回模型区块",
   { timeout: 15_000 },
   () => {
-  it("安卓端运行时内置：只下模型，没有 CPU/GPU 变体选择", async () => {
-    getSemanticModelStatus.mockResolvedValue(
-      makeStatus({
-        platform: "android",
-        runtime: { installed: true, variant: "bundled", path: "/lib/libonnxruntime.so", bytes: 1 },
-      }),
-    );
+  it("安卓端选装：没有 CPU/GPU 变体选择，可选国内镜像", async () => {
+    getSemanticModelStatus.mockResolvedValue(makeStatus({ platform: "android" }));
     render(<SemanticModelSection />);
     expect(await screen.findByTestId("semantic-download")).toBeTruthy();
     expect(screen.queryByTestId("semantic-variant-cpu")).toBeNull();
-    expect(screen.getByText(/运行时已随应用内置/)).toBeTruthy();
+    expect(screen.getByText(/阿里云 Maven/)).toBeTruthy();
     fireEvent.click(screen.getByTestId("semantic-source-mirror"));
     fireEvent.click(screen.getByTestId("semantic-download"));
     await waitFor(() => expect(downloadSemanticModel).toHaveBeenCalledWith("cpu", "hf-mirror"));
-  });
-
-  it("安卓安装包没带运行时：如实说明，不给下载按钮", async () => {
-    getSemanticModelStatus.mockResolvedValue(makeStatus({ platform: "android" }));
-    render(<SemanticModelSection />);
-    expect(await screen.findByTestId("semantic-runtime-missing")).toBeTruthy();
-    expect(screen.queryByTestId("semantic-download")).toBeNull();
   });
 
   it("平台不支持时只显示说明", async () => {

@@ -97,16 +97,6 @@ android {
     buildFeatures {
         buildConfig = true
     }
-    packaging {
-        jniLibs {
-            // 语义召回的 libonnxruntime.so 由 Rust 侧（ort 的 load-dynamic）按路径
-            // dlopen，所以安装时必须解压成磁盘上的真实文件（nativeLibraryDir），
-            // 不能留在 APK 里按页对齐直接映射。
-            useLegacyPackaging = true
-            // AAR 里的 Java 绑定库用不到，只要运行时本体。
-            excludes += "**/libonnxruntime4j_jni.so"
-        }
-    }
 }
 
 kotlin {
@@ -125,9 +115,6 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
-    // 语义召回（bge-small-zh）的 ONNX Runtime。版本与桌面端下载的 1.21.0 一致；
-    // ort 2.0.0-rc.13 只要求 API 17 以上。按 ABI 分包时每个 APK 只带自己那一份。
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

@@ -1488,12 +1488,11 @@ export interface SemanticModelFilesStatus {
 }
 
 /**
- * 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值；
- * 安卓上运行时随应用内置，值为 `bundled`。
+ * 后端 `SemanticRuntimeStatus` 的真实形状。`variant` 只有装好动态库后才有值。
  */
 export interface SemanticRuntimeStatus {
   installed: boolean;
-  variant: "cpu" | "gpu" | "bundled" | null;
+  variant: "cpu" | "gpu" | null;
   path: string | null;
   bytes: number;
 }
@@ -1523,7 +1522,8 @@ export type SemanticModelSource = "hf" | "hf-mirror";
 
 /**
  * 下载模型与运行时；进度走 `semantic-model-progress` 事件，不在返回值里。
- * 安卓的运行时随应用内置，只下模型，`variant` 不起作用。
+ * 安卓只有一种运行时（Maven 上 onnxruntime-android 的 AAR），`variant` 不起作用；
+ * `source` 为 `hf-mirror` 时运行时也改走阿里云 Maven 镜像。
  */
 export async function downloadSemanticModel(
   variant: "cpu" | "gpu",
