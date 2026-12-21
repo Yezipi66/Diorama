@@ -44,9 +44,7 @@ type SettingsPage =
   | "write"
   | "card"
   | "session"
-  | "general"
-  | "appearance"
-  | "experimental"
+  | "favorites"
   | "semantic-model"
   | "advanced";
 
@@ -60,29 +58,22 @@ type SettingsPage =
 interface SettingsPageItem {
   id: SettingsPage;
   label: string;
+  group: string;
   child?: boolean;
   available?: () => boolean;
 }
 
 const SETTINGS_PAGES: ReadonlyArray<SettingsPageItem> = [
-  { id: "overview", label: "连接与模型" },
-  { id: "chat", label: "对话", child: true },
-  { id: "director", label: "导演", child: true },
-  { id: "state", label: "状态", child: true },
-  { id: "write", label: "写入", child: true },
-  // 「角色与立绘」：角色卡生成开关与立绘一路（图像生成）在同一页，因为立绘只为
-  // 生成的角色卡服务。页 id 仍是 `card`，跳转锚点不受改名影响。
-  { id: "card", label: "角色与立绘", child: true },
-  { id: "general", label: "通用" },
-  { id: "session", label: "世界与数据" },
-  // 外观与上面五页不是同一族：它改的是界面怎么画，不写配置文件、不需要保存。
-  // 排在「世界与数据」之后、「实验性功能」之前 —— 与「数据」相邻，但不属于它。
-  { id: "appearance", label: "外观" },
-  { id: "experimental", label: "实验性功能" },
-  { id: "semantic-model", label: "语义召回模型", child: true },
-  // 全部提示词的编辑都在这里（2026-12-11）：改提示词是高风险操作，不和各通道的
-  // 日常参数混在一起。
-  { id: "advanced", label: "高级" },
+  { id: "favorites", label: "常用", group: "常用" },
+  { id: "overview", label: "连接与模型", group: "模型与通道" },
+  { id: "chat", label: "对话", group: "模型与通道", child: true },
+  { id: "director", label: "导演", group: "模型与通道", child: true },
+  { id: "state", label: "状态", group: "模型与通道", child: true },
+  { id: "write", label: "写入", group: "模型与通道", child: true },
+  { id: "card", label: "角色与立绘", group: "模型与通道", child: true },
+  { id: "session", label: "世界与数据", group: "数据与界面" },
+  { id: "semantic-model", label: "语义召回模型", group: "进阶", child: true },
+  { id: "advanced", label: "提示词模板", group: "进阶" },
 ];
 
 /** 当前平台真正会生成的导航项。 */
@@ -555,7 +546,16 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
             className="flex min-h-0 min-w-0 gap-1 overflow-x-auto border-b border-border-hairline px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
             aria-label="设置导航"
           >
-            {visiblePages().map((page) => (
+            {[
+              ...new Set(visiblePages().map((page) => page.group)),
+            ].map((group) => (
+              <div key={group} className="contents">
+                <div className="hidden px-3 pb-1 pt-3 text-text-micro font-medium uppercase tracking-wide text-muted-foreground sm:block">
+                  {group}
+                </div>
+                {visiblePages()
+                  .filter((page) => page.group === group)
+                  .map((page) => (
               <button
                 key={page.id}
                 type="button"
@@ -572,6 +572,8 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               >
                 {page.label}
               </button>
+                  ))}
+              </div>
             ))}
           </nav>
 
@@ -602,12 +604,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               </section>
               <section className="border-t border-border-hairline pt-5">
                 <NoticeField settings={settings} onSaved={reload} />
-              </section>
-              <section className="border-t border-border-hairline pt-5">
-                <ReplyRewriteSection settings={settings} onSaved={reload} />
-              </section>
-              <section className="border-t border-border-hairline pt-5">
-                <ImageReplaySection settings={settings} onSaved={reload} />
               </section>
               <section className="border-t border-border-hairline pt-5">
                 <NumberFieldSection
@@ -687,18 +683,30 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               />
             </div>
 
-            <div data-testid={`settings-page-general`} hidden={activePage !== "general"} className="space-y-5">
-              {settings ? (
-                <LaneSwitch
-                  settings={settings}
-                  field="as_triggers_reply"
-                  title="代演"
-                  label="代演后立即让角色接话"
-                  defaultOn={false}
-                  description="开启时，用 /as 替角色写下一句后，导演立即安排下一位接话；关闭时只记下这句台词，等玩家下一句再继续。"
-                  onSaved={reload}
-                />
-              ) : null}
+            <div data-testid={`settings-page-favorites`} hidden={activePage !== "favorites"} className="space-y-6">
+              <section className="space-y-4">
+                <h3 className="text-sm font-medium">外观</h3>
+                <AppearanceSection />
+              </section>
+              <section className="space-y-4 border-t border-border-hairline pt-5">
+                <h3 className="text-sm font-medium">回复生成</h3>
+                <ReplyRewriteSection settings={settings} onSaved={reload} />
+                <ImageReplaySection settings={settings} onSaved={reload} />
+              </section>
+              <section className="space-y-4 border-t border-border-hairline pt-5">
+                <h3 className="text-sm font-medium">代演</h3>
+                {settings ? (
+                  <LaneSwitch
+                    settings={settings}
+                    field="as_triggers_reply"
+                    title="代演"
+                    label="代演后立即让角色接话"
+                    defaultOn={false}
+                    description="开启时，用 /as 替角色写下一句后，导演立即安排下一位接话；关闭时只记下这句台词，等玩家下一句再继续。"
+                    onSaved={reload}
+                  />
+                ) : null}
+              </section>
             </div>
 
             <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>
@@ -708,19 +716,6 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                 saving={savingSession}
                 error={sessionError}
               />
-            </div>
-
-            <div data-testid={`settings-page-appearance`} hidden={activePage !== "appearance"}>
-              <AppearanceSection />
-            </div>
-
-            <div data-testid={`settings-page-experimental`} hidden={activePage !== "experimental"} className="space-y-5">
-              <section data-slot="settings-experimental" className="grid gap-2">
-                <h3 className="font-serif text-sm font-semibold">实验性功能</h3>
-                <p className="text-xs text-muted-foreground">
-                  以下功能默认关闭，未安装时不影响现有行为。
-                </p>
-              </section>
             </div>
 
             <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">

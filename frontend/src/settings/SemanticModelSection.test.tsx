@@ -181,11 +181,9 @@ describe(
     await waitFor(() => expect(deleteSemanticModel).toHaveBeenCalledTimes(1));
   });
 
-  it("设置页导航能进入实验性功能及其语义召回模型子项", async () => {
+  it("设置页导航能进入语义召回模型（进阶组顶级项）", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     await screen.findByRole("button", { name: "连接与模型" });
-    fireEvent.click(screen.getByRole("button", { name: "实验性功能" }));
-    expect(screen.getByTestId("settings-page-experimental").hasAttribute("hidden")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "语义召回模型" }));
     const page = screen.getByTestId("settings-page-semantic-model");
     expect(page.hasAttribute("hidden")).toBe(false);
@@ -193,19 +191,17 @@ describe(
   });
 });
 
-describe("实验性功能导航在各平台都生成", () => {
-  it("桌面端生成「实验性功能」与「语义召回模型」两项", async () => {
+describe("语义召回导航在各平台都生成", () => {
+  it("桌面端生成「语义召回模型」项", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
-    expect(await screen.findByRole("button", { name: "实验性功能" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "语义召回模型" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "语义召回模型" })).toBeTruthy();
     expect(screen.getByTestId("settings-page-semantic-model")).toBeTruthy();
   });
 
-  it("安卓端同样生成那两项，其余设置页照常可用", async () => {
+  it("安卓端同样生成该项，其余设置页照常可用", async () => {
     isAndroid.value = true;
     render(<SettingsDialog open onOpenChange={() => {}} />);
-    expect(await screen.findByRole("button", { name: "实验性功能" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "语义召回模型" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "语义召回模型" })).toBeTruthy();
     expect(screen.getByTestId("settings-page-semantic-model")).toBeTruthy();
     expect(screen.getByRole("button", { name: "连接与模型" })).toBeTruthy();
     expect(screen.getByTestId("settings-page-overview")).toBeTruthy();

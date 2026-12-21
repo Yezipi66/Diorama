@@ -145,7 +145,7 @@ describe(
     expect(description).toContain("从下一次新建世界或切换世界起生效");
   });
 
-  it("全部提示词收在「高级」页，按通道分组", async () => {
+  it("全部提示词收在「提示词模板」页，按通道分组", async () => {
     listPromptTemplates.mockResolvedValue([
       {
         id: "chat_role_contract",
@@ -173,7 +173,7 @@ describe(
       expect(within(screen.getByTestId(`settings-page-${page}`)).queryByLabelText(/的提示词$/)).toBeNull();
     }
 
-    fireEvent.click(screen.getByRole("button", { name: "高级" }));
+    fireEvent.click(screen.getByRole("button", { name: "提示词模板" }));
     const advanced = screen.getByTestId("settings-page-advanced");
     // 按通道分组折叠，组里只有本通道的模板。
     const chatGroup = within(advanced).getByTestId("prompt-group-chat");
