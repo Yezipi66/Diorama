@@ -26,13 +26,17 @@
     "character_id": "char_00000001",
     "name": "placeholder",
     "character_core": {
-      "node": { "summary": "placeholder" },
+      "node": {
+        "summary": "placeholder"
+      },
       "priority": "HeadP2",
       "compressibility": "Low"
     },
     "character_memory_candidates": []
   },
   "user": {
-    "current_user_input": { "text": "placeholder" }
+    "current_user_input": {
+      "text": "placeholder"
+    }
   }
 }
