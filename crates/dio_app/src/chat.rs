@@ -347,6 +347,16 @@ pub fn forced_silence_line(core: &dio_core::character_card::CharacterCore) -> St
 }
 const MUST_SPEAK_NOW: &str = "现在轮到你说话。直接输出这一轮你要说的内容，不要再调用任何工具。";
 
+/// 当前输入段的点名句：多角色回合里，上下文最近的发言是别人的 —— 「你」的
+/// 指代会被最近发言者的口吻吸走（真机实测：加百列接话时先滑进米迦勒的
+/// 身份，正文里还重复标注了自己的名字）。名字与 id 都给：名字给口吻，id
+/// 给一个不可混淆的锚。
+fn must_speak_now_as(speaker_label: &str, self_id: &str) -> String {
+    format!(
+        "{MUST_SPEAK_NOW}本轮的发言者是「{speaker_label}」（{self_id}）—— 保持这个名字的身份与口吻，不要切换到上下文里其他角色的言行，也不要在回复里写任何名字前缀。"
+    )
+}
+
 /// What the terminal is told about which backend answered.
 ///
 /// Was a constant, and could not stay one. It previously said that no networked
@@ -6409,8 +6419,17 @@ where
                         let mut segments = rendered.segments.clone();
                         segments.push(dio_core::render::RenderedSegment {
                             label: "director.must_speak".into(),
-                            text: if leak_retry { LEAK_RETRY_NOW } else { MUST_SPEAK_NOW }
-                                .to_owned(),
+                            text: if leak_retry {
+                                format!("{LEAK_RETRY_NOW}{}", must_speak_now_as(
+                                    reference_names.label_for(&target_character).as_deref().unwrap_or(""),
+                                    target_character.as_str(),
+                                ))
+                            } else {
+                                must_speak_now_as(
+                                    reference_names.label_for(&target_character).as_deref().unwrap_or(""),
+                                    target_character.as_str(),
+                                )
+                            },
                             speaker: None,
                         });
                         dio_core::render::RenderedInput { segments }
