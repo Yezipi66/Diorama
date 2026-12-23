@@ -98,6 +98,38 @@ export function buildCandidates(
 /** 位置：已敲的 `界:域:` 定出父节点，列它的子节点；最后一段是搜索词。 */
 function locationCandidates(query: string, data: SlashData): Candidate[] {
   const nodes = data.scenes?.nodes ?? [];
+  //  地图是正本，但站位常常走在登记前面：状态结算把人切到了地图上还没有
+  //  的场景（「天堂/天界内/父神殿门口」），树不画，/move 的候选就残了层。
+  //  这里把名册的实际站位补成候选节点：地图节点优先，站位只补缺、标出来源。
+  const merged = new Map<
+    string,
+    { name: string; level: number; parent: string | null; fromRoster: boolean }
+  >();
+  for (const n of nodes) {
+    merged.set(n.node_id, {
+      name: n.name,
+      level: n.level,
+      parent: n.parent_id ?? null,
+      fromRoster: false,
+    });
+  }
+  for (const r of data.roster) {
+    const realm = r.realm.trim();
+    const zone = r.zone.trim();
+    const scene = r.scene.trim();
+    if (!realm) continue;
+    if (!merged.has(realm))
+      merged.set(realm, { name: realm, level: 1, parent: null, fromRoster: true });
+    if (!zone) continue;
+    const zoneId = `${realm}/${zone}`;
+    if (!merged.has(zoneId))
+      merged.set(zoneId, { name: zone, level: 2, parent: realm, fromRoster: true });
+    if (!scene) continue;
+    const sceneId = `${realm}/${zone}/${scene}`;
+    if (!merged.has(sceneId))
+      merged.set(sceneId, { name: scene, level: 3, parent: zoneId, fromRoster: true });
+  }
+  const all = [...merged.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const parts = query.split(":");
   const q = parts.pop() ?? "";
   const segs = parts;
@@ -116,15 +148,21 @@ function locationCandidates(query: string, data: SlashData): Candidate[] {
       close: true,
     });
   }
-  for (const n of nodes) {
-    if ((n.parent_id ?? null) !== parentId) continue;
+  for (const [id, n] of all) {
+    if (n.parent !== parentId) continue;
     if (!matches(q, n.name)) continue;
-    const hasChildren = n.level < 4 && nodes.some((c) => c.parent_id === n.node_id);
+    const hasChildren = n.level < 4 && all.some(([, c]) => c.parent === id);
     const path = [...segs, n.name].join(":");
     out.push({
-      key: n.node_id,
+      key: id,
       label: n.name,
-      tag: current.has(n.node_id) ? "当前所在" : hasChildren ? "›" : undefined,
+      tag: current.has(id)
+        ? "当前所在"
+        : hasChildren
+          ? "›"
+          : n.fromRoster
+            ? "站位"
+            : undefined,
       value: hasChildren ? `${path}:` : path,
       close: !hasChildren,
     });

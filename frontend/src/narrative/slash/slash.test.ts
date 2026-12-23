@@ -97,13 +97,19 @@ describe("candidates", () => {
     expect(buildCandidates(commands[3].args[0], "", data, {}).map((r) => r.value)).toEqual(["user_1"]);
   });
 
-  it("位置逐级：有子节点的停在这一位", () => {
+  it("位置逐级：有子节点的停在这一位；名册站位补全地图缺失的场景", () => {
     const top = buildCandidates(commands[2].args[1], "", data, {});
     expect(top).toEqual([expect.objectContaining({ value: "人间:", close: false })]);
     const scenes = buildCandidates(commands[2].args[1], "人间:青石镇:", data, {});
     expect(scenes[0].key).toBe("__here");
-    expect(scenes.slice(1).map((r) => r.value)).toEqual(["人间:青石镇:酒馆", "人间:青石镇:铁匠铺"]);
+    // 地图正本的两个场景 + 乐师实际站着的「集市」（地图上还没有这个节点）。
+    expect(scenes.slice(1).map((r) => r.value)).toEqual([
+      "人间:青石镇:酒馆",
+      "人间:青石镇:铁匠铺",
+      "人间:青石镇:集市",
+    ]);
     expect(scenes[1].tag).toBe("当前所在");
+    expect(scenes[3].tag).toBe("站位");
   });
 
   it("预览把 id 和路径译回名字", () => {

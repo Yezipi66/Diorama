@@ -246,11 +246,16 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
 
   const canApply = busy === "idle" && (Boolean(picked) || edited || speakerChanged);
 
+  //  标题跟着下拉走：玩家切到另一个人（比如把加百列的台词改挂到米迦勒），
+  //  标题还写旧人名字会让人以为改动没生效。
+  const activeSpeakerName =
+    speakers.find((c) => c.id === speakerId)?.name ?? target.speaker;
+
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogContent className="grid max-h-[calc(85dvh-var(--ime-bottom))] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-h-[calc(85dvh-var(--ime-bottom))] sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle>编辑「{target.speaker}」的发言</DialogTitle>
+          <DialogTitle>编辑「{activeSpeakerName}」的发言</DialogTitle>
           <DialogDescription>
             {isCharacter
               ? "手改文字会把原文字留作上一版；挑模型候选是重新生成，直接顶替。位置与回合都不变，之后的发言不重新生成。"
