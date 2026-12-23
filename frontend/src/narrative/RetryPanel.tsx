@@ -62,6 +62,23 @@ export interface RetryTarget {
   speakerId?: string;
 }
 
+/**
+ * 台词正文剥掉「名字：」开头（owner 2026-12-24）。
+ *
+ * 老会话的台词正文带着说话人名字前缀落库（「米迦勒：规矩我只说一遍……」），
+ * 而编辑面板里说话人是单独一栏 —— 正文再带一遍前缀，改一个字还得连名字一起
+ * 照顾，生成的候选也会学着带。进编辑器和候选列表之前都剥掉；保存存的就是
+ * 没有前缀的正文。全角半角冒号都认。
+ */
+export function stripSpeakerPrefix(text: string, speaker: string): string {
+  const trimmed = text.trimStart();
+  for (const colon of ["：", ":"] as const) {
+    const prefix = `${speaker}${colon}`;
+    if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length).trimStart();
+  }
+  return text;
+}
+
 export interface RetryPanelProps {
   sessionId: string;
   target: RetryTarget;
@@ -75,8 +92,8 @@ export interface RetryPanelProps {
 export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplaced }: RetryPanelProps) {
   const [candidates, setCandidates] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  //  手改的文字，打开时就是现在这一句 —— 改两个字不用从头打。
-  const [custom, setCustom] = useState(target.text);
+  //  手改的文字，打开时就是现在这一句（剥掉正文里的名字前缀）—— 改两个字不用从头打。
+  const [custom, setCustom] = useState(() => stripSpeakerPrefix(target.text, target.speaker));
   const isCharacter = target.role !== "user";
   //  换说话人：只有角色台词能换，换成这个世界的任意角色。
   const [speakerId, setSpeakerId] = useState(target.speakerId ?? "");
@@ -89,6 +106,10 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
   //  依赖一变，打开时那次自动生成会重跑一遍 —— 换个人不该悄悄花一次钱。
   const speakerForCandidates = useRef<string | undefined>(undefined);
   speakerForCandidates.current = speakerChanged ? speakerId : undefined;
+  //  名单同样走 ref：generate 的依赖数组刻意保持最小（见上），名单换人时取
+  //  最新值剥离前缀就行，不值得为它重跑打开时的自动生成。
+  const speakersRef = useRef(speakers);
+  speakersRef.current = speakers;
   //  候选是为哪个说话人生成的；与当前选中的人对不上就作废，不拿甲的口吻给乙。
   const [candidatesFor, setCandidatesFor] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState<"idle" | "loading" | "replacing">("idle");
@@ -115,7 +136,11 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
       try {
         const who = speakerForCandidates.current;
         const next = await replyCandidates(sessionId, target.turnId, count, callId, who);
-        setCandidates(next);
+        //  候选正文里的名字前缀剥掉：面板里说话人单独一栏，正文不该再带一遍。
+        const whoName = who
+          ? (speakersRef.current.find((c) => c.id === who)?.name ?? target.speaker)
+          : target.speaker;
+        setCandidates(next.map((text) => stripSpeakerPrefix(text, whoName)));
         setCandidatesFor(who);
         //  不预选：打开时「保存」对应的是手改，挑候选要玩家自己点。
         setSelected(null);
@@ -236,9 +261,9 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
         <div data-slot="rewrite-body" className="min-h-0 space-y-3 overflow-y-auto pr-1">
           {canSwitchSpeaker ? (
             <div>
-              <p className="text-caption text-muted-foreground">说话人</p>
+              <p className="text-caption text-muted-foreground">角色</p>
               <select
-                aria-label="说话人"
+                aria-label="角色"
                 data-slot="rewrite-speaker"
                 value={speakerId}
                 onChange={(e) => {
@@ -317,7 +342,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
             ) : (candidates ?? []).length === 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">
                 {speakerChanged
-                  ? "已换说话人。点「生成候选」按新说话人的口吻与视角生成。"
+                  ? "已换角色。点「生成候选」按新角色的口吻与视角生成。"
                   : "暂无候选。点「生成候选」发起一次模型调用。"}
               </p>
             ) : (

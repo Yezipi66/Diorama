@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { RetryPanel } from "./RetryPanel";
+import { RetryPanel, stripSpeakerPrefix } from "./RetryPanel";
 
 const getSettings = vi.fn();
 const replyCandidates = vi.fn();
@@ -24,6 +24,23 @@ vi.mock("../api", () => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
 const TARGET = { turnId: "t7", speaker: "苏晚", text: "我没事。" };
+
+describe("stripSpeakerPrefix", () => {
+  it("剥掉全角冒号的名字前缀（老数据把名字写进了正文）", () => {
+    expect(stripSpeakerPrefix("米迦勒：（放慢半步）规矩我只说一遍", "米迦勒")).toBe(
+      "（放慢半步）规矩我只说一遍",
+    );
+  });
+
+  it("半角冒号也认", () => {
+    expect(stripSpeakerPrefix("苏晚: 你来了", "苏晚")).toBe("你来了");
+  });
+
+  it("别人的前缀与没有前缀的正文都原样返回", () => {
+    expect(stripSpeakerPrefix("加百列：我来了", "米迦勒")).toBe("加百列：我来了");
+    expect(stripSpeakerPrefix("没有前缀的一句", "苏晚")).toBe("没有前缀的一句");
+  });
+});
 
 const baseSettings = (over: Partial<{ reply_candidates: number; reply_autogen: boolean }> = {}) => ({
   reply_candidates: 3,
@@ -189,7 +206,7 @@ describe("修改这句台词的面板", () => {
     await waitFor(() => expect(screen.getByText("只是有点累。")).toBeTruthy());
     expect(candidatesFor).toHaveBeenLastCalledWith(undefined);
 
-    fireEvent.change(screen.getByLabelText("说话人"), { target: { value: "char_2" } });
+    fireEvent.change(screen.getByLabelText("角色"), { target: { value: "char_2" } });
     expect(screen.queryByText("只是有点累。")).toBeNull();
     //  换人本身不花钱：不自动再请求一次。
     expect(replyCandidates).toHaveBeenCalledTimes(1);
