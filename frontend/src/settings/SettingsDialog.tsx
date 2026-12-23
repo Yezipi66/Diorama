@@ -693,7 +693,9 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   接入三步：① 在上方「连接」里给导演一路绑定端点与模型（密钥一起保存）；②
                   在下面「接口类型」里切成「决策模型」；③ 判定门槛在「高级 · 决策模型门槛」里调。
                   决策模型（如 Perplexity Decider）只回答固定题目并给出概率，响应快；端点、模型与密钥沿用导演一路的连接配置，
-                  OpenRouter 端点自动换成决策接口地址。切回「对话模型」即恢复由模型自由判断选人。
+                  OpenRouter 端点自动换成决策接口地址。切成「决策模型」后，导演一路的
+                  端点/模型列表只列决策模型（OpenRouter 按 decisions 模态扫描；扫不到的端点直接手填模型名）。
+                  切回「对话模型」即恢复由模型自由判断选人。
                 </p>
               </div>
               <NumberFieldSection

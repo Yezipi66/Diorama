@@ -193,7 +193,7 @@ export const trimUrl = (url: string): string => url.trim().replace(/\/+$/, "");
  */
 const isNewId = (id: string): boolean => id.startsWith("new-");
 
-function toDraft(card: EndpointCardDto, expanded = true): EndpointDraft {
+function toDraft(card: EndpointCardDto, expanded = false): EndpointDraft {
   return {
     id: card.id,
     name: card.name,
@@ -314,19 +314,28 @@ export interface PickerCard {
   id: string;
   name: string;
   base_url: string;
+  kind: EndpointKind;
   models: string[];
 }
 
 interface LaneModelPickerProps {
   /** 只用它的名字拼无障碍标签。 */
   label: string;
-  /** 关掉列表后把光标交给的模型名框。 */
-  inputId: string;
   /** 调用方已按这一路能用的类型筛过。 */
   cards: ReadonlyArray<PickerCard>;
   endpointId: string;
   model: string;
   onPick: (endpointId: string, model: string) => void;
+  /**
+   * 导演路接口类型 = 决策模型：清单换成决策模型（OpenRouter
+   * `models?output_modalities=decisions`），手填成为主入口。决策模型不走
+   * chat/completions，普通模型清单在这里没有意义。
+   */
+  decisionMode?: boolean;
+  /** 立绘页等已有完整表单的地方：渲染原来的小方块按钮，不占整行。 */
+  compact?: boolean;
+  /** 这一路模型可空（立绘的 ComfyUI/SD 端点）：列表里给「只绑端点」入口。 */
+  modelOptional?: boolean;
 }
 
 /** 收藏一条「端点 + 模型」。存本机（localStorage）：常用是这台设备的使用习惯。 */
@@ -336,6 +345,80 @@ interface ModelFavorite {
 }
 
 const FAVORITES_KEY = "diorama.model-favorites";
+
+/** 决策清单条目：与普通模型条目同一套交互，来源是决策接口的清单探测。 */
+function DecisionModelList({
+  card,
+  probe,
+  endpointId,
+  model,
+  onPick,
+  isFavorite,
+  onToggleFavorite,
+}: {
+  card: PickerCard;
+  probe: { state: "loading" | "done" | "failed"; models?: string[]; message?: string };
+  endpointId: string;
+  model: string;
+  onPick: (card: PickerCard, picked: string) => void;
+  isFavorite: (endpointId: string, model: string) => boolean;
+  onToggleFavorite: (endpointId: string, model: string) => void;
+}) {
+  if (probe.state === "loading") {
+    return (
+      <p className="px-2 py-1.5 text-xs text-muted-foreground">正在获取决策模型清单…</p>
+    );
+  }
+  if (probe.state === "failed") {
+    return (
+      <p className="px-2 py-1.5 text-xs text-muted-foreground">
+        决策清单获取失败（{(probe.message ?? "").slice(0, 80)}），可直接手填模型名。
+      </p>
+    );
+  }
+  const models = probe.models ?? [];
+  if (models.length === 0) {
+    return (
+      <p className="px-2 py-1.5 text-xs text-muted-foreground">
+        此端点没扫到决策模型；模型名可直接手填。
+      </p>
+    );
+  }
+  const name = card.name || card.base_url || "未命名端点";
+  return (
+    <>
+      {models.map((m) => {
+        const selected = card.id === endpointId && m === model;
+        const starred = isFavorite(card.id, m);
+        return (
+          <div key={m} className="flex items-center">
+            <button
+              type="button"
+              role="option"
+              aria-selected={selected}
+              onClick={() => onPick(card, m)}
+              className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+            >
+              <span className="min-w-0 flex-1 break-all">{m}</span>
+              {selected ? <Check className="size-3.5 shrink-0" /> : null}
+            </button>
+            <button
+              type="button"
+              aria-label={`${starred ? "取消收藏" : "收藏"} ${name}/${m}`}
+              title={starred ? "取消收藏" : "收藏为常用模型"}
+              onClick={() => onToggleFavorite(card.id, m)}
+              className={`flex size-8 shrink-0 items-center justify-center hover:text-amber-600 ${
+                starred ? "text-amber-500" : "text-muted-foreground"
+              }`}
+            >
+              <Star className={`size-3.5 ${starred ? "fill-current" : ""}`} />
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+}
 
 function loadFavorites(): ModelFavorite[] {
   try {
@@ -388,21 +471,53 @@ function saveFavorites(list: ModelFavorite[]): void {
  */
 export function LaneModelPicker({
   label,
-  inputId,
   cards,
   endpointId,
   model,
   onPick,
+  decisionMode = false,
+  compact = false,
+  modelOptional = false,
 }: LaneModelPickerProps) {
   const [open, setOpen] = useState(false);
-  /** 选了一条没有模型清单的端点：关掉列表后把光标交给模型名框，接着手填。 */
-  const focusModel = useRef(false);
+  const [manual, setManual] = useState("");
   const [favorites, setFavorites] = useState<ModelFavorite[]>(() => loadFavorites());
+  /** 决策模型清单按端点懒加载：点开哪个端点才探测哪个，结果记在本轮弹层里。 */
+  const [decisionLists, setDecisionLists] = useState<
+    Record<string, { state: "loading" | "done" | "failed"; models?: string[]; message?: string }>
+  >({});
+
+  const currentCard = cards.find((card) => card.id === endpointId);
+  const currentName = currentCard
+    ? currentCard.name || currentCard.base_url || "未命名端点"
+    : "";
 
   const pick = (card: PickerCard, picked: string) => {
-    focusModel.current = picked === "";
     onPick(card.id, picked);
     setOpen(false);
+  };
+
+  const applyManual = () => {
+    const value = manual.trim();
+    if (!value || !currentCard) return;
+    onPick(currentCard.id, value);
+    setManual("");
+    setOpen(false);
+  };
+
+  const loadDecision = (card: PickerCard) => {
+    if (decisionLists[card.id]) return;
+    setDecisionLists((prev) => ({ ...prev, [card.id]: { state: "loading" } }));
+    probeEndpointModels(card.base_url, card.id || null, "", card.kind, undefined, "decision")
+      .then((models) =>
+        setDecisionLists((prev) => ({ ...prev, [card.id]: { state: "done", models } })),
+      )
+      .catch((e) =>
+        setDecisionLists((prev) => ({
+          ...prev,
+          [card.id]: { state: "failed", message: String(e) },
+        })),
+      );
   };
 
   const toggleFavorite = (endpointIdOf: string, modelOf: string) => {
@@ -428,28 +543,85 @@ export function LaneModelPicker({
       <PopoverTrigger asChild>
         <Button
           type="button"
-          size="sm"
           variant="outline"
-          className="size-8 shrink-0 p-0"
-          aria-label={`${label}选择模型`}
-          title="从已存端点的模型中选"
-          disabled={cards.length === 0}
+          className={
+            compact
+              ? "size-8 shrink-0 p-0"
+              : "flex h-8 w-full min-w-0 items-center justify-between gap-1 px-2 font-normal"
+          }
+          aria-label={`${label}端点与模型`}
+          title={currentCard ? `${currentName}/${model}` : "选择端点与模型"}
+          disabled={cards.length === 0 && endpointId === ""}
         >
-          <ChevronDown className="size-3.5" />
+          {compact ? (
+            <ChevronDown className="size-3.5" />
+          ) : currentCard ? (
+            <span className="flex min-w-0 flex-1 items-baseline truncate text-left">
+              <span className="truncate text-xs font-semibold text-foreground">{currentName}</span>
+              {model ? (
+                <span className="truncate text-caption text-muted-foreground">/{model}</span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-left text-xs text-muted-foreground">
+              不使用
+            </span>
+          )}
+          {!compact ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" /> : null}
         </Button>
       </PopoverTrigger>
       <PopoverContent
         align="end"
         collisionPadding={8}
-        onCloseAutoFocus={(e) => {
-          if (!focusModel.current) return;
-          focusModel.current = false;
-          e.preventDefault();
-          document.getElementById(inputId)?.focus();
-        }}
         className="max-h-[min(60dvh,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain p-1"
       >
         <div role="listbox" aria-label={`${label}可选模型`}>
+          {/* 手填是主入口之外的门：清单没报、决策模式扫不到，都得能直接敲。 */}
+          <div
+            role="group"
+            aria-label={`${label}手填模型`}
+            className="border-b border-border-hairline px-2 py-2"
+          >
+            <p className="text-micro text-muted-foreground">
+              {decisionMode
+                ? "决策模型不走对话模型清单；扫不到就直接填模型名。"
+                : "网关没报清单时，直接填模型名。"}
+            </p>
+            <div className="mt-1 flex gap-1">
+              <Input
+                aria-label={`${label}模型名`}
+                value={manual}
+                onChange={(e) => setManual(e.target.value)}
+                placeholder={currentCard ? "模型名" : "先在下面选一条端点"}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className="h-8 min-w-0 text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!manual.trim() || !currentCard}
+                onClick={applyManual}
+              >
+                使用
+              </Button>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="option"
+            aria-selected={endpointId === ""}
+            onClick={() => {
+              onPick("", "");
+              setOpen(false);
+            }}
+            className="mt-1 flex min-h-9 w-full items-center rounded-sm px-2 text-left text-xs text-muted-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+          >
+            <span className="min-w-0 flex-1">不使用（这一路停用）</span>
+            {endpointId === "" ? <Check className="size-3.5 shrink-0" /> : null}
+          </button>
           {usableFavorites.length > 0 ? (
             <div role="group" aria-label="常用模型" className="pb-1">
               <p className="px-2 pb-1 pt-1.5 text-micro font-medium text-muted-foreground">常用模型</p>
@@ -465,10 +637,12 @@ export function LaneModelPicker({
                       role="option"
                       aria-selected={selected}
                       onClick={() => pick(card, favorite.model)}
-                      className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+                      className="flex min-h-9 min-w-0 flex-1 items-center gap-1 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
                     >
-                      <span className="truncate text-muted-foreground">{name}/</span>
-                      <span className="min-w-0 flex-1 break-all">{favorite.model}</span>
+                      <span className="truncate text-xs font-semibold text-foreground">{name}</span>
+                      <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
+                        /{favorite.model}
+                      </span>
                       {selected ? <Check className="size-3.5 shrink-0" /> : null}
                     </button>
                     <button
@@ -488,14 +662,54 @@ export function LaneModelPicker({
           {cards.map((card) => {
             const name = card.name || card.base_url || "未命名端点";
             return (
-              <details key={card.id} role="group" aria-label={name} className="py-0.5">
+              <details
+                key={card.id}
+                role="group"
+                aria-label={name}
+                className="py-0.5"
+                onToggle={(e) => {
+                  if ((e.target as HTMLDetailsElement).open && decisionMode) loadDecision(card);
+                }}
+              >
                 <summary className="cursor-pointer select-none truncate px-2 py-1.5 text-xs hover:bg-accent">
                   {name}
                   <span className="ml-1.5 text-micro text-muted-foreground">
-                    {card.models.length > 0 ? `${card.models.length} 个模型` : "未获取清单"}
+                    {decisionMode
+                      ? "决策模型"
+                      : card.models.length > 0
+                        ? `${card.models.length} 个模型`
+                        : "未获取清单"}
                   </span>
                 </summary>
-                {card.models.length > 0 ? (
+                {decisionMode ? (
+                  <DecisionModelList
+                    card={card}
+                    probe={decisionLists[card.id] ?? { state: "loading" }}
+                    endpointId={endpointId}
+                    model={model}
+                    onPick={pick}
+                    isFavorite={isFavorite}
+                    onToggleFavorite={toggleFavorite}
+                  />
+                ) : (
+                  <>
+                    {/* 有清单的端点也允许先只绑端点：立绘这类模型可空的路常这么配。
+                        原来的端点下拉换端点就清模型，这里保住同一个语义。 */}
+                    {modelOptional && card.models.length > 0 ? (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={card.id === endpointId && model === ""}
+                        onClick={() => pick(card, "")}
+                        className="flex min-h-9 w-full items-center gap-2 rounded-sm px-2 text-left text-caption text-muted-foreground hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+                      >
+                        <span className="min-w-0 flex-1">绑此端点，模型以后再选</span>
+                        {card.id === endpointId && model === "" ? (
+                          <Check className="size-3.5 shrink-0" />
+                        ) : null}
+                      </button>
+                    ) : null}
+                    {card.models.length > 0 ? (
                   card.models.map((m) => {
                     const selected = card.id === endpointId && m === model;
                     const starred = isFavorite(card.id, m);
@@ -536,6 +750,8 @@ export function LaneModelPicker({
                     <span className="min-w-0 flex-1">未获取模型列表，选此端点后手填模型名</span>
                     {card.id === endpointId ? <Check className="size-3.5 shrink-0" /> : null}
                   </button>
+                )}
+                  </>
                 )}
               </details>
             );
@@ -818,12 +1034,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     <section data-slot="settings-connections" className="space-y-5">
       <WaitDialog open={probeCall !== null} label="正在获取模型列表" onCancel={cancelProbe} />
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-medium">端点</h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            每条端点保存一台服务的类型、接口地址与密钥。模型清单由端点提供；未提供清单时，模型名可直接填写。
-          </p>
-        </div>
+        <h3 className="text-sm font-medium">端点</h3>
         <Button type="button" size="sm" variant="outline" onClick={addCard}>
           新建端点
         </Button>
@@ -1052,69 +1263,28 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           {LANES.map((lane) => {
               const draft = lanes[lane.id];
               const usable = (cards ?? []).filter((card) => laneAccepts(lane.id, card.kind));
-              const bound = usable.find((card) => card.id === draft.endpointId);
-              const options = bound?.models ?? [];
-              const modelOptional = !!bound && !laneNeedsModel(lane.id, bound.kind);
               // 手机竖屏放不下一行五格：端点被截成半个字、模型名缩成小方块。
               // 窄屏改成「路名独占一行做标题，字段两两一行」；`sm:` 起恢复单行网格。
               const rowClass = lane.thinking
-                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]"
-                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]";
+                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_72px_84px]"
+                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_72px]";
               return (
                 <div key={lane.id} className={rowClass}>
                   <div className="col-span-2 pb-1 text-xs text-muted-foreground sm:col-span-1">{lane.label}</div>
-                  <div className="min-w-0 space-y-1">
-                    <Label className="whitespace-nowrap text-micro text-muted-foreground">端点</Label>
-                    <select
-                      aria-label={`${lane.label}端点`}
-                      value={draft.endpointId}
-                      onChange={(e) =>
-                        // 换端点时清空模型：上一个网关的模型名在新网关里没有意义，
-                        // 留着会绑定一个不存在的模型。
-                        changeLane(lane.id, { endpointId: e.target.value, model: "" })
-                      }
-                      className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                    >
-                      <option value="">不使用</option>
-                      {usable.map((card) => (
-                        <option key={card.id || card.base_url} value={card.id}>
-                          {card.name || card.base_url || "未命名端点"}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="min-w-0 space-y-1">
-                    <Label className="whitespace-nowrap text-micro text-muted-foreground">模型名</Label>
-                    <div className="flex items-center gap-1">
-                      <Input
-                        id={`lane-model-${lane.id}`}
-                        aria-label={`${lane.label}模型名`}
-                        value={draft.model}
-                        onChange={(e) => changeLane(lane.id, { model: e.target.value })}
-                        disabled={draft.endpointId === ""}
-                        placeholder={
-                          draft.endpointId === ""
-                            ? "未绑定端点"
-                            : modelOptional
-                              ? "可留空"
-                              : options.length > 0
-                                ? "从列表选或手填"
-                                : "手填模型名"
-                        }
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        className="h-8 min-w-0 text-xs"
-                      />
-                      <LaneModelPicker
-                        label={lane.label}
-                        inputId={`lane-model-${lane.id}`}
-                        cards={usable}
-                        endpointId={draft.endpointId}
-                        model={draft.model}
-                        onPick={(endpointId, model) => changeLane(lane.id, { endpointId, model })}
-                      />
-                    </div>
+                  <div className="col-span-2 min-w-0 space-y-1 sm:col-span-1">
+                    <Label className="whitespace-nowrap text-micro text-muted-foreground">
+                      端点/模型
+                    </Label>
+                    <LaneModelPicker
+                      label={lane.label}
+                      cards={usable}
+                      endpointId={draft.endpointId}
+                      model={draft.model}
+                      decisionMode={lane.id === "director" && settings?.director_api_kind === "decision"}
+                      // 立绘绑 ComfyUI/SD 端点时模型可空：列表里给「先绑端点」的入口。
+                      modelOptional={lane.id === "portrait"}
+                      onPick={(endpointId, model) => changeLane(lane.id, { endpointId, model })}
+                    />
                   </div>
                   <div className="min-w-0 space-y-1">
                     <Label className="whitespace-nowrap text-micro text-muted-foreground">超时（秒）</Label>

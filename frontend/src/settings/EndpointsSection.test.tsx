@@ -18,7 +18,9 @@ vi.mock("../api", () => ({
     endpointId: string | null,
     apiKey: string,
     kind: string,
-  ) => probeEndpointModels(baseUrl, endpointId, apiKey, kind),
+    callId?: string,
+    modality?: string,
+  ) => probeEndpointModels(baseUrl, endpointId, apiKey, kind, callId, modality),
   saveLlmRouting: (payload: unknown) => saveLlmRouting(payload),
   newCallId: () => "call-test",
   cancelLlmCall: () => Promise.resolve(),
@@ -84,49 +86,92 @@ beforeEach(() => {
 const mount = (settings: unknown = BASE) =>
   render(<EndpointsSection settings={settings as never} onSaved={() => {}} />);
 
-const laneSelect = (lane: string) =>
-  screen.getByLabelText(`${lane}端点`) as HTMLSelectElement;
-const laneModel = (lane: string) =>
+/** 三条端点：两条 OpenAI 兼容（一条没报清单）+ 一条本地。 */
+const TWO = [
+  ...CARDS,
+  {
+    id: "ep2",
+    name: "B 网关",
+    base_url: "https://b.example/v1",
+    api_key: "",
+    models: ["qwen3", "qwen3-coder"],
+  },
+  {
+    id: "ep3",
+    name: "C 本地",
+    base_url: "http://127.0.0.1:8080/v1",
+    api_key: "",
+    models: [],
+  },
+];
+
+/**
+ * 每行只有这一个控件承载「这条绑了哪条端点、哪个模型」：按钮文本是
+ * `端点名/模型名`（没绑时是「不使用」）。
+ */
+const comboText = (lane: string) =>
+  (screen.getByLabelText(`${lane}端点与模型`) as HTMLButtonElement).textContent ?? "";
+
+/** 打开某一路的已存模型列表。手填框在列表里，不在行上。 */
+const openLaneList = async (lane: string) => {
+  fireEvent.click(screen.getByLabelText(`${lane}端点与模型`));
+  return screen.findByRole("listbox", { name: `${lane}可选模型` });
+};
+
+const laneModelInput = (lane: string) =>
   screen.getByLabelText(`${lane}模型名`) as HTMLInputElement;
+
+/** 端点卡默认收起：要碰卡内字段的测试先全部展开。 */
+const expandAll = async () => {
+  await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+  for (const btn of screen.getAllByRole("button", { name: /展开端点 \d+/ })) {
+    fireEvent.click(btn);
+  }
+};
+
 const saveButton = () => screen.getByRole("button", { name: "保存连接配置" });
 
 describe("连接与模型：端点清单", () => {
   it("盘上一路地址对回端点，五路各一行", async () => {
     mount();
-    // 端点清单先到、五路随后按地址对上去，所以等的是下拉框本身。
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    // 端点清单先到、五路随后按地址对上去，所以等的是复合按钮本身。
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
     expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull();
 
     // 对话的地址与 ep1 一致，选中它；模型名沿用盘上的值。
-    expect(laneModel("对话").value).toBe("gpt-4.1");
+    expect(comboText("对话")).toContain("A 网关/gpt-4.1");
 
-    // 没配过的路是「不使用」，模型名不可填 —— 没有端点就没有可选的模型。
-    expect(laneSelect("写入").value).toBe("");
-    expect(laneModel("写入").disabled).toBe(true);
+    // 没配过的路是「不使用」。
+    expect(comboText("写入")).toContain("不使用");
 
     // 已保存的密钥不回填：空输入框 + 提示，输入类型默认遮住。
+    await expandAll();
     const keyInput = screen.getByLabelText("端点 1 密钥") as HTMLInputElement;
     expect(keyInput.value).toBe("");
     expect(keyInput.type).toBe("password");
     expect(keyInput.placeholder).toBe("已保存密钥，留空表示不改");
   });
 
-  it("五路行窄屏路名独占一行、字段两列，sm 起恢复单行网格", async () => {
+  it("五路行窄屏路名独占一行、端点/模型一整行，sm 起恢复单行网格", async () => {
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
-    const chatRow = laneSelect("对话").closest(".grid") as HTMLElement;
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+    const chatRow = (screen.getByLabelText("对话端点与模型") as HTMLElement).closest(
+      ".grid",
+    ) as HTMLElement;
     const chatClasses = chatRow.className.split(/\s+/);
     expect(chatClasses).toContain("grid-cols-2");
-    expect(chatClasses).toContain("sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px_84px]");
+    expect(chatClasses).toContain("sm:grid-cols-[56px_minmax(0,1fr)_72px_84px]");
     expect((chatRow.firstElementChild as HTMLElement).className).toContain("col-span-2");
     expect((chatRow.firstElementChild as HTMLElement).className).toContain("sm:col-span-1");
-    const writeRow = laneSelect("写入").closest(".grid") as HTMLElement;
-    expect(writeRow.className.split(/\s+/)).toContain("sm:grid-cols-[56px_minmax(0,1fr)_minmax(0,1fr)_72px]");
+    const writeRow = (screen.getByLabelText("写入端点与模型") as HTMLElement).closest(
+      ".grid",
+    ) as HTMLElement;
+    expect(writeRow.className.split(/\s+/)).toContain("sm:grid-cols-[56px_minmax(0,1fr)_72px]");
   });
 
   it("新敲的密钥默认遮住，可以显式显示", async () => {
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
 
     const keyInput = screen.getByLabelText("端点 1 密钥") as HTMLInputElement;
     fireEvent.change(keyInput, { target: { value: "sk-local-test" } });
@@ -151,20 +196,22 @@ describe("连接与模型：端点清单", () => {
   it("获取模型列表把模型写回这一条端点", async () => {
     probeEndpointModels.mockResolvedValue(["gpt-4.1", "gpt-4.1-mini", "o4-mini"]);
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
 
     fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
     await waitFor(() => expect(screen.getByText("3 个模型。")).toBeTruthy());
 
     // 密钥留空，后端按 id 取盘上的真值。
-    expect(probeEndpointModels).toHaveBeenCalledWith("https://a.example/v1", "ep1", "", "openai");
+    expect(probeEndpointModels).toHaveBeenCalledWith(
+      "https://a.example/v1", "ep1", "", "openai", "call-test", undefined,
+    );
     expect(screen.getByText("gpt-4.1、gpt-4.1-mini、o4-mini")).toBeTruthy();
   });
 
   it("服务没有模型清单时提示可以直接填", async () => {
     probeEndpointModels.mockResolvedValue([]);
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
     fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
     await waitFor(() =>
       expect(screen.getByText("该服务没有提供模型列表，模型名可直接填写。")).toBeTruthy(),
@@ -174,7 +221,7 @@ describe("连接与模型：端点清单", () => {
   it("探测失败原样显示后端那句话", async () => {
     probeEndpointModels.mockRejectedValue("连接被拒绝");
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
     fireEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
     await waitFor(() => expect(screen.getByText("连接被拒绝")).toBeTruthy());
   });
@@ -183,9 +230,14 @@ describe("连接与模型：端点清单", () => {
 describe("连接与模型：保存", () => {
   it("整包交出去：端点、五路绑定、思考开关", async () => {
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
 
-    fireEvent.change(laneModel("对话"), { target: { value: "gpt-4.1-mini" } });
+    // 手填换模型：打开列表，填名字，点「使用」。
+    await openLaneList("对话");
+    fireEvent.change(screen.getByLabelText("对话模型名"), { target: { value: "gpt-4.1-mini" } });
+    fireEvent.click(screen.getByRole("button", { name: "使用" }));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关/gpt-4.1-mini"));
+
     fireEvent.click(screen.getByLabelText("对话思考"));
     await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
     fireEvent.click(saveButton());
@@ -236,7 +288,7 @@ describe("连接与模型：保存", () => {
 
   it("保存成功后收起端点并给出提示", async () => {
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
 
     fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "A 网关（新）" } });
     await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
@@ -253,12 +305,12 @@ describe("连接与模型：保存", () => {
 
   it("删除端点让绑在它上面的路回到「不使用」", async () => {
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+    await expandAll();
 
     fireEvent.click(screen.getByRole("button", { name: "删除端点" }));
     await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).toBeNull());
-    expect(laneSelect("对话").value).toBe("");
-    expect(laneModel("对话").disabled).toBe(true);
+    expect(comboText("对话")).toContain("不使用");
 
     await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
     fireEvent.click(saveButton());
@@ -269,7 +321,7 @@ describe("连接与模型：保存", () => {
 
   it("清除密钥交空值与 id，而不是让空输入框兼任", async () => {
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
 
     fireEvent.click(screen.getByLabelText("端点 1 清除密钥"));
     // 勾上之后密钥框不可编辑：这一条要删掉，不能同时又填一个新值。
@@ -309,9 +361,16 @@ describe("连接与模型：保存", () => {
     });
     fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "B 网关" } });
 
-    // 新端点在下拉框里可选（「不使用」占着空值，新端点不能也叫空串）。
-    fireEvent.change(laneSelect("对话"), { target: { value: "new-1" } });
-    fireEvent.change(laneModel("对话"), { target: { value: "qwen3" } });
+    // 新端点通过列表绑给对话：它还没存模型清单，选「只定端点」那一项。
+    await openLaneList("对话");
+    fireEvent.click(screen.getByRole("option", { name: /选此端点后手填模型名/ }));
+    await waitFor(() => expect(comboText("对话")).toContain("B 网关"));
+
+    // 模型名在手填框里补上。
+    await openLaneList("对话");
+    fireEvent.change(screen.getByLabelText("对话模型名"), { target: { value: "qwen3" } });
+    fireEvent.click(screen.getByRole("button", { name: "使用" }));
+    await waitFor(() => expect(comboText("对话")).toContain("B 网关/qwen3"));
 
     await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
     fireEvent.click(saveButton());
@@ -321,8 +380,8 @@ describe("连接与模型：保存", () => {
     expect(payload.endpoints[0].id).toBe("");
     expect(payload.lanes[0].endpoint_id).toBe("new-1");
 
-    // 保存后重读，下拉框指着后端发的 id，而不是继续显示「不使用」。
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    // 保存后重读，复合按钮指着后端发的 id，而不是继续显示「不使用」。
+    await waitFor(() => expect(comboText("对话")).toContain("B 网关"));
   });
 
   it("端点没填地址时不能保存", async () => {
@@ -336,17 +395,22 @@ describe("连接与模型：保存", () => {
   });
 
   it("绑了端点但模型名空着时不能保存", async () => {
+    listEndpoints.mockResolvedValue(TWO);
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
 
-    fireEvent.change(laneModel("对话"), { target: { value: "" } });
-    await waitFor(() => expect(screen.getByText("有一路已绑定端点但未填模型名。")).toBeTruthy());
+    // 状态路绑到没有模型清单的端点：只定端点、模型空着，保存被拦下。
+    await openLaneList("状态");
+    fireEvent.click(screen.getByRole("option", { name: /选此端点后手填模型名/ }));
+    await waitFor(() =>
+      expect(screen.getByText("有一路已绑定端点但未填模型名。")).toBeTruthy(),
+    );
     expect(saveButton().hasAttribute("disabled")).toBe(true);
   });
 
   it("超时填成非法值时不能保存", async () => {
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
 
     fireEvent.change(screen.getByLabelText("对话超时"), { target: { value: "abc" } });
     await waitFor(() => expect(screen.getByText("超时须为正整数（秒）。")).toBeTruthy());
@@ -355,53 +419,35 @@ describe("连接与模型：保存", () => {
 });
 
 describe("连接与模型：点开列表选已存模型", () => {
-  const TWO = [
-    ...CARDS,
-    {
-      id: "ep2",
-      name: "B 网关",
-      base_url: "https://b.example/v1",
-      api_key: "",
-      models: ["qwen3", "qwen3-coder"],
-    },
-    {
-      id: "ep3",
-      name: "C 本地",
-      base_url: "http://127.0.0.1:8080/v1",
-      api_key: "",
-      models: [],
-    },
-  ];
 
-  it("模型名框不再挂 datalist（安卓 WebView 点三角没反应）", async () => {
+  it("手填框不再挂 datalist（安卓 WebView 点三角没反应）", async () => {
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
-    expect(laneModel("对话").getAttribute("list")).toBeNull();
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+    await openLaneList("对话");
+    expect(laneModelInput("对话").getAttribute("list")).toBeNull();
     expect(document.querySelector("datalist")).toBeNull();
   });
 
-  it("点按钮弹出按端点分组的已存模型，选一项同时定下端点与模型", async () => {
+  it("点开列表按端点分组展示已存模型，选一项同时定下端点与模型", async () => {
     listEndpoints.mockResolvedValue(TWO);
     mount();
-    await waitFor(() => expect(laneSelect("写入").value).toBe(""));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
     expect(screen.queryByRole("listbox")).toBeNull();
 
     // 没绑端点的一路也能点开：选模型的同时把端点一起定下。
-    fireEvent.click(screen.getByRole("button", { name: "写入选择模型" }));
-    const list = await screen.findByRole("listbox", { name: "写入可选模型" });
+    await openLaneList("写入");
     expect(screen.getByRole("group", { name: "A 网关" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "B 网关" })).toBeTruthy();
-    expect(list.textContent).toContain("gpt-4.1-mini");
+    expect(screen.getByRole("listbox", { name: "写入可选模型" }).textContent).toContain(
+      "gpt-4.1-mini",
+    );
 
     fireEvent.click(screen.getByRole("option", { name: "qwen3-coder" }));
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-    expect(laneSelect("写入").value).toBe("ep2");
-    expect(laneModel("写入").value).toBe("qwen3-coder");
-    expect(laneModel("写入").disabled).toBe(false);
+    expect(comboText("写入")).toContain("B 网关/qwen3-coder");
 
     // 再点开，当前选中的一项带选中标记。
-    fireEvent.click(screen.getByRole("button", { name: "写入选择模型" }));
-    await screen.findByRole("listbox", { name: "写入可选模型" });
+    await openLaneList("写入");
     expect(
       screen.getByRole("option", { name: "qwen3-coder" }).getAttribute("aria-selected"),
     ).toBe("true");
@@ -410,10 +456,9 @@ describe("连接与模型：点开列表选已存模型", () => {
   it("选中的模型随保存交出去", async () => {
     listEndpoints.mockResolvedValue(TWO);
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
 
-    fireEvent.click(screen.getByRole("button", { name: "导演选择模型" }));
-    await screen.findByRole("listbox", { name: "导演可选模型" });
+    await openLaneList("导演");
     fireEvent.click(screen.getByRole("option", { name: "gpt-4.1-mini" }));
 
     await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
@@ -435,19 +480,18 @@ describe("连接与模型：点开列表选已存模型", () => {
   it("没有模型清单的端点可整条选中，模型名留给手填", async () => {
     listEndpoints.mockResolvedValue(TWO);
     mount();
-    await waitFor(() => expect(laneSelect("状态").value).toBe(""));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
 
-    fireEvent.click(screen.getByRole("button", { name: "状态选择模型" }));
-    await screen.findByRole("listbox", { name: "状态可选模型" });
+    await openLaneList("状态");
     fireEvent.click(screen.getByRole("option", { name: /选此端点后手填模型名/ }));
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-    expect(laneSelect("状态").value).toBe("ep3");
-    expect(laneModel("状态").value).toBe("");
-    expect(laneModel("状态").disabled).toBe(false);
+    expect(comboText("状态")).toContain("C 本地");
 
     // 仍可手敲模型名。
-    fireEvent.change(laneModel("状态"), { target: { value: "llama3" } });
-    expect(laneModel("状态").value).toBe("llama3");
+    await openLaneList("状态");
+    fireEvent.change(laneModelInput("状态"), { target: { value: "llama3" } });
+    fireEvent.click(screen.getByRole("button", { name: "使用" }));
+    await waitFor(() => expect(comboText("状态")).toContain("C 本地/llama3"));
   });
 
   it("还没有端点时按钮不可点", async () => {
@@ -456,7 +500,7 @@ describe("连接与模型：点开列表选已存模型", () => {
     await waitFor(() => expect(screen.queryByTestId("endpoints-empty")).not.toBeNull());
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "对话选择模型" }).hasAttribute("disabled"),
+        screen.getByLabelText("对话端点与模型").hasAttribute("disabled"),
       ).toBe(true),
     );
   });
@@ -483,23 +527,30 @@ describe("连接与模型：端点类型与立绘一路", () => {
     },
   ];
 
-  const optionValues = (select: HTMLSelectElement) =>
-    Array.from(select.options).map((option) => option.value);
-
   it("文字各路只列 OpenAI 兼容端点，立绘一路三种都列", async () => {
     listEndpoints.mockResolvedValue(MIXED);
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
-    expect(optionValues(laneSelect("对话"))).toEqual(["", "ep1"]);
-    expect(optionValues(laneSelect("角色卡"))).toEqual(["", "ep1"]);
-    expect(optionValues(laneSelect("立绘"))).toEqual(["", "ep1", "ep2", "ep3"]);
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+    // 文字路的弹层里没有 ComfyUI/SD 端点。
+    await openLaneList("对话");
+    expect(screen.queryByRole("group", { name: "本地 ComfyUI" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "gpt-4.1" }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    // 立绘路三种端点都列。
+    await openLaneList("立绘");
+    expect(screen.getByRole("group", { name: "A 网关" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "本地 ComfyUI" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Forge" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "sdxl.safetensors" }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     // 收起的卡片也写明类型。
+    await expandAll();
     expect((screen.getByLabelText("端点 2 类型") as HTMLSelectElement).value).toBe("comfyui");
   });
 
   it("端点卡片窄屏名称与类型一行、地址独占一行，lg 起三项一行", async () => {
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull());
+    await expandAll();
     const row = screen.getByLabelText("端点 1 类型").closest(".grid") as HTMLElement;
     const classes = row.className.split(/\s+/);
     expect(classes).toContain("grid-cols-2");
@@ -509,11 +560,10 @@ describe("连接与模型：端点类型与立绘一路", () => {
     expect(url.className).toContain("lg:col-span-1");
   });
 
-  it("盘上的立绘地址对回 ComfyUI 端点，模型名可留空也能保存", async () => {
+  it("盘上的立绘地址对回 ComfyUI 端点，模型可留空也能保存", async () => {
     listEndpoints.mockResolvedValue(MIXED);
     mount({ ...BASE, portrait_endpoint: "http://127.0.0.1:8188/", portrait_model: "" });
-    await waitFor(() => expect(laneSelect("立绘").value).toBe("ep2"));
-    expect(laneModel("立绘").placeholder).toBe("可留空");
+    await waitFor(() => expect(comboText("立绘")).toContain("本地 ComfyUI"));
 
     fireEvent.change(screen.getByLabelText("立绘超时"), { target: { value: "300" } });
     await waitFor(() => expect(saveButton().hasAttribute("disabled")).toBe(false));
@@ -538,40 +588,57 @@ describe("连接与模型：端点类型与立绘一路", () => {
   it("立绘绑到 OpenAI 兼容端点时模型名必填", async () => {
     listEndpoints.mockResolvedValue(MIXED);
     mount();
-    await waitFor(() => expect(laneSelect("立绘").value).toBe(""));
-    fireEvent.change(laneSelect("立绘"), { target: { value: "ep1" } });
-    await waitFor(() => expect(screen.getByText("有一路已绑定端点但未填模型名。")).toBeTruthy());
+    await waitFor(() => expect(comboText("立绘")).toContain("不使用"));
+    // A 网关有模型清单，但立绘可以先只绑端点：模型空着，保存被拦下。
+    await openLaneList("立绘");
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "A 网关" })).getByRole("option", {
+        name: "绑此端点，模型以后再选",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("有一路已绑定端点但未填模型名。")).toBeTruthy(),
+    );
     expect(saveButton().hasAttribute("disabled")).toBe(true);
   });
 
   it("把端点改成 ComfyUI：绑着它的文字各路回到「不使用」，模型清单清空", async () => {
     mount();
-    await waitFor(() => expect(laneSelect("对话").value).toBe("ep1"));
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+    await expandAll();
     fireEvent.change(screen.getByLabelText("端点 1 类型"), { target: { value: "comfyui" } });
-    await waitFor(() => expect(laneSelect("对话").value).toBe(""));
+    await waitFor(() => expect(comboText("对话")).toContain("不使用"));
     expect(screen.queryByText("gpt-4.1、gpt-4.1-mini")).toBeNull();
     expect((screen.getByLabelText("端点 1 接口地址") as HTMLInputElement).placeholder).toBe(
       "http://127.0.0.1:8188",
     );
-    // 立绘一路仍可选它。
-    expect(optionValues(laneSelect("立绘"))).toEqual(["", "ep1"]);
+    // 立绘一路仍可选它（清单已清空，只剩「选此端点后手填」一项）。
+    await openLaneList("立绘");
+    expect(screen.getByRole("group", { name: "A 网关" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "gpt-4.1" })).toBeNull();
+    // A 网关组排第一（cards 顺序），它的手填项在 Forge 之前。
+    fireEvent.click(
+      screen.getAllByRole("option", { name: /选此端点后手填模型名/ })[0],
+    );
   });
 
   it("获取模型列表按端点类型探测", async () => {
     listEndpoints.mockResolvedValue(MIXED);
     probeEndpointModels.mockResolvedValue(["anything-v5.safetensors [7f96a1a9ca]"]);
     mount();
-    await waitFor(() => expect(screen.queryByTestId("endpoint-card-2")).not.toBeNull());
+    await expandAll();
     fireEvent.click(within(screen.getByTestId("endpoint-card-2")).getByRole("button", { name: "获取模型列表" }));
     await waitFor(() =>
-      expect(probeEndpointModels).toHaveBeenCalledWith("http://127.0.0.1:7860", "ep3", "", "sdwebui"),
+      expect(probeEndpointModels).toHaveBeenCalledWith(
+        "http://127.0.0.1:7860", "ep3", "", "sdwebui", "call-test", undefined,
+      ),
     );
   });
 
   it("设置重读且没有未保存的编辑时，各路按新设置重新对端点", async () => {
     listEndpoints.mockResolvedValue(MIXED);
     const view = mount();
-    await waitFor(() => expect(laneSelect("立绘").value).toBe(""));
+    await waitFor(() => expect(comboText("立绘")).toContain("不使用"));
     // 「角色与立绘」页单独存了立绘一路，设置随之重读。
     view.rerender(
       <EndpointsSection
@@ -579,6 +646,68 @@ describe("连接与模型：端点类型与立绘一路", () => {
         onSaved={() => {}}
       />,
     );
-    await waitFor(() => expect(laneSelect("立绘").value).toBe("ep3"));
+    await waitFor(() => expect(comboText("立绘")).toContain("Forge"));
+  });
+});
+
+describe("连接与模型：导演的决策模型", () => {
+  const openDetails = (name: string) => {
+    const details = screen.getByRole("group", { name }) as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+  };
+
+  it("导演路接口类型=决策模型时，列表走决策清单，手填是主入口", async () => {
+    listEndpoints.mockResolvedValue(TWO);
+    probeEndpointModels.mockResolvedValue(["typesafe/jev-1.13"]);
+    mount({ ...BASE, director_api_kind: "decision" });
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+
+    await openLaneList("导演");
+    // 手填区在最上面：决策模型不走对话清单，扫不到就直接填。
+    expect(
+      screen.getByText("决策模型不走对话模型清单；扫不到就直接填模型名。"),
+    ).toBeTruthy();
+
+    // 展开端点分组触发决策清单探测（modality=decision），列出的是决策模型。
+    openDetails("A 网关");
+    const decisionOption = await within(
+      screen.getByRole("group", { name: "A 网关" }),
+    ).findByRole("option", { name: "typesafe/jev-1.13" });
+    expect(decisionOption).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "A 网关" })).queryByRole("option", { name: "gpt-4.1" })).toBeNull();
+    expect(probeEndpointModels).toHaveBeenCalledWith(
+      "https://a.example/v1",
+      "ep1",
+      "",
+      "openai",
+      undefined,
+      "decision",
+    );
+
+    // 从决策清单选一条：端点与模型同时定下。
+    fireEvent.click(decisionOption);
+    await waitFor(() => expect(comboText("导演")).toContain("A 网关/typesafe/jev-1.13"));
+
+    // 手填换一条：当前端点已在，「使用」按当前端点交出去。
+    await openLaneList("导演");
+    fireEvent.change(screen.getByLabelText("导演模型名"), {
+      target: { value: "liquid/d1.2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "使用" }));
+    await waitFor(() => expect(comboText("导演")).toContain("A 网关/liquid/d1.2"));
+  });
+
+  it("对话路不受影响：接口类型只改变导演一路", async () => {
+    listEndpoints.mockResolvedValue(TWO);
+    mount({ ...BASE, director_api_kind: "decision" });
+    await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
+
+    await openLaneList("对话");
+    // 对话路仍是普通模型清单，没有决策模式的提示词。
+    expect(
+      screen.queryByText("决策模型不走对话模型清单；扫不到就直接填模型名。"),
+    ).toBeNull();
+    expect(screen.getByRole("option", { name: "gpt-4.1" })).toBeTruthy();
   });
 });

@@ -299,8 +299,11 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
               />
               <LaneModelPicker
                 label="立绘服务"
-                inputId="portrait-lane-model"
-                cards={bound ? [bound] : usable}
+                compact
+                cards={(bound ? [bound] : usable).map((card) => ({
+                  ...card,
+                  kind: card.kind ?? "openai",
+                }))}
                 endpointId={lane.endpointId}
                 model={lane.model}
                 onPick={(endpointId, model) => changeLane({ endpointId, model })}

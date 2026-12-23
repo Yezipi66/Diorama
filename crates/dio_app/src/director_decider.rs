@@ -577,7 +577,8 @@ fn synthesize_intent(recent_turns: &[String], user_input: &str) -> String {
 /// 决策接口的地址。
 ///
 /// - 已经以 `/decisions` 结尾：原样使用。
-/// - OpenRouter（对话接口填的是 `…/api/v1`）：决策接口在 `/api/alpha/decisions`。
+/// - OpenRouter（对话接口填的是 `…/api/v1`）：决策接口在 `/api/v1/decisions`
+///   （2026-12 起的正式路由；旧的 `/api/alpha/decisions` 仍在但已被取代）。
 /// - 其他（Perplexity `https://api.perplexity.ai/v1` 等）：`{base}/decisions`。
 pub fn decisions_url(base_url: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
@@ -585,7 +586,7 @@ pub fn decisions_url(base_url: &str) -> String {
         return base.to_owned();
     }
     if let Some(root) = base.find("openrouter.ai").map(|i| &base[..i + "openrouter.ai".len()]) {
-        return format!("{root}/api/alpha/decisions");
+        return format!("{root}/api/v1/decisions");
     }
     format!("{base}/decisions")
 }
@@ -762,7 +763,7 @@ mod tests {
 
     #[test]
     fn openrouter_and_perplexity_urls() {
-        assert_eq!(decisions_url("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/alpha/decisions");
+        assert_eq!(decisions_url("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/decisions");
         assert_eq!(decisions_url("https://api.perplexity.ai/v1/"), "https://api.perplexity.ai/v1/decisions");
         assert_eq!(decisions_url("http://x/y/decisions"), "http://x/y/decisions");
     }

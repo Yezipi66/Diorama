@@ -846,6 +846,58 @@ pub fn probe_models(_base_url: &str, _api_key: &str) -> Result<Vec<String>, Stri
     Err("此构建没有网络栈（llm-http 未启用），无法探测模型列表".to_string())
 }
 
+/// 决策模型清单：`GET {base}/models?output_modalities=decisions`。
+///
+/// 这是 OpenRouter 按模态过滤清单的官方参数——决策模型不走 chat/completions，
+/// 普通的 `/v1/models` 清单里扫不到它们。别的 OpenAI 兼容服务多半不认识这个
+/// 参数：返回的清单可能是普通对话模型，选择器里只提示、不硬猜；端点不支持
+/// 时（404/405）当没有清单，前端回退到手填。
+#[cfg(feature = "llm-http")]
+pub fn probe_decision_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let root = base_url.trim().trim_end_matches('/');
+    if root.is_empty() {
+        return Err("先填接口地址，再获取决策模型列表".to_string());
+    }
+    let url = format!("{root}/models?output_modalities=decisions");
+    let mut request = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(&url);
+    let key = api_key.trim();
+    if !key.is_empty() {
+        request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
+    }
+    let response = request.send().map_err(|e| e.to_string())?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND
+        || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+    {
+        return Ok(Vec::new());
+    }
+    if !status.is_success() {
+        let text = response.text().unwrap_or_default();
+        let snippet: String = text.chars().take(200).collect();
+        return Err(format!("决策模型清单 HTTP {}：{snippet}", status.as_u16()));
+    }
+    let value: serde_json::Value = response.json().map_err(|e| e.to_string())?;
+    let Some(items) = value.get("data").and_then(|data| data.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut models: Vec<String> = items
+        .iter()
+        .filter_map(|m| m.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+        .collect();
+    models.sort();
+    Ok(models)
+}
+
+/// A build with no network stack cannot probe anything.
+#[cfg(not(feature = "llm-http"))]
+pub fn probe_decision_models(_base_url: &str, _api_key: &str) -> Result<Vec<String>, String> {
+    Err("此构建没有网络栈（llm-http 未启用），无法探测决策模型列表".to_string())
+}
+
 /// Ask one gateway which models it offers, in its own protocol.
 ///
 /// * `openai` — `/v1/models`, through [`probe_models`].

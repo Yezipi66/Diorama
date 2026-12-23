@@ -2699,6 +2699,7 @@ async fn probe_endpoint_models(
     api_key: String,
     kind: Option<String>,
     call_id: Option<String>,
+    modality: Option<String>,
 ) -> Result<Vec<String>, String> {
     // 缺省 = OpenAI 兼容（老前端不传这一项）；打错的词报错而不是按默认探测。
     let kind = match kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
@@ -2725,7 +2726,15 @@ async fn probe_endpoint_models(
         submitted.to_string()
     };
     let url = url.to_string();
-    blocking_call(call_id, move || dio_app::endpoints::probe_models_of_kind(kind, &url, &key)).await
+    let decision = modality.as_deref().map(str::trim) == Some("decision");
+    blocking_call(call_id, move || {
+        if decision {
+            dio_app::endpoints::probe_decision_models(&url, &key)
+        } else {
+            dio_app::endpoints::probe_models_of_kind(kind, &url, &key)
+        }
+    })
+    .await
 }
 
 /// 保存端点清单与五路绑定：写 `endpoints.json`、投影到 `env.conf`、写 `keys.toml`。

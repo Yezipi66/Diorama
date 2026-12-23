@@ -1479,8 +1479,10 @@ export async function probeEndpointModels(
   apiKey: string,
   kind: EndpointKind = "openai",
   callId?: string,
+  /** `decision`：按模态过滤（OpenRouter decisions），扫决策模型专用。 */
+  modality: "chat" | "decision" = "chat",
 ): Promise<string[]> {
-  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey, kind, callId: callId ?? null });
+  return invoke<string[]>("probe_endpoint_models", { baseUrl, endpointId, apiKey, kind, callId: callId ?? null, modality });
 }
 
 // ─── 实验性功能：语义召回模型 ───

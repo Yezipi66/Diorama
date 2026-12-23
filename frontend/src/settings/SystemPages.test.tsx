@@ -454,6 +454,7 @@ describe(
 
   it("导航往返后，各页输入到一半的值仍在", async () => {
     await openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "展开端点 1" }));
     fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     fireEvent.change(screen.getByTestId("field-director-retries"), {
@@ -474,6 +475,7 @@ describe(
 
   it("一页保存后，其它页未提交的草稿不被重置", async () => {
     await openDialog();
+    fireEvent.click(screen.getByRole("button", { name: "展开端点 1" }));
     fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
     fireEvent.click(screen.getByRole("button", { name: "导演" }));
     fireEvent.change(screen.getByTestId("field-director-retries"), {
@@ -503,11 +505,19 @@ describe(
     const onOpenChange = vi.fn();
     const view = render(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
+    await screen.findByTestId("endpoint-card-0");
+    fireEvent.click(screen.getByRole("button", { name: "展开端点 1" }));
+    // eslint-disable-next-line no-console
+    await screen.findByLabelText("端点 1 名称");
     fireEvent.change(screen.getByLabelText("端点 1 名称"), { target: { value: "改过的名字" } });
 
     view.rerender(<SettingsDialog open={false} onOpenChange={onOpenChange} />);
     view.rerender(<SettingsDialog open onOpenChange={onOpenChange} />);
     await screen.findByRole("button", { name: "连接与模型" });
+    // 端点卡重开时回到收起态：先展开再读盘上值。
+    await screen.findByTestId("endpoint-card-0");
+    fireEvent.click(screen.getByRole("button", { name: "展开端点 1" }));
+    await screen.findByLabelText("端点 1 名称");
     expect((screen.getByLabelText("端点 1 名称") as HTMLInputElement).value).toBe("A 网关");
   });
 });
