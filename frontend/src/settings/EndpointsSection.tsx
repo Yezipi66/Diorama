@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Eye, EyeOff } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
@@ -329,6 +329,39 @@ interface LaneModelPickerProps {
   onPick: (endpointId: string, model: string) => void;
 }
 
+/** 收藏一条「端点 + 模型」。存本机（localStorage）：常用是这台设备的使用习惯。 */
+interface ModelFavorite {
+  endpointId: string;
+  model: string;
+}
+
+const FAVORITES_KEY = "diorama.model-favorites";
+
+function loadFavorites(): ModelFavorite[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ModelFavorite =>
+        !!item &&
+        typeof item === "object" &&
+        typeof (item as ModelFavorite).endpointId === "string" &&
+        typeof (item as ModelFavorite).model === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveFavorites(list: ModelFavorite[]): void {
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+  } catch {
+    // 收藏是本机便利，存不了就算了，不该因此挡住选模型。
+  }
+}
+
 /**
  * 一路的「选已存模型」弹出列表。
  *
@@ -342,6 +375,13 @@ interface LaneModelPickerProps {
  * 经 Portal 挂到 body，不会被设置对话框的滚动容器裁掉。列表按端点分组列出所有
  * 已存模型，选一项同时定下这一路的端点与模型，省掉「先选端点、再选模型」两步。
  * 模型名框仍可手填 —— 有的网关不报模型清单。
+ *
+ * # 常用模型与默认折叠（owner 2026-12-24）
+ *
+ * OpenRouter 一类网关的清单几百条，全展开拉得看不到底。分组**默认全部折叠**，
+ * 想用哪个端点再点开哪一节；最上面固定一节「常用模型」，放收藏过的
+ * 「端点/模型」组合 —— 找常用的从这里一眼扫完。收藏存本机 localStorage，
+ * 不进配置文件：它是这台设备的使用习惯，不是引擎要读的配置。
  *
  * `modal`：设置对话框本身锁了滚动，非模态的弹层挂在对话框外，手指在列表里滑不动；
  * 模态弹层自带一层滚动锁，长列表才能在手机上滚。
@@ -357,12 +397,31 @@ export function LaneModelPicker({
   const [open, setOpen] = useState(false);
   /** 选了一条没有模型清单的端点：关掉列表后把光标交给模型名框，接着手填。 */
   const focusModel = useRef(false);
+  const [favorites, setFavorites] = useState<ModelFavorite[]>(() => loadFavorites());
 
   const pick = (card: PickerCard, picked: string) => {
     focusModel.current = picked === "";
     onPick(card.id, picked);
     setOpen(false);
   };
+
+  const toggleFavorite = (endpointIdOf: string, modelOf: string) => {
+    setFavorites((prev) => {
+      const next = prev.some((f) => f.endpointId === endpointIdOf && f.model === modelOf)
+        ? prev.filter((f) => !(f.endpointId === endpointIdOf && f.model === modelOf))
+        : [...prev, { endpointId: endpointIdOf, model: modelOf }];
+      saveFavorites(next);
+      return next;
+    });
+  };
+
+  // 收藏按卡片现状过滤：端点删了、模型清单换了，收藏条目跟着失效。
+  const cardById = new Map(cards.map((card) => [card.id, card]));
+  const usableFavorites = favorites.filter(
+    (f) => cardById.get(f.endpointId)?.models.includes(f.model),
+  );
+  const isFavorite = (endpointIdOf: string, modelOf: string) =>
+    favorites.some((f) => f.endpointId === endpointIdOf && f.model === modelOf);
 
   return (
     <Popover open={open} onOpenChange={setOpen} modal>
@@ -391,28 +450,79 @@ export function LaneModelPicker({
         className="max-h-[min(60dvh,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain p-1"
       >
         <div role="listbox" aria-label={`${label}可选模型`}>
+          {usableFavorites.length > 0 ? (
+            <div role="group" aria-label="常用模型" className="pb-1">
+              <p className="px-2 pb-1 pt-1.5 text-micro font-medium text-muted-foreground">常用模型</p>
+              {usableFavorites.map((favorite) => {
+                const card = cardById.get(favorite.endpointId);
+                if (!card) return null;
+                const name = card.name || card.base_url || "未命名端点";
+                const selected = card.id === endpointId && favorite.model === model;
+                return (
+                  <div key={`${favorite.endpointId}|${favorite.model}`} className="flex items-center">
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => pick(card, favorite.model)}
+                      className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+                    >
+                      <span className="truncate text-muted-foreground">{name}/</span>
+                      <span className="min-w-0 flex-1 break-all">{favorite.model}</span>
+                      {selected ? <Check className="size-3.5 shrink-0" /> : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`取消收藏 ${name}/${favorite.model}`}
+                      title="取消收藏"
+                      onClick={() => toggleFavorite(favorite.endpointId, favorite.model)}
+                      className="flex size-8 shrink-0 items-center justify-center text-amber-500 hover:text-amber-600"
+                    >
+                      <Star className="size-3.5 fill-current" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
           {cards.map((card) => {
             const name = card.name || card.base_url || "未命名端点";
             return (
-              <div key={card.id} role="group" aria-label={name} className="py-0.5">
-                <p className="truncate px-2 pb-1 pt-1.5 text-micro text-muted-foreground">
+              <details key={card.id} role="group" aria-label={name} className="py-0.5">
+                <summary className="cursor-pointer select-none truncate px-2 py-1.5 text-xs hover:bg-accent">
                   {name}
-                </p>
+                  <span className="ml-1.5 text-micro text-muted-foreground">
+                    {card.models.length > 0 ? `${card.models.length} 个模型` : "未获取清单"}
+                  </span>
+                </summary>
                 {card.models.length > 0 ? (
                   card.models.map((m) => {
                     const selected = card.id === endpointId && m === model;
+                    const starred = isFavorite(card.id, m);
                     return (
-                      <button
-                        key={m}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        onClick={() => pick(card, m)}
-                        className="flex min-h-9 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
-                      >
-                        <span className="min-w-0 flex-1 break-all">{m}</span>
-                        {selected ? <Check className="size-3.5 shrink-0" /> : null}
-                      </button>
+                      <div key={m} className="flex items-center">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={() => pick(card, m)}
+                          className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none active:bg-accent"
+                        >
+                          <span className="min-w-0 flex-1 break-all">{m}</span>
+                          {selected ? <Check className="size-3.5 shrink-0" /> : null}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${starred ? "取消收藏" : "收藏"} ${name}/${m}`}
+                          title={starred ? "取消收藏" : "收藏为常用模型"}
+                          onClick={() => toggleFavorite(card.id, m)}
+                          className={`flex size-8 shrink-0 items-center justify-center hover:text-amber-600 ${
+                            starred ? "text-amber-500" : "text-muted-foreground"
+                          }`}
+                        >
+                          <Star className={`size-3.5 ${starred ? "fill-current" : ""}`} />
+                        </button>
+                      </div>
                     );
                   })
                 ) : (
@@ -427,7 +537,7 @@ export function LaneModelPicker({
                     {card.id === endpointId ? <Check className="size-3.5 shrink-0" /> : null}
                   </button>
                 )}
-              </div>
+              </details>
             );
           })}
         </div>
@@ -832,47 +942,51 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       </div>
                     </div>
 
-                    <div className="flex items-end gap-2">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <Label className="text-micro text-muted-foreground">密钥</Label>
-                        <div className="flex items-center gap-1">
-                          <Input
-                            aria-label={`端点 ${index + 1} 密钥`}
-                            type={card.reveal_key ? "text" : "password"}
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={card.api_key}
-                            onChange={(e) =>
-                              change(index, { api_key: e.target.value, clearKey: false })
-                            }
-                            disabled={card.clearKey}
-                            placeholder={
-                              card.clearKey
-                                ? "保存后清除"
-                                : card.key_set
-                                  ? "已保存密钥，留空表示不改"
-                                  : "本地服务可留空"
-                            }
-                            className="h-8 text-xs"
-                          />
-                          {card.api_key !== "" ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="size-8 shrink-0 p-0"
-                              aria-label={`${card.reveal_key ? "隐藏" : "显示"}端点 ${index + 1} 密钥`}
-                              onClick={() => toggleView(index, { reveal_key: !card.reveal_key })}
-                            >
-                              {card.reveal_key ? (
-                                <EyeOff className="size-3.5" />
-                              ) : (
-                                <Eye className="size-3.5" />
-                              )}
-                            </Button>
-                          ) : null}
-                        </div>
+                    {/* 密钥框独占一行占满整宽（owner 2026-12-24）：原来和「获取模型
+                        列表」「删除端点」挤一行，手机上被压到只剩几个字，敲进去的
+                        密钥自己都看不全。按钮与状态挪到下面一行。 */}
+                    <div className="space-y-1">
+                      <Label className="text-micro text-muted-foreground">密钥</Label>
+                      <div className="flex items-center gap-1">
+                        <Input
+                          aria-label={`端点 ${index + 1} 密钥`}
+                          type={card.reveal_key ? "text" : "password"}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={card.api_key}
+                          onChange={(e) =>
+                            change(index, { api_key: e.target.value, clearKey: false })
+                          }
+                          disabled={card.clearKey}
+                          placeholder={
+                            card.clearKey
+                              ? "保存后清除"
+                              : card.key_set
+                                ? "已保存密钥，留空表示不改"
+                                : "本地服务可留空"
+                          }
+                          className="h-8 min-w-0 flex-1 text-xs"
+                        />
+                        {card.api_key !== "" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="size-8 shrink-0 p-0"
+                            aria-label={`${card.reveal_key ? "隐藏" : "显示"}端点 ${index + 1} 密钥`}
+                            onClick={() => toggleView(index, { reveal_key: !card.reveal_key })}
+                          >
+                            {card.reveal_key ? (
+                              <EyeOff className="size-3.5" />
+                            ) : (
+                              <Eye className="size-3.5" />
+                            )}
+                          </Button>
+                        ) : null}
                       </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                       <Button
                         type="button"
                         size="sm"
@@ -890,12 +1004,6 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       >
                         删除端点
                       </Button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="text-caption text-muted-foreground" role="status">
-                        {probeSummary(card)}
-                      </p>
                       {card.key_set || card.api_key !== "" || card.clearKey ? (
                         <label className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
                           <input
@@ -908,6 +1016,9 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                           清除已保存的密钥
                         </label>
                       ) : null}
+                      <p className="ml-auto text-caption text-muted-foreground" role="status">
+                        {probeSummary(card)}
+                      </p>
                     </div>
 
                     {/* 网关动辄上百个模型，默认收起；选模型用「模型分配」里的选择器。 */}
