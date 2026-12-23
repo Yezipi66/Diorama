@@ -626,9 +626,25 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   onSaved={reload}
                 />
               ) : null}
+              <div className="space-y-1">
+                <h3 className="text-sm font-medium">决策模型（导演接口）</h3>
+                <p className="text-caption text-muted-foreground">
+                  接入三步：① 在上方「连接」里给导演一路绑定端点与模型（密钥一起保存）；②
+                  在下面「接口类型」里切成「决策模型」；③ 判定门槛在「高级 · 决策模型门槛」里调。
+                  决策模型（如 Perplexity Decider）只回答固定题目并给出概率，响应快；端点、模型与密钥沿用导演一路的连接配置，
+                  OpenRouter 端点自动换成决策接口地址。切回「对话模型」即恢复由模型自由判断选人。
+                </p>
+              </div>
+              <NumberFieldSection
+                title="接口类型"
+                fields={DIRECTOR_KIND_FIELDS}
+                settings={settings}
+                onSaved={reload}
+                saveTestId="director-kind-fields-save"
+              />
               <NumberFieldSection
                 title="调度参数"
-                fields={[...DIRECTOR_KIND_FIELDS, ...DIRECTOR_FIELDS]}
+                fields={DIRECTOR_FIELDS}
                 settings={settings}
                 onSaved={reload}
               />

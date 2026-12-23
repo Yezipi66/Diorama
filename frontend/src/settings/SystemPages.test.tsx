@@ -379,7 +379,11 @@ describe(
       pointerType: "mouse",
     });
     fireEvent.click(await screen.findByRole("option", { name: "决策模型" }));
-    const save = pageSave("director");
+    //  接口类型已拆成自己的区块（owner 2026-12-24 的入口整改），保存按钮
+    //  也跟着这一区块走；门槛仍在「高级 · 决策模型门槛」里。
+    const save = within(screen.getByTestId("settings-page-director")).getByTestId(
+      "director-kind-fields-save",
+    );
     await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
     fireEvent.click(save);
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
