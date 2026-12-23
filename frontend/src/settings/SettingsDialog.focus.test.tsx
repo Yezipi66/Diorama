@@ -96,7 +96,7 @@ describe("设置页分区定位", () => {
     expect(screen.queryByRole("button", { name: "UI 体验" })).toBeNull();
   });
 
-  it("窄屏导航横向滚动：列宽可收缩到 0，页签不换行不收缩", async () => {
+  it("窄屏导航是两级：顶级分组按钮横排滚动，页按钮让位给正文里的子页签", async () => {
     render(<SettingsDialog open onOpenChange={() => {}} />);
     const nav = await screen.findByRole("navigation", { name: "设置导航" });
     expect(nav.className).toContain("overflow-x-auto");
@@ -105,8 +105,15 @@ describe("设置页分区定位", () => {
     const grid = nav.parentElement as HTMLElement;
     expect(grid.className.split(/\s+/)).toContain("grid-cols-[minmax(0,1fr)]");
     expect(grid.className.split(/\s+/)).not.toContain("grid-cols-1");
-    const tab = screen.getByRole("button", { name: "角色与立绘" });
-    expect(tab.className).toContain("shrink-0");
-    expect(tab.className).toContain("whitespace-nowrap");
+    // 顶级分组按钮横排：不换行、不被压缩。
+    const groupTab = screen.getByRole("button", { name: "模型与通道" });
+    expect(groupTab.className).toContain("shrink-0");
+    expect(groupTab.className).toContain("whitespace-nowrap");
+    // 页按钮不再上手机导航（那是十来页平铺的旧观感）；同名切换点在正文
+    // 顶部，角色是 tab 而不是 button。
+    const pageTab = screen.getByRole("button", { name: "角色与立绘" });
+    expect(pageTab.className).toContain("hidden");
+    expect(pageTab.className).toContain("sm:block");
+    expect(screen.getByRole("tab", { name: "角色与立绘" })).toBeTruthy();
   });
 });

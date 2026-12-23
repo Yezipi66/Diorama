@@ -508,6 +508,14 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
     [settings],
   );
 
+  //  导航的两级结构：手机上顶级只露出分组（常用/模型与通道/进阶），组内的
+  //  页面挪到正文顶部当子页签——十来个页名横排一条，看起来像有十几个独立
+  //  设置项，这是要避免的观感。桌面侧栏仍展开整棵树，不受影响。
+  const pages = visiblePages();
+  const activeGroup = pages.find((page) => page.id === activePage)?.group;
+  const activeGroupPages = pages.filter((page) => page.group === activeGroup);
+  const topGroups = [...new Set(pages.map((page) => page.group))];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -546,38 +554,91 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
             className="flex min-h-0 min-w-0 gap-1 overflow-x-auto border-b border-border-hairline px-3 py-2 sm:block sm:overflow-x-visible sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-4"
             aria-label="设置导航"
           >
-            {[
-              ...new Set(visiblePages().map((page) => page.group)),
-            ].map((group) => (
+            {/* 手机顶级：三个分组按钮。桌面隐藏，桌面用下面的整棵树。 */}
+            <div className="flex gap-1 sm:hidden">
+              {topGroups.map((group) => (
+                <button
+                  key={group}
+                  type="button"
+                  data-settings-group={group}
+                  onClick={() => {
+                    const first = pages.find((page) => page.group === group);
+                    if (first) setActivePage(first.id);
+                  }}
+                  className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors ${
+                    pages.some(
+                      (page) => page.group === group && page.id === activePage,
+                    )
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-hover-surface hover:text-foreground"
+                  }`}
+                >
+                  {group}
+                </button>
+              ))}
+            </div>
+            {/* 桌面树：组标题 + 页按钮（页按钮只给桌面，手机不见）。 */}
+            {topGroups.map((group) => (
               <div key={group} className="contents">
                 <div className="hidden px-3 pb-1 pt-3 text-text-micro font-medium uppercase tracking-wide text-muted-foreground sm:block">
                   {group}
                 </div>
-                {visiblePages()
+                {pages
                   .filter((page) => page.group === group)
                   .map((page) => (
-              <button
-                key={page.id}
-                type="button"
-                data-settings-page={page.id}
-                aria-current={activePage === page.id ? "page" : undefined}
-                onClick={() => setActivePage(page.id)}
-                className={`mb-0 shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors sm:mb-0.5 sm:w-full sm:whitespace-normal sm:text-left ${
-                  page.child ? "sm:pl-7" : ""
-                } ${
-                  activePage === page.id
-                    ? "bg-muted font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-hover-surface hover:text-foreground"
-                }`}
-              >
-                {page.label}
-              </button>
+                    <button
+                      key={page.id}
+                      type="button"
+                      data-settings-page={page.id}
+                      aria-current={activePage === page.id ? "page" : undefined}
+                      onClick={() => setActivePage(page.id)}
+                      className={`mb-0.5 hidden w-full whitespace-normal rounded-md px-3 py-1.5 text-left text-xs transition-colors sm:block ${
+                        page.child ? "sm:pl-7" : ""
+                      } ${
+                        activePage === page.id
+                          ? "bg-muted font-medium text-foreground"
+                          : "text-muted-foreground hover:bg-hover-surface hover:text-foreground"
+                      }`}
+                    >
+                      {page.label}
+                    </button>
                   ))}
               </div>
             ))}
           </nav>
 
           <div className="min-h-0 overflow-y-auto px-6 py-5">
+            {/*
+              手机二级页签：所在分组不止一页时，把这组的页面平铺在这里切。
+              用 role=tab 而不是 button——桌面树里同名页按钮已占 button 这个
+              可访问角色，重复会让按名字找按钮的测试与读屏各命中两个。
+              常用组只有一页，不渲染。
+            */}
+            {activeGroupPages.length > 1 && (
+              <div
+                role="tablist"
+                aria-label="设置分组页签"
+                className="mb-4 flex gap-1 overflow-x-auto border-b border-border-hairline pb-2 sm:hidden"
+              >
+                {activeGroupPages.map((page) => (
+                  <button
+                    key={page.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activePage === page.id}
+                    data-settings-page={page.id}
+                    onClick={() => setActivePage(page.id)}
+                    className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs transition-colors ${
+                      activePage === page.id
+                        ? "bg-muted font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-hover-surface hover:text-foreground"
+                    }`}
+                  >
+                    {page.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {/* 九页都挂着，只切换可见性：切页卸载会丢掉输入到一半的草稿。
                 Radix 关闭弹窗时整块内容卸载，草稿因此按设计在重开时归零。 */}
             <div data-testid={`settings-page-overview`} hidden={activePage !== "overview"} className="space-y-6">
