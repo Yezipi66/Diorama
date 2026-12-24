@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw } from "lucide-react";
 import { idsBetween, rangeHint, type RangeHint } from "./selectRange";
+import { selectedTurnsCopy } from "../uiCopy";
 import { RetryPanel, type RetryTarget } from "./RetryPanel";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
@@ -610,12 +611,16 @@ export function NarrativeStream({
       {selected ? (
         <div
           data-slot="selection-bar"
-          className="dio-enter flex items-center gap-2 border-t border-border px-6 py-2 text-sm"
+          className="dio-enter flex items-center gap-2 overflow-x-auto border-t border-border px-6 py-2 text-sm"
         >
-          <span className="flex-1 text-muted-foreground">已选 {selected.size} 条</span>
+          {/* 计数不收缩不换行：中文 min-content 是单字宽，被按钮一挤就竖排。 */}
+          <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+            {selectedTurnsCopy(selected.size)}
+          </span>
           <Button
             size="sm"
             variant="outline"
+            className="shrink-0"
             disabled={selectedMessages.length === 0}
             onClick={() => void copyMessages(selectedMessages)}
           >
@@ -625,6 +630,7 @@ export function NarrativeStream({
             <Button
               size="sm"
               variant="outline"
+              className="shrink-0"
               disabled={selectedMessages.length === 0}
               onClick={() =>
                 setChapterTurns(
@@ -639,13 +645,14 @@ export function NarrativeStream({
             <Button
               size="sm"
               variant="outline"
+              className="shrink-0"
               disabled={selectedMessages.length === 0 || stream.generating || deleting}
               onClick={() => setConfirmDelete(true)}
             >
               删除
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
+          <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setSelected(null)}>
             退出多选
           </Button>
         </div>

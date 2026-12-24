@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { selectedMemoriesCopy } from "../uiCopy";
 import { toast } from "sonner";
 import {
   addMemory,
@@ -193,14 +194,26 @@ export function MemoryPanel({
         {picked.size > 0 ? (
           <div
             data-slot="memory-batch-bar"
-            style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--text-xs)" }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: "var(--text-xs)",
+              overflowX: "auto",
+            }}
           >
-            <span className="flex-1 text-muted-foreground" >已选 {picked.size} 条统一记忆</span>
-            <button className="cm-btn" style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }} onClick={() => setPicked(new Set())}>
+            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+              {selectedMemoriesCopy(picked.size)}
+            </span>
+            <button
+              className="cm-btn shrink-0 whitespace-nowrap"
+              style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
+              onClick={() => setPicked(new Set())}
+            >
               取消选择
             </button>
             <button
-              className="cm-btn"
+              className="cm-btn shrink-0 whitespace-nowrap"
               style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
               disabled={busy}
               onClick={() => setConfirmBatch(true)}
