@@ -229,8 +229,13 @@ export function useNarrativeStream(
         const hadStreaming = speakerId != null && prev.some(
           (m) => m.streaming && m.character_id === speakerId,
         );
+        //  只清**这个说话人**的流式气泡：完成事件到齐的顺序在正常串行下
+        //  不会交叠，但重试/降级路径可能让另一条流式还挂着 —— 把它一并清掉
+        //  就丢了别人说到一半的话，等它自己的完成事件来替换。
         return [
-          ...prev.filter((m) => !m.streaming),
+          ...prev.filter(
+            (m) => !(m.streaming && (speakerId == null || m.character_id === speakerId)),
+          ),
           {
             id,
             turn_id: turnId ?? undefined,
