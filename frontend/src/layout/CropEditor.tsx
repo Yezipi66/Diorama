@@ -161,7 +161,7 @@ export function CropEditor({ src, initial, square, onConfirm, onCancel }: CropEd
           maxWidth: 600,
         }}
       >
-        <div className="text-text-body text-foreground mb-[10px] font-semibold" >
+        <div className="text-body text-foreground mb-[10px] font-semibold" >
           {square ? "截取头像（1:1）" : "截取立绘（可自由裁剪）"}
         </div>
 

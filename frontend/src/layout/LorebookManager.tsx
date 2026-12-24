@@ -405,7 +405,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                   只在按钮不可用时说明原因；可用时不写常驻说明，确认框里会讲清生效时机。 */}
               <div className="ml-auto flex items-center gap-2">
                 {replayBlockedReason && (
-                  <span className="text-muted-foreground text-text-caption" >{replayBlockedReason}</span>
+                  <span className="text-muted-foreground text-caption" >{replayBlockedReason}</span>
                 )}
                 <button className="cm-btn-page" disabled={locked || !view?.present || !isRunning} onClick={() => confirm(
                   `重播「${selectedTitle}」的设定集？将在下一个角色回合生效，按届时已保存的内容和开关状态读取，不包含未保存草稿或预览中的历史版本；重复安排不会叠加。${dirty ? "当前有未保存修改，重播不会保存或替换草稿。" : ""}`,
@@ -448,14 +448,14 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
             <section aria-label="历史版本预览" className="flex min-w-0 flex-col overflow-hidden">
               <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
                 {historical ? <>
-                  <h2 className="font-semibold text-text-sm" >版本 {historical.version} · 只读预览</h2>
+                  <h2 className="font-semibold text-sm" >版本 {historical.version} · 只读预览</h2>
                   <p className="text-muted-foreground leading-[1.7]" >历史启用快照仅记录该版本当时的状态，不代表当前运行时开关；回退不会更改运行时开关。</p>
                   {historical.chapters.length === 0 ? <p>此版本没有章节。</p> : historical.chapters.map((ch) => <div key={ch.id} className="space-y-3">
-                    <h3 className="font-semibold text-text-sm" >{ch.title || "（未命名章节）"}</h3>
+                    <h3 className="font-semibold text-sm" >{ch.title || "（未命名章节）"}</h3>
                     {ch.entries.length === 0 ? <p className="text-subtle-foreground" >这一章还没有条目。</p> : ch.entries.map((item) => <article key={item.id} aria-label={item.name || "（未命名条目）"}
                       className="space-y-3 rounded-lg border p-4" style={{ borderColor: "var(--border)", background: "var(--muted)", overflowWrap: "anywhere" }}>
                       <h4 className="font-semibold" >{item.name || "（未命名条目）"}</h4>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground text-text-caption" >
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground text-caption" >
                         <span>历史启用快照：{item.enabled ? "已启用" : "已停用"}</span>
                         <span>当前运行时开关：{(view?.enabled[item.id] ?? true) ? "已启用" : "已停用"}</span>
                       </div>
@@ -498,7 +498,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                     className="lb-tree-row flex w-full items-center gap-2 py-2 pr-3 pl-7 text-left" style={{ opacity: enabled(item) ? 1 : .45 }}
                     onClick={() => setSelection({ chapterKey: ch.key, entryKey: item.key })}>
                     <FileText className="size-3 shrink-0" /><span className="min-w-0 flex-1 truncate" title={item.name}>{item.name || "（未命名条目）"}</span>
-                    {!enabled(item) && <span className="text-text-micro" title="已停用" >停</span>}
+                    {!enabled(item) && <span className="text-micro" title="已停用" >停</span>}
                   </button>)}
                 </div>;
               })}
@@ -531,7 +531,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                   <label className="cm-field">条目名称<input className="cm-form-input" value={entry.name} onChange={(e) => updateEntry({ ...entry, name: e.target.value })} /></label>
                   <div className="flex flex-wrap items-center gap-3">
                     <button className="cm-btn-page" role="switch" aria-label="条目启用" aria-checked={enabled(entry)} disabled={locked || !entry.id} onClick={() => void toggleEntry(entry)}>{enabled(entry) ? "已启用" : "已停用"}</button>
-                    <span className="text-subtle-foreground text-text-caption" >{entry.id ? "开关即时生效，只影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
+                    <span className="text-subtle-foreground text-caption" >{entry.id ? "开关即时生效，只影响设定集的读取，不生成版本记录。" : "新条目默认启用，保存后可切换。"}</span>
                   </div>
                   <label className="cm-field">关键词（每行一个）<textarea className="cm-form-input" rows={3} value={entry.keysText} onChange={(e) => updateEntry({ ...entry, keysText: e.target.value })} /></label>
                   <label className="cm-field">内容<textarea className="cm-form-input" style={{ minHeight: 220, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }} rows={9} value={entry.content} onChange={(e) => updateEntry({ ...entry, content: e.target.value })} /></label>

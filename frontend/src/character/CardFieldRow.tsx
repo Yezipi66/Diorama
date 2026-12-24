@@ -95,6 +95,24 @@ export function ExpiryEditor({
   );
 }
 
+/** 过期策略的读法，与 `ExpiryEditor` 的选项同一套说法。 */
+function expiryLabel(value: string): string {
+  if (value === "manual") return "手动（不自动停用）";
+  if (value === "on_first_relationship_memory") return "首次关系记忆后停用";
+  if (value.startsWith("after_turns:")) return `角色发言 ${value.slice("after_turns:".length)} 次后停用`;
+  return value;
+}
+
+/** 只读时显示给人看的值：闭集字段显示选项名，不显示 `true` / `manual` 这类原值。 */
+function displayValue(spec: CardFieldSpec, value: string): string {
+  if (spec.path === "cold_start.expiry_policy") return expiryLabel(value);
+  const choice = spec.choices?.find((c) => c.value === value);
+  if (choice) return choice.label;
+  if (value === "true") return "是";
+  if (value === "false") return "否";
+  return value;
+}
+
 /** 多行散文：列表字段本来就 2 行；开场三问与默认情绪是整句，也给 2 行。 */
 const MULTILINE_PATHS = new Set([
   "core.core_personality",
@@ -202,16 +220,17 @@ export function CardFieldRow({
           className={rightHint ? "" : "flex-1"}
           style={{ fontSize: "var(--text-body)", color: "var(--foreground)", fontFamily: "var(--font-serif)" }}
         >
-          {current || DASH}
+          {displayValue(spec, current) || DASH}
         </span>
       )}
       {rightHint && (
+        //  窄屏上一行放不下：允许换行、靠右，不再横着溢出面板。
         <span
+          className="min-w-0 text-right"
           style={{
             marginLeft: "auto",
             fontSize: "var(--text-micro)",
             color: "var(--subtle-foreground)",
-            whiteSpace: "nowrap",
           }}
         >
           {rightHint}

@@ -478,11 +478,11 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         )}
                       </span>
                       {p.error ? (
-                        <span className="text-text-micro text-destructive max-w-55 truncate">
+                        <span className="text-micro text-destructive max-w-55 truncate">
                           {charFailureText(p.error)}
                         </span>
                       ) : (
-                        <span className="text-text-micro text-subtle-foreground max-w-40 truncate">
+                        <span className="text-micro text-subtle-foreground max-w-40 truncate">
                           {p.file_name}
                         </span>
                       )}
@@ -521,12 +521,12 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {/* 导入的错误回执 / 未选文件夹提示：点击不会被静默吞掉 */}
             <div className="mt-2 flex flex-col gap-1" >
               {folderMode && !folder && (
-                <div className="text-text-caption text-subtle-foreground" >
+                <div className="text-caption text-subtle-foreground" >
                   未选择文件夹：点「选择文件夹」后，「导入选中」才可用。
                 </div>
               )}
               {importError && (
-                <div className="text-text-caption text-destructive leading-[1.4]" >
+                <div className="text-caption text-destructive leading-[1.4]" >
                   {importError}
                 </div>
               )}
@@ -534,7 +534,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
 
             {importRows && (
               <div className="mt-3 flex flex-col gap-1" >
-                <div className="text-text-caption text-muted-foreground mb-1" >
+                <div className="text-caption text-muted-foreground mb-1" >
                   导入结果：成功 {importRows.filter((r) => r.ok).length} 个，共 {importRows.length} 个
                 </div>
                 {importRows.map((r) => (
@@ -629,7 +629,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                         style={{ margin: 0, accentColor: "var(--primary)" }}
                       />
                       <span className="flex-1 truncate">{c.name || c.character_id}</span>
-                      <span className="text-text-micro text-subtle-foreground" >{c.character_id}</span>
+                      <span className="text-micro text-subtle-foreground" >{c.character_id}</span>
                     </label>
                   );
                 })}
@@ -691,8 +691,8 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
                 disabled={selectedExport.size !== 1 || (!isAndroidPlatform() && !outDir) || exporting}
                 className={
                   selectedExport.size === 1 && (isAndroidPlatform() || outDir) && !exporting
-                    ? "pointer rounded-lg border border-border px-[18px] py-2 text-text-xs font-semibold bg-accent text-foreground"
-                    : "not-allowed rounded-lg border border-border px-[18px] py-2 text-text-xs font-semibold bg-muted text-subtle-foreground"
+                    ? "pointer rounded-lg border border-border px-[18px] py-2 text-xs font-semibold bg-accent text-foreground"
+                    : "not-allowed rounded-lg border border-border px-[18px] py-2 text-xs font-semibold bg-muted text-subtle-foreground"
                 }
               >
                 导出 PNG
@@ -702,17 +702,17 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {/* 导出的错误回执 / 未选目录提示：点击不会被静默吞掉 */}
             <div className="mt-2 flex flex-col gap-1" >
               {folderMode && !outDir && (
-                <div className="text-text-caption text-subtle-foreground" >
+                <div className="text-caption text-subtle-foreground" >
                   未选择导出目录
                 </div>
               )}
               {!folderMode && (
-                <div className="text-text-caption text-subtle-foreground" >
+                <div className="text-caption text-subtle-foreground" >
                   {canSaveFileOnAndroid() ? "导出后选择保存位置；取消则留在应用下载目录" : "导出到应用下载目录"}
                 </div>
               )}
               {exportError && (
-                <div className="text-text-caption text-destructive leading-[1.4]" >
+                <div className="text-caption text-destructive leading-[1.4]" >
                   {exportError}
                 </div>
               )}
@@ -721,7 +721,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
             {/* 导出回执 */}
             {exportRows && (
               <div className="mt-3 flex flex-col gap-1" >
-                <div className="text-text-caption text-muted-foreground mb-1" >
+                <div className="text-caption text-muted-foreground mb-1" >
                   导出结果：成功 {exportRows.filter((r) => r.ok).length} 个，共 {exportRows.length} 个
                 </div>
                 {exportRows.map((r) => (

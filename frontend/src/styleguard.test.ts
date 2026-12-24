@@ -34,6 +34,13 @@ const RULES: Array<{ id: string; re: RegExp; hint: string }> = [
     hint: "用 var(--radius-sm|md|lg|xl)",
   },
   {
+    //  2026-12-21 内联样式迁移写出过 119 处 `text-text-xs`、`border-t1`：tailwind
+    //  不认，字号整片丢掉，安卓再按段落长短自动放大，界面字号乱跳。
+    id: "dead-utility",
+    re: /\btext-text-[a-z]|\bborder-[tblrxy]1\b|\brounded-radius-|\bbg-bg-|\bfont-font-/,
+    hint: "这些类名 tailwind 不生成：text-text-xs → text-xs，border-t1 → border-t",
+  },
+  {
     id: "alias",
     re: /\bborder-border\/\d+|\btext-muted-foreground\/\d+|\bbg-black\/\d+|\bhover:bg-muted\/\d+/,
     hint: "已有同义变量：border-border-hairline / text-subtle-foreground / bg-scrim / hover:bg-hover-surface",

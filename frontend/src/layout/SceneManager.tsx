@@ -467,7 +467,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               style={{ borderStyle: "dashed", color: "var(--muted-foreground)" }}
             >
               {item.name}
-              <span className="text-text-micro text-subtle-foreground" >待保存</span>
+              <span className="text-micro text-subtle-foreground" >待保存</span>
             </span>
             <button
               type="button"
@@ -513,7 +513,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
               <ChevronRight className="size-3 text-subtle-foreground"  />
             ) : null}
             {item.character_ids.length > 0 ? (
-              <span className="text-subtle-foreground text-text-micro" >
+              <span className="text-subtle-foreground text-micro" >
                 {item.character_ids.length}人
               </span>
             ) : null}
@@ -814,7 +814,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 </div>
                 {node.character_ids.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2" data-testid="scene-move">
-                    <span className="text-muted-foreground text-text-caption whitespace-nowrap" >
+                    <span className="text-muted-foreground text-caption whitespace-nowrap" >
                       在场角色
                     </span>
                     {node.character_ids.map((id) => {
@@ -869,9 +869,9 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                     </button>
                   </div>
                 ) : (
-                  <span className="text-muted-foreground text-text-caption" >在场角色：无</span>
+                  <span className="text-muted-foreground text-caption" >在场角色：无</span>
                 )}
-                <p className="text-subtle-foreground text-text-caption" >
+                <p className="text-subtle-foreground text-caption" >
                   改名会同步角色当前所在地点、历史记录与消息中的地点。
                 </p>
               </div>
@@ -904,8 +904,8 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 boxShadow: "var(--shadow-dialog)",
               }}
             >
-              <p className="text-text-sm mb-1" >检测到有未保存的改动</p>
-              <p className="text-text-xs text-muted-foreground mb-[18px]" >
+              <p className="text-sm mb-1" >检测到有未保存的改动</p>
+              <p className="text-xs text-muted-foreground mb-[18px]" >
                 场景的改动尚未保存。可保存后再继续，也可丢弃这次修改。
               </p>
               <div className="flex gap-2 justify-end" >
@@ -972,8 +972,8 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                 boxShadow: "var(--shadow-dialog)",
               }}
             >
-              <p className="text-text-sm mb-1" >删除节点</p>
-              <p className="text-text-xs text-muted-foreground mb-[18px]" >
+              <p className="text-sm mb-1" >删除节点</p>
+              <p className="text-xs text-muted-foreground mb-[18px]" >
                 节点「{pendingDelete.name}」及其子节点在保存后删除。节点或子节点上仍有角色时，删除会被拒绝；角色移到其他地点后可删除。
               </p>
               <div className="flex gap-2 justify-end" >

@@ -387,8 +387,8 @@ export function PortraitManagerModal({
       >
         <div className="flex items-center gap-2 mb-3" >
           <Settings className="w-[15px] h-[15px] text-muted-foreground"  />
-          <span className="text-text-sm font-semibold" >立绘管理</span>
-          <span className="text-text-caption text-subtle-foreground" >
+          <span className="text-sm font-semibold" >立绘管理</span>
+          <span className="text-caption text-subtle-foreground" >
             上传和裁剪在保存前不生效，保存后记一次版本
           </span>
           <button
@@ -401,7 +401,7 @@ export function PortraitManagerModal({
         </div>
 
         {isDraft && (
-          <p className="text-text-xs text-destructive mb-3" >
+          <p className="text-xs text-destructive mb-3" >
             角色尚未保存。立绘需待角色创建完成后保存。
           </p>
         )}
@@ -425,13 +425,13 @@ export function PortraitManagerModal({
             {previewPortrait ? (
               <img className="w-full h-full object-contain" src={previewPortrait} alt=""  />
             ) : (
-              <span className="text-text-caption text-subtle-foreground" >无立绘</span>
+              <span className="text-caption text-subtle-foreground" >无立绘</span>
             )}
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-[10px]" >
               <AvatarBadge src={previewAvatar} name={name} size={40} />
-              <span className="text-text-caption text-subtle-foreground" >
+              <span className="text-caption text-subtle-foreground" >
                 头像（1:1，取景好的一张）
               </span>
               {staged && (
@@ -548,19 +548,19 @@ export function PortraitManagerModal({
             )}
 
             {error && (
-              <p className="mt-[10px] text-text-caption text-destructive" >{error}</p>
+              <p className="mt-[10px] text-caption text-destructive" >{error}</p>
             )}
             {notice && (
-              <p className="mt-[10px] text-text-caption text-muted-foreground" >{notice}</p>
+              <p className="mt-[10px] text-caption text-muted-foreground" >{notice}</p>
             )}
           </div>
         </div>
 
         {/* ── 版本审计（角色卡链上关于立绘的那些 revision）────────────── */}
         <div className="mt-[18px]" >
-          <div className="text-text-xs font-semibold mb-[6px]" >版本审计</div>
+          <div className="text-xs font-semibold mb-[6px]" >版本审计</div>
           {audit.length === 0 ? (
-            <p className="text-text-caption text-subtle-foreground" >
+            <p className="text-caption text-subtle-foreground" >
               尚无立绘保存记录。版本号与角色卡共用。
             </p>
           ) : (
@@ -616,7 +616,7 @@ export function PortraitManagerModal({
         {/* ── 已归档世代（被取代时整体存进 {id}_old/v{n}/ 的那些）──────── */}
         {archives.length > 0 && (
           <div className="mt-[18px]" >
-            <div className="text-text-xs font-semibold mb-[6px]" >已归档世代</div>
+            <div className="text-xs font-semibold mb-[6px]" >已归档世代</div>
             <div className="flex flex-col gap-[6px]" >
               {archives.map((a) => (
                 <div
@@ -694,8 +694,8 @@ export function PortraitManagerModal({
               background: "var(--accent)",
             }}
           >
-            <div className="text-text-xs mb-1" >{pending.title}</div>
-            <div className="text-text-caption text-muted-foreground mb-[10px]" >{pending.detail}</div>
+            <div className="text-xs mb-1" >{pending.title}</div>
+            <div className="text-caption text-muted-foreground mb-[10px]" >{pending.detail}</div>
             <div className="flex gap-2 justify-end" >
               <button className="cm-btn" style={btnStyle} onClick={() => setPending(null)}>
                 取消

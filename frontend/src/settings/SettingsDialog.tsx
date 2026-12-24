@@ -580,7 +580,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
             {/* 桌面树：组标题 + 页按钮（页按钮只给桌面，手机不见）。 */}
             {topGroups.map((group) => (
               <div key={group} className="contents">
-                <div className="hidden px-3 pb-1 pt-3 text-text-micro font-medium uppercase tracking-wide text-muted-foreground sm:block">
+                <div className="hidden px-3 pb-1 pt-3 text-micro font-medium uppercase tracking-wide text-muted-foreground sm:block">
                   {group}
                 </div>
                 {pages

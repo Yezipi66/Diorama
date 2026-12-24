@@ -159,7 +159,17 @@ ${MANAGER_TOKENS_CSS}
 /* 详情区有立绘时，面板补一层薄底：字压在图上，靠纯色把对比度拉回来。
    编辑态那条更实，不覆盖它。 */
 [data-has-portrait="true"] .cm-panel:not(.is-editing) {
-  background: var(--surface-veil);
+  background: var(--surface-veil-strong);
+}
+/* 手机上立绘铺满整个字段区，面板之外的小标题、说明、描边按钮都直接压在图上。
+   给立绘本身蒙一层底色，图还看得见，字先读得清。 */
+@media (max-width: 639px) {
+  [data-slot="detail-portrait"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--surface-veil);
+  }
 }
 /* 面板里的一行：没有自己的底色，只有一条极淡的分隔线 */
 /* 字段下的说明文字。有立绘时补一层底，否则字直接压在图上看不清。 */
@@ -170,7 +180,7 @@ ${MANAGER_TOKENS_CSS}
   color: var(--subtle-foreground);
 }
 [data-has-portrait="true"] .cm-hint {
-  background: var(--surface-veil);
+  background: var(--surface-veil-strong);
   padding: 6px 10px;
   border-radius: var(--radius-md);
 }
@@ -1157,9 +1167,9 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
 
         {/* 全局错误条：状态编辑失败（比如没有活跃会话）必须看得见 */}
         {error && (
-          <div className="flex items-center gap-2 px-4 py-1.5 bg-destructive-soft text-destructive text-text-xs border-b1 border-b-border-hairline" >
+          <div className="flex items-center gap-2 px-4 py-1.5 bg-destructive-soft text-destructive text-xs border-b border-b-border-hairline" >
             <span className="flex-1">{error}</span>
-            <button className="text-muted-foreground text-text-caption" onClick={() => setError(null)} >✕</button>
+            <button className="text-muted-foreground text-caption" onClick={() => setError(null)} >✕</button>
           </div>
         )}
 
@@ -1214,11 +1224,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                         >
                           <RowAvatar id={c.character_id} name={c.name ?? c.character_id} />
                           <div className="min-w-0 flex-1">
-                            <div className="text-foreground text-text-body font-medium truncate">
+                            <div className="text-foreground text-body font-medium truncate">
                               {c.name ?? c.character_id}
                             </div>
                             {c.species && (
-                              <div className="text-text-micro text-subtle-foreground truncate">
+                              <div className="text-micro text-subtle-foreground truncate">
                                 {c.species}
                               </div>
                             )}
@@ -1288,11 +1298,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     >
                       <RowAvatar id={u.character_id} name={u.name ?? u.character_id} />
                       <div className="min-w-0 flex-1">
-                        <div className="text-foreground text-text-body font-medium truncate">
+                        <div className="text-foreground text-body font-medium truncate">
                           {u.name ?? u.character_id}
                         </div>
                         {u.species && (
-                          <div className="text-text-micro text-subtle-foreground truncate">
+                          <div className="text-micro text-subtle-foreground truncate">
                             {u.species}
                           </div>
                         )}
@@ -1352,7 +1362,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             {(!selectedId && !isDraft) ? (
               <div className="flex h-full flex-col items-center justify-center">
                 <User className="mb-3 size-16 text-subtle-foreground opacity-30"  />
-                <p className="text-muted-foreground text-text-sm" >选择一个角色</p>
+                <p className="text-muted-foreground text-sm" >选择一个角色</p>
               </div>
             ) : (
               <>
@@ -1365,10 +1375,10 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     border={`2px solid ${themeColor ?? "var(--primary)"}`}
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-text-base font-semibold text-foreground truncate">
+                    <div className="text-base font-semibold text-foreground truncate">
                       {isDraft ? "未命名（草稿）" : (selectedSummary?.name ?? selectedId)}
                     </div>
-                    <div className="text-text-caption text-muted-foreground mt-[2px] truncate">
+                    <div className="text-caption text-muted-foreground mt-[2px] truncate">
                       {detailMeta() || "—"}
                     </div>
                   </div>
@@ -1451,7 +1461,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 16 }}
                   >
                     {activeTab === "state" && readOnlyState ? (
-                      <p className="text-text-xs text-muted-foreground" data-slot="state-read-only" >
+                      <p className="text-xs text-muted-foreground" data-slot="state-read-only" >
                         所看的世界没在进行，状态只读；进入该世界后可修改。
                       </p>
                     ) : null}
@@ -1552,8 +1562,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               boxShadow: "var(--shadow-dialog)",
             }}
           >
-            <p className="text-text-sm mb-1" >检测到有未保存的改动</p>
-            <p className="text-text-xs text-muted-foreground mb-[18px]" >
+            <p className="text-sm mb-1" >检测到有未保存的改动</p>
+            <p className="text-xs text-muted-foreground mb-[18px]" >
               {portraitDirty ? "立绘管理里还有没保存的暂存（不保存就等于放弃这次操作）。" : ""}
               是否保存后再继续？
             </p>
@@ -1650,12 +1660,12 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               gap: 10,
             }}
           >
-            <div className="text-text-sm font-semibold" >
+            <div className="text-sm font-semibold" >
               {genForm.proposalId ? "审阅角色卡提案" : genForm.kind === "user" ? "生成用户" : "生成角色"}
             </div>
             {genForm.proposalId ? (
               /* 审阅一张草稿：生成对象由提案决定（角色或导演提的），不在这里选。 */
-              <p className="text-text-micro text-subtle-foreground" >
+              <p className="text-micro text-subtle-foreground" >
                 这是一张待批准的提案。下面的四行可以在生成前改；点「生成」才真的花这笔钱，
                 生成后还要在提案里看过再保存。
               </p>
@@ -1663,7 +1673,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             /* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与
                 去向（角色进提案、用户卡直接落盘）。 */
             <div className="flex flex-col gap-1" >
-              <label className="text-text-caption text-muted-foreground" >生成对象</label>
+              <label className="text-caption text-muted-foreground" >生成对象</label>
               <select
                 data-testid="gen-kind"
                 value={genForm.kind}
@@ -1677,13 +1687,13 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 <option value="character">角色</option>
                 <option value="user">用户</option>
               </select>
-              <p className="text-text-micro text-muted-foreground" >
+              <p className="text-micro text-muted-foreground" >
                 用户卡不进世界名册，生成后直接入角色库；角色卡先生成提案，看过之后再决定保存。
               </p>
             </div>
             )}
             <div className="flex flex-col gap-1" >
-              <label className="text-text-caption text-muted-foreground" >意图（必填）</label>
+              <label className="text-caption text-muted-foreground" >意图（必填）</label>
               <textarea
                 value={genForm.intent}
                 disabled={genBusy}
@@ -1696,7 +1706,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             </div>
             <div className="grid gap-2" >
               <div className="flex flex-col gap-1 min-w-0" >
-                <label className="text-text-caption text-muted-foreground" >重要程度</label>
+                <label className="text-caption text-muted-foreground" >重要程度</label>
                 <select
                   value={genForm.importance}
                   disabled={genBusy}
@@ -1715,7 +1725,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 </select>
               </div>
               <div className="flex flex-col gap-1 min-w-0" >
-                <label className="text-text-caption text-muted-foreground" >名字（可选）</label>
+                <label className="text-caption text-muted-foreground" >名字（可选）</label>
                 <input
                   value={genForm.nameHint}
                   disabled={genBusy}
@@ -1726,7 +1736,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 />
               </div>
               <div className="flex flex-col gap-1 min-w-0" >
-                <label className="text-text-caption text-muted-foreground" >物种（可选）</label>
+                <label className="text-caption text-muted-foreground" >物种（可选）</label>
                 <input
                   value={genForm.speciesHint}
                   disabled={genBusy}
@@ -1745,7 +1755,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
               onCancel={cancelCardGeneration}
             />
             {genError ? (
-              <p className="text-text-caption text-destructive leading-[1.5]" role="alert" >
+              <p className="text-caption text-destructive leading-[1.5]" role="alert" >
                 {genError}
               </p>
             ) : null}
@@ -1920,8 +1930,8 @@ function StateTab({
         style={{ padding: "40px 24px", textAlign: "center", gap: 6 }}
       >
         <User className="size-8 text-subtle-foreground opacity-40"  />
-        <p className="text-text-body text-muted-foreground" >角色状态属于某个世界</p>
-        <p className="text-text-caption text-subtle-foreground leading-[1.7]" >
+        <p className="text-body text-muted-foreground" >角色状态属于某个世界</p>
+        <p className="text-caption text-subtle-foreground leading-[1.7]" >
           健康、位置、情绪、关系、内在的当前值
           <br />
           全部存在某个世界的名册里。先进入一个世界，再回来看。
@@ -1937,7 +1947,7 @@ function StateTab({
         <SectionTitle>健康状态</SectionTitle>
         <div className="cm-panel">
           <div className="cm-row">
-            <span className="text-text-xs text-muted-foreground min-w-18" >健康</span>
+            <span className="text-xs text-muted-foreground min-w-18" >健康</span>
             <select
               value={health}
               onChange={(e) => setHealth(e.target.value)}
@@ -1970,7 +1980,7 @@ function StateTab({
           <div className="flex flex-wrap gap-2">
             {([["界", realm, setRealm], ["域", zone, setZone], ["场", scene, setScene], ["处", detail, setDetail]] as const).map(([label, val, setVal]) => (
               <div key={label} className="flex-1 min-w-[80px]">
-                <label className="text-text-micro text-subtle-foreground block mb-[2px]" >{label}</label>
+                <label className="text-micro text-subtle-foreground block mb-[2px]" >{label}</label>
                 <input
                   value={val}
                   onChange={(e) => setVal(e.target.value)}
@@ -1981,7 +1991,7 @@ function StateTab({
             ))}
           </div>
           <div className="flex items-center gap-2 mt-2" >
-            <span className="text-text-caption text-subtle-foreground flex-1" >
+            <span className="text-caption text-subtle-foreground flex-1" >
               {positionText({ realm, zone, scene, detail }) || "位置未设置"}
             </span>
             <button
@@ -1995,7 +2005,7 @@ function StateTab({
           </div>
         </div>
         {rosterError && (
-          <p className="mt-[6px] text-text-micro text-destructive" >读名册失败：{rosterError}</p>
+          <p className="mt-[6px] text-micro text-destructive" >读名册失败：{rosterError}</p>
         )}
       </div>
 
@@ -2007,7 +2017,7 @@ function StateTab({
       <div>
         <SectionTitle>情绪状态</SectionTitle>
         {runtimeError && (
-          <p className="text-text-caption text-destructive mb-[6px]" >读运行状态失败：{runtimeError}</p>
+          <p className="text-caption text-destructive mb-[6px]" >读运行状态失败：{runtimeError}</p>
         )}
         <div className="flex items-center gap-2">
           <input
@@ -2185,8 +2195,8 @@ function CompanionSection({
             data-testid={"companion-" + row.key}
             className="flex flex-col gap-1.5 py-1.5 sm:flex-row sm:items-center sm:gap-3"
           >
-            <span className="text-text-xs text-muted-foreground min-w-18" >{row.label}</span>
-            <span className="flex-1 min-w-0 break-words text-text-xs" >{row.status}</span>
+            <span className="text-xs text-muted-foreground min-w-18" >{row.label}</span>
+            <span className="flex-1 min-w-0 break-words text-xs" >{row.status}</span>
             <button
               onClick={() => run(row.action)}
               disabled={busy || row.disabled}
@@ -2201,7 +2211,7 @@ function CompanionSection({
         <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:flex-wrap sm:gap-4">
           {switches.map((sw) => (
             <div key={sw.key} className="flex items-center gap-2">
-              <span className="text-text-xs text-muted-foreground min-w-18" >{sw.label}</span>
+              <span className="text-xs text-muted-foreground min-w-18" >{sw.label}</span>
               <button
                 role="switch"
                 aria-label={sw.label}
@@ -2284,10 +2294,10 @@ function RoleWorldSection({ characterId }: { characterId: string }) {
       <SectionTitle>角色立场</SectionTitle>
       <div className="cm-panel" style={{ padding: "12px 14px" }}>
         {problem === "none" ? (
-          <p className="text-text-caption text-subtle-foreground leading-[1.6]">进入世界后才能查看。立场是角色对当前世界的看法，每个世界各有一份。</p>
+          <p className="text-caption text-subtle-foreground leading-[1.6]">进入世界后才能查看。立场是角色对当前世界的看法，每个世界各有一份。</p>
         ) : problem === "error" ? (
           <div className="flex items-center gap-2">
-            <p className="flex-1 text-text-caption text-subtle-foreground leading-[1.6]">暂时没能读取到角色立场。</p>
+            <p className="flex-1 text-caption text-subtle-foreground leading-[1.6]">暂时没能读取到角色立场。</p>
             <button className="cm-btn shrink-0" onClick={() => setAttempt((n) => n + 1)}>
               重试
             </button>
@@ -2423,7 +2433,7 @@ function CardTab({
             ) : null}
           </div>
         </div>
-        <p className="mt-1 text-text-micro text-subtle-foreground" >
+        <p className="mt-1 text-micro text-subtle-foreground" >
           上传与裁剪仅暂存，保存后生成一条版本记录（与角色卡共用历史）。未保存即关闭将放弃本次修改。
         </p>
       </div>
@@ -2433,7 +2443,7 @@ function CardTab({
         <SectionTitle>主题色</SectionTitle>
         <div className="cm-panel flex items-center gap-2" style={{ padding: "10px 14px", flexWrap: "wrap" }}>
           <Palette className="size-4 text-subtle-foreground"  />
-          <span className="text-text-xs text-muted-foreground mr-1" >
+          <span className="text-xs text-muted-foreground mr-1" >
             {themeColor ? "当前" : "自动（无立绘或提取失败）"}
           </span>
           {THEME_PRESETS.map((hex) => (
@@ -2489,7 +2499,8 @@ function CardTab({
           style={{ marginTop: 8 }}
         >
           <div className="cm-row items-start" >
-            <span className="text-text-xs text-muted-foreground min-w-18 pt-1" >开场设定</span>
+            {/* 手机上上方已有「开场设定」小标题，这一列标签只占宽度，收起。 */}
+            <span className="hidden text-xs text-muted-foreground min-w-18 pt-1 sm:inline" >开场设定</span>
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             {COLD_PROSE.map(({ path, sub, hint }) => {
               const f = CARD_FIELDS.find((x) => x.path === path)!;
@@ -2521,14 +2532,14 @@ function CardTab({
                       style={{ padding: "5px 8px", fontSize: "var(--text-xs)", fontFamily: "var(--font-serif)", boxSizing: "border-box" }}
                     />
                   ) : (
-                    <span className="min-w-0 flex-1 break-words text-text-body text-foreground font-serif" >
+                    <span className="min-w-0 flex-1 break-words text-body text-foreground font-serif" >
                       {current || DASH}
                     </span>
                   )}
                 </div>
               );
             })}
-            <p className="mt-[2px] text-text-micro text-subtle-foreground" >
+            <p className="mt-[2px] text-micro text-subtle-foreground" >
               系统按「关系前提 → 相遇情境 → 玩家预设」顺序拼成一段完整提示词。
             </p>
             </div>
@@ -2571,7 +2582,7 @@ function CardTab({
           <Edit2 className="size-3.5" /> 编辑卡片
         </button>
       )}
-      <p className="text-text-micro text-subtle-foreground text-center" >
+      <p className="text-micro text-subtle-foreground text-center" >
         {characterId} · 每次编辑生成一条版本记录，可在历史中回溯
       </p>
     </>
@@ -2597,8 +2608,8 @@ function FieldGroup({ children, editing }: { children: React.ReactNode; editing?
 function FieldCard({ label, value }: { label: string; value: string }) {
   return (
     <div className="cm-row">
-      <span className="text-text-xs text-muted-foreground min-w-18" >{label}</span>
-      <span className="flex-1 text-text-body text-foreground font-serif" >{value}</span>
+      <span className="text-xs text-muted-foreground min-w-18" >{label}</span>
+      <span className="flex-1 text-body text-foreground font-serif" >{value}</span>
     </div>
   );
 }
@@ -2635,7 +2646,7 @@ function RelationshipsSection({
       <SectionTitle>关系</SectionTitle>
       <div className="cm-panel">
         {relationships.length === 0 ? (
-          <div className="cm-row text-subtle-foreground text-text-xs" >
+          <div className="cm-row text-subtle-foreground text-xs" >
             还没有写下对谁的感觉。
           </div>
         ) : (
@@ -2643,7 +2654,7 @@ function RelationshipsSection({
             const editing = editingTarget === r.target_id;
             return (
               <div key={r.target_id} className="cm-row items-start" >
-                <span className="text-text-xs text-foreground min-w-24 pt-1 truncate">
+                <span className="text-xs text-foreground min-w-24 pt-1 truncate">
                   {r.target_name ?? r.target_id}
                 </span>
                 {editing ? (
@@ -2655,7 +2666,7 @@ function RelationshipsSection({
                     style={{ padding: "5px 8px", fontSize: "var(--text-xs)", fontFamily: "var(--font-serif)" }}
                   />
                 ) : (
-                  <span className="flex-1 text-text-body text-muted-foreground font-serif" >
+                  <span className="flex-1 text-body text-muted-foreground font-serif" >
                     {r.summary}
                   </span>
                 )}
@@ -2704,7 +2715,7 @@ function RelationshipsSection({
         )}
         {/* 添加一条：目标从名册里选（排除自己），后端再验一次 */}
         <div className="cm-row items-center" >
-          <span className="text-text-xs text-muted-foreground min-w-24" >添加</span>
+          <span className="text-xs text-muted-foreground min-w-24" >添加</span>
           <select
             value={addTarget}
             onChange={(e) => setAddTarget(e.target.value)}
@@ -2797,7 +2808,7 @@ function InteriorSection({
       <FieldGroup>
         {rows.map(([label, value, set]) => (
           <div key={label} className="cm-row items-center" >
-            <span className="text-text-xs text-muted-foreground min-w-18" >{label}</span>
+            <span className="text-xs text-muted-foreground min-w-18" >{label}</span>
             <AutoTextarea
               value={value}
               onChange={(e) => set(e.target.value)}

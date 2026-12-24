@@ -166,7 +166,7 @@ export function MemoryPanel({
       <SectionTitle>记忆{visible ? `（${visible.length}）` : ""}</SectionTitle>
       <div className="cm-panel flex flex-col gap-[10px]" >
         {sources.length > 0 ? (
-          <div className="flex items-center gap-2 text-text-xs" >
+          <div className="flex items-center gap-2 text-xs" >
             <span className="text-muted-foreground" >筛选</span>
             <select
               aria-label="筛选记忆"
@@ -223,11 +223,11 @@ export function MemoryPanel({
           </div>
         ) : null}
 
-        {error ? <p className="text-text-xs text-destructive" >读取记忆失败：{error}</p> : null}
+        {error ? <p className="text-xs text-destructive" >读取记忆失败：{error}</p> : null}
         {visible === null ? (
-          <p className="text-text-xs text-muted-foreground" >正在读取记忆…</p>
+          <p className="text-xs text-muted-foreground" >正在读取记忆…</p>
         ) : visible.length === 0 && !error ? (
-          <p className="text-text-xs text-muted-foreground" >
+          <p className="text-xs text-muted-foreground" >
             {items && items.length > 0 ? "没有符合筛选的记忆。" : "当前世界里还没有TA的记忆。"}
           </p>
         ) : (
@@ -288,11 +288,11 @@ export function MemoryPanel({
                         <p style={{ fontSize: "var(--text-body)", lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                           {m.content}
                           {m.category ? (
-                            <span className="ml-[6px] text-text-caption text-muted-foreground" >· {m.category}</span>
+                            <span className="ml-[6px] text-caption text-muted-foreground" >· {m.category}</span>
                           ) : null}
                         </p>
                         {src ? (
-                          <p className="text-text-caption text-muted-foreground mt-[2px]" data-slot="memory-source" >
+                          <p className="text-caption text-muted-foreground mt-[2px]" data-slot="memory-source" >
                             出自「{titleOf.get(src.chapter_id) ?? "已删除的章节"}」 ·{" "}
                             {unified ? (src.include_private ? "统一写入，含心声" : "统一写入") : "分视角写入"}
                           </p>
