@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw, X } from "lucide-react";
 import { idsBetween, rangeHint, type RangeHint } from "./selectRange";
 import { selectedTurnsCopy } from "../uiCopy";
 import { RetryPanel, type RetryTarget } from "./RetryPanel";
@@ -652,8 +652,17 @@ export function NarrativeStream({
               删除
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" className="shrink-0" onClick={() => setSelected(null)}>
-            退出多选
+          {/* 退出多选：红色叉，不占文字宽——四个文字按钮在手机上一行放不下，
+              它排最后总是先被挤出去。语义是「关闭」，红叉足够，读屏看 aria-label。 */}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="shrink-0 text-destructive hover:text-destructive"
+            aria-label="退出多选"
+            title="退出多选"
+            onClick={() => setSelected(null)}
+          >
+            <X className="size-4" />
           </Button>
         </div>
       ) : null}
