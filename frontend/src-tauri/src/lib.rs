@@ -10592,6 +10592,42 @@ fn staged_proposal(
         .map_err(|e| e.to_string())
 }
 
+/// 导演提案没带位置时，新角色出生在对话现在发生的地方。
+///
+/// 导演提案带的是玩家那一刻的站位；玩家还没在哪儿留下站位（新会话、还没
+/// 结算过位置）时它就是 None，批准后「位置未设置」，跟这场对话完全脱节。
+/// 兜底按顺序找：玩家的站位 → 任一在场角色的站位（导演选的发言者就在这场
+/// 对话里）。连站位都没有的世界（全新开局一行都没结算）保持留空，不编造。
+fn conversation_scene(
+    state: &tauri::State<'_, AppState>,
+    session: &str,
+) -> Option<dio_core::session::position::CharacterPosition> {
+    let (repo, _) = read_store_for(state).ok()?;
+    let placements = repo
+        .character_placements(&dio_core::session::SessionId::new(session.to_string()))
+        .ok()?;
+    let placed = |p: &dio_store::sqlite::CharacterPlacement| {
+        !p.realm.trim().is_empty() && !p.zone.trim().is_empty() && !p.scene.trim().is_empty()
+    };
+    let pick = |p: &dio_store::sqlite::CharacterPlacement| {
+        let mut pos = dio_core::session::position::CharacterPosition::new(
+            p.realm.trim(),
+            p.zone.trim(),
+            p.scene.trim(),
+        );
+        let detail = p.detail.trim();
+        if !detail.is_empty() {
+            pos = pos.with_detail(detail);
+        }
+        pos
+    };
+    placements
+        .iter()
+        .find(|p| p.character.as_str().starts_with("user_") && placed(p))
+        .or_else(|| placements.iter().find(|p| placed(p)))
+        .map(pick)
+}
+
 /// 提案有结论后，把这一回合的恢复行交给引擎。
 ///
 /// 不能静默失败：卡已经落盘/拒绝，引擎没收到恢复行就会一直停在半空。发不进去
@@ -10707,14 +10743,14 @@ fn approve_and_join(
         edits,
     )?;
     // 导入会重启引擎：恢复行必须发给重启后的那一局，所以放在这之后。
-    // 新角色落在提案带来的位置上；老提案没有位置，就照旧留空。
-    add_character_to_session_inner(
-        &app,
-        &state,
-        &cards_dir,
-        &id,
-        proposal.position.as_ref(),
-    )?;
+    // 新角色落在提案带来的位置上；提案没带（玩家还没在哪儿留下站位）时，
+    // 出生在对话现在发生的地方——跟在场角色所在场景走，别「位置未设置」。
+    let position = proposal.position.clone().or_else(|| {
+        session_for(&state)
+            .ok()
+            .and_then(|session| conversation_scene(&state, &session))
+    });
+    add_character_to_session_inner(&app, &state, &cards_dir, &id, position.as_ref())?;
     resume_after_proposal(
         &app,
         &state,
