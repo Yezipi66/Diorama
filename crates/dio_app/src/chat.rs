@@ -9951,6 +9951,14 @@ impl ReferableCast {
         Self::default()
     }
 
+    /// 全部已知显示名（含不能转录的人）。
+    ///
+    /// 行首「名字：」的剧本体标注范围不止说话人本人：模型分饰多角时会把
+    /// 别人的台词也写进自己的回复里（「加百列：……」），每一处都要剥。
+    pub fn known_names(&self) -> Vec<&str> {
+        self.entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
     /// 把一个人加进候选集。
     ///
     /// `transcribable` 为假的人仍然可以保留模型**已经写好的**占位符
@@ -10130,8 +10138,24 @@ pub fn audit_placeholders(
     //  为什么剥掉的是**称呼**而不是修好它：前缀是称呼，不是内容 —— 说话人
     //  框架已经说明了谁在说，前缀没有信息量。而它指的多半是「我」，所以
     //  它还常常是**错的**。
-    let (stripped, prefixes_stripped) =
-        strip_leading_vocative_prefix(&repaired, speaker_label);
+    //
+    //  剥的范围是**全部已知角色名**，不止说话人本人：分饰多角时模型会把
+    //  别人的台词也写进来（「米迦勒：上前一步……」出现在别人的回复里），
+    //  每一处标注都要剥。只剥标记、保留内容 —— 内容归属的错是模型的，
+    //  删内容可能连真话一起丢。
+    //
+    //  范围只在**说话人已知**时放宽：没有说话人框架（caller 不明）时，
+    //  行首「名字：」可能是对白引子（内容），维持旧裁决不碰。
+    let mut labels: Vec<&str> = Vec::new();
+    if let Some(name) = speaker_label.map(str::trim).filter(|n| !n.is_empty()) {
+        labels.push(name);
+        for known in cast.known_names() {
+            if !labels.contains(&known) {
+                labels.push(known);
+            }
+        }
+    }
+    let (stripped, prefixes_stripped) = strip_leading_vocative_prefix(&repaired, &labels);
 
     //  剥过一遍之后一定是能扫出来的；扫不出来说明残片处理没走完，
     //  那时正文已经被剥干净了（`strip_all_reference_shaped`）。
@@ -10190,42 +10214,43 @@ pub fn audit_placeholders(
 /// 指的多半是「我」，但也常常是别人（实测 12 条里 8 条指错了人）。既然它
 /// 常常是错的，而它又没有信息量（说话人框架已经说了谁在说），那就没有
 /// 理由留着它 —— 留着它，读者会以为那是另一个人说的。
-fn strip_leading_vocative_prefix(text: &str, speaker_label: Option<&str>) -> (String, usize) {
+fn strip_leading_vocative_prefix(text: &str, labels: &[&str]) -> (String, usize) {
     let mut out = text.to_owned();
     let mut stripped = 0usize;
-    //  行首「说话人自己的名字：」也剥：多角色回合里，模型在回复中间重复
-    //  标注说话人（实测：加百列接话时正文里又写「加百列：」开头的第二段）。
-    //  说话人框架已经说明了谁在说，这个前缀没有信息量，留着它会被当成
-    //  正文渲染成裸文本段。只剥**说话人本人**的名字 —— 别人的名字出现在
-    //  行首可能是模型扮演他人的信号，也可能是内容称呼，保守不剥。
-    if let Some(name) = speaker_label.map(str::trim).filter(|n| !n.is_empty()) {
+    //  行首「已知角色名：」都剥：说话人重复标注自己（多角色回合里正文中间
+    //  又写「加百列：」开头的第二段），或者分饰多角把别人的台词写进来
+    //  （「米迦勒：……」出现在别人的回复里）。说话人框架已经说明了谁在说，
+    //  这些前缀没有信息量，留着会被当成正文渲染成裸文本段。只剥标记、
+    //  保留内容 —— 内容归属的错是模型的，删内容可能连真话一起丢。
+    if !labels.is_empty() {
         //  逐**行**剥：模型重复标注说话人的位置是段落开头（前面常有空行），
         //  不在全文开头 —— 只看 out.trim_start() 会漏掉中间的段落。
         let mut rebuilt = String::with_capacity(out.len());
         for line in out.split_inclusive('\n') {
             let trimmed = line.trim_start();
-            if trimmed.starts_with(name) {
-                let after = &trimmed[name.len()..];
-                let after_trimmed = after.trim_start();
-                let Some(colon) = after_trimmed
-                    .chars()
-                    .next()
-                    .filter(|c| matches!(c, '：' | ':'))
-                else {
-                    rebuilt.push_str(line);
-                    continue;
-                };
-                if after_trimmed[colon.len_utf8()..].trim().is_empty() {
-                    rebuilt.push_str(line);
-                    continue;
-                }
-                let lead = line.len() - trimmed.len();
-                rebuilt.push_str(&line[..lead]);
-                rebuilt.push_str(&after_trimmed[colon.len_utf8()..]);
-                stripped += 1;
-            } else {
+            let matched = labels.iter().find(|name| trimmed.starts_with(*name));
+            let Some(name) = matched else {
                 rebuilt.push_str(line);
+                continue;
+            };
+            let after = &trimmed[name.len()..];
+            let after_trimmed = after.trim_start();
+            let Some(colon) = after_trimmed
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '：' | ':'))
+            else {
+                rebuilt.push_str(line);
+                continue;
+            };
+            if after_trimmed[colon.len_utf8()..].trim().is_empty() {
+                rebuilt.push_str(line);
+                continue;
             }
+            let lead = line.len() - trimmed.len();
+            rebuilt.push_str(&line[..lead]);
+            rebuilt.push_str(&after_trimmed[colon.len_utf8()..]);
+            stripped += 1;
         }
         out = rebuilt;
     }

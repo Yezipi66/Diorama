@@ -610,9 +610,10 @@ fn a_leading_prefix_of_the_speaker_himself_is_stripped() {
 }
 
 #[test]
-fn a_leading_prefix_of_someone_else_is_kept() {
-    // 别人的名字出现在行首：可能是模型扮演他人，也可能是内容称呼 ——
-    // 保守不剥，交给人编辑。
+fn a_leading_prefix_of_someone_else_is_stripped_too() {
+    // 别人的名字出现在行首 = 模型分饰多角（把别人的台词写进自己的回复里）。
+    // owner 2026-12-24 实测抱怨「米迦勒的扮演者分饰多角」——范围放宽：全部
+    // 已知角色名的行首标注都剥标记、保留内容，谁的名字都不例外。
     let mut cast = ReferableCast::empty();
     cast.add(CharacterId::new("char_00000001"), "加百列", false);
     cast.add(CharacterId::new("char_00000002"), "米迦勒", false);
@@ -622,20 +623,22 @@ fn a_leading_prefix_of_someone_else_is_kept() {
         &cast,
         Some("加百列"),
     );
-    assert!(body.contains("米迦勒："), "别人的前缀保留：{body}");
-    assert_eq!(audit.prefixes_stripped, 0, "不是说话人的名字不剥");
+    assert!(!body.contains("米迦勒："), "别人的前缀也剥：{body}");
+    assert!(body.contains("手续我担着"), "只剥标记，内容保留：{body}");
+    assert_eq!(audit.prefixes_stripped, 1);
 }
 
 #[test]
-fn speaker_prefix_without_a_name_is_not_stripped() {
-    // 没有名字（UnknownRole 之类的 caller）时不做裸名字剥离。
+fn an_unknown_name_is_still_kept() {
+    // 不在候选集里的名字（模型编的路人）不剥：它不是任何已知角色的标注，
+    // 可能是内容里的称呼（「船长：开船！」出现在转述里），误剥丢内容。
     let mut cast = ReferableCast::empty();
     cast.add(CharacterId::new("char_00000001"), "加百列", false);
 
     let (body, _) = audit_placeholders(
-        "加百列：喏，手续齐全，我签的字。",
+        "船长：开船！\n加百列应了一声。",
         &cast,
-        None,
+        Some("加百列"),
     );
-    assert!(body.contains("加百列："), "无说话人名时不剥：{body}");
+    assert!(body.contains("船长："), "未知名字保留：{body}");
 }
