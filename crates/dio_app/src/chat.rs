@@ -348,12 +348,20 @@ pub fn forced_silence_line(core: &dio_core::character_card::CharacterCore) -> St
 const MUST_SPEAK_NOW: &str = "现在轮到你说话。直接输出这一轮你要说的内容，不要再调用任何工具。";
 
 /// 当前输入段的点名句：多角色回合里，上下文最近的发言是别人的 —— 「你」的
-/// 指代会被最近发言者的口吻吸走（真机实测：加百列接话时先滑进米迦勒的
-/// 身份，正文里还重复标注了自己的名字）。名字与 id 都给：名字给口吻，id
-/// 给一个不可混淆的锚。
+/// 指代会被最近发言者的口吻吸走。实测两种翻车形状：接话的人先滑进上一个
+/// 发言者的身份（owner 2026-12-25：模型接着长老的话往下说，以为自己是长老，
+/// 演了半句才切回米迦勒），正文里还重复标注自己的名字。名字与 id 都给：
+/// 名字给口吻，id 给一个不可混淆的锚；点名句写在请求末尾 —— 它是模型
+/// 读到的最后一句，接续惯性在这里被顶掉。
 fn must_speak_now_as(speaker_label: &str, self_id: &str) -> String {
+    format!("{}{}", MUST_SPEAK_NOW, speaker_anchor(speaker_label, self_id))
+}
+
+/// 点名正文（不带工具指令）。普通回复路径每次请求都带这一段：工具仍然
+/// 可用，所以 forced 路径那句「不要再调用任何工具」不能跟过来。
+fn speaker_anchor(speaker_label: &str, self_id: &str) -> String {
     format!(
-        "{MUST_SPEAK_NOW}本轮的发言者是「{speaker_label}」（{self_id}）—— 保持这个名字的身份与口吻，不要切换到上下文里其他角色的言行，也不要在回复里写任何名字前缀。"
+        "本轮的发言者是「{speaker_label}」（{self_id}）。上下文里紧挨着的那些话是别人说的，不是你的 —— 不要接着它们的身份往下演，也不要替上下文里的任何人补台词；你现在开口，从头到尾都是「{speaker_label}」在说话：保持这个名字的身份与口吻，不要切换成其他角色，也不要在回复里写任何名字前缀。"
     )
 }
 
@@ -6434,7 +6442,22 @@ where
                         });
                         dio_core::render::RenderedInput { segments }
                     } else {
-                        rendered
+                        //  普通路径同样点名。身份漂移不是只有强制发言才有：每次
+                        //  回复都从「读完别人刚刚说的话」开始，接续惯性会把模型
+                        //  带进上一个发言者的身份（owner 2026-12-25：模型接着
+                        //  长老的话往下说，以为自己是长老，演了半句才切回自己）。
+                        //  锚定放请求末尾 —— 它是模型读到的最后一句。forced
+                        //  路径已经有 director.must_speak，不重复。
+                        let mut segments = rendered.segments.clone();
+                        segments.push(dio_core::render::RenderedSegment {
+                            label: "turn.speaker_anchor".into(),
+                            text: speaker_anchor(
+                                reference_names.label_for(&target_character).as_deref().unwrap_or(""),
+                                target_character.as_str(),
+                            ),
+                            speaker: None,
+                        });
+                        dio_core::render::RenderedInput { segments }
                     };
                     //  The tools ride as data on every iteration. Whether the
                     // provider can serve them is the backend's problem to
