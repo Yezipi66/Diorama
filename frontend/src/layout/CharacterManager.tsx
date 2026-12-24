@@ -7,6 +7,7 @@
  * 字段卡片带半透明底（立绘在后面看得见）。
  */
 
+import { VoiceSection } from "../character/VoiceSection";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MANAGER_TOKENS_CSS } from "./managerTokens";
@@ -2437,6 +2438,14 @@ function CardTab({
           上传与裁剪仅暂存，保存后生成一条版本记录（与角色卡共用历史）。未保存即关闭将放弃本次修改。
         </p>
       </div>
+
+      {/* 语音：角色的声音与语气变体，存在卡片旁边，不进卡片版本历史 */}
+      {onOpenExpressions ? (
+        <div>
+          <SectionTitle>语音</SectionTitle>
+          <VoiceSection characterId={characterId} />
+        </div>
+      ) : null}
 
       {/* 主题色 */}
       <div>

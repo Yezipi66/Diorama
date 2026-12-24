@@ -1,0 +1,13 @@
+[package]
+name = "dio_tts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Diorama 语音一路：角色音色、台词切段与 OpenAI 兼容 /audio/speech 请求体（不含网络）"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# 缓存键：请求体的 sha256。与 dio_llm / dio_app 同一版本。
+sha2 = "0.10"

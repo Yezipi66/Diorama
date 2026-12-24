@@ -482,6 +482,28 @@ pub const ENV_PORTRAIT_MODEL: &str = "DIORAMA_PORTRAIT_MODEL";
 /// the other two the single request.
 pub const ENV_PORTRAIT_TIMEOUT_SECS: &str = "DIORAMA_PORTRAIT_TIMEOUT_SECS";
 
+/// Environment variable overriding [`Settings::tts_endpoint`].
+///
+/// 语音一路的接口地址（OpenAI 兼容，到 `/v1` 为止）。没设就是这一路没接：
+/// 台词不显示朗读按钮，别的都不受影响。
+pub const ENV_TTS_ENDPOINT: &str = "DIORAMA_TTS_ENDPOINT";
+
+/// Environment variable overriding [`Settings::tts_model`]. 可以不填：
+/// Aurivox 这类服务按 `voice` 选声音，不需要模型名。
+pub const ENV_TTS_MODEL: &str = "DIORAMA_TTS_MODEL";
+
+/// Environment variable overriding [`Settings::tts_timeout`], in whole seconds.
+/// 管一段话的合成。零样本引擎冷启动可能要一两分钟，默认放得宽。
+pub const ENV_TTS_TIMEOUT_SECS: &str = "DIORAMA_TTS_TIMEOUT_SECS";
+
+/// Environment variable overriding [`Settings::tts_format`]：`response_format`，
+/// 缺省 `wav`（各家都出、不用转码；mp3 在有的服务上要另装 ffmpeg）。
+pub const ENV_TTS_FORMAT: &str = "DIORAMA_TTS_FORMAT";
+
+/// Environment variable overriding [`Settings::tts_autoplay`]：`true` 时新定稿的
+/// 角色台词自动朗读。缺省不读。
+pub const ENV_TTS_AUTOPLAY: &str = "DIORAMA_TTS_AUTOPLAY";
+
 /// Reply strategy for multi-character conversations.
 ///
 /// Controls how the system picks which character responds next in a
@@ -840,6 +862,16 @@ pub struct Settings {
     pub portrait_model: Option<String>,
     /// Budget for one portrait. `None` = the provider's default.
     pub portrait_timeout: Option<Duration>,
+    /// 语音一路的接口地址。See [`ENV_TTS_ENDPOINT`].
+    pub tts_endpoint: Option<String>,
+    /// 语音一路的模型名。See [`ENV_TTS_MODEL`].
+    pub tts_model: Option<String>,
+    /// 一段话的合成时限。`None` = [`crate::tts_lane`] 的默认值。
+    pub tts_timeout: Option<Duration>,
+    /// `response_format`。See [`ENV_TTS_FORMAT`].
+    pub tts_format: String,
+    /// 新台词自动朗读。See [`ENV_TTS_AUTOPLAY`].
+    pub tts_autoplay: bool,
     /// debt-2 phase 10: how many consecutive divergent observations a
     /// character's field must accumulate before a long-term evaluation is due.
     ///
@@ -1037,6 +1069,11 @@ impl Default for Settings {
             portrait_kind: crate::endpoints::EndpointKind::ComfyUi,
             portrait_model: None,
             portrait_timeout: None,
+            tts_endpoint: None,
+            tts_model: None,
+            tts_timeout: None,
+            tts_format: "wav".to_owned(),
+            tts_autoplay: false,
             divergence_threshold: dio_core::divergence::DEFAULT_DIVERGENCE_THRESHOLD,
             role_anchor_unlock_turn: DEFAULT_ROLE_ANCHOR_UNLOCK_TURN,
             history_window: DEFAULT_HISTORY_WINDOW,
@@ -1244,6 +1281,17 @@ impl Settings {
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
+            tts_endpoint: var(ENV_TTS_ENDPOINT),
+            tts_model: var(ENV_TTS_MODEL),
+            tts_timeout: var(ENV_TTS_TIMEOUT_SECS)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
+            tts_format: var(ENV_TTS_FORMAT)
+                .map(|f| f.trim().to_ascii_lowercase())
+                .filter(|f| !f.is_empty())
+                .unwrap_or(d.tts_format.clone()),
+            tts_autoplay: var(ENV_TTS_AUTOPLAY).map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a

@@ -43,6 +43,7 @@ dio_store = { path = "../../crates/dio_store" }
 # runs in this process, this build has to name it.
 dio_app = { path = "../../crates/dio_app", features = ["llm-http"] }
 dio_core = { path = "../../crates/dio_core" }
+dio_tts = { path = "../../crates/dio_tts" }
 # ⭐ feat/worldview: the role-world store trait. `dio_store` implements it, but
 # reading through the store type alone would need the trait in scope, and the
 # alternative — a wrapper command in dio_app — would put a Tauri-shaped API in a

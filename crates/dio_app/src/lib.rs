@@ -127,6 +127,8 @@ pub mod portrait;
 pub mod portrait_lane;
 pub mod portrait_openai;
 pub mod portrait_sdwebui;
+/// 语音一路：角色音色、OpenAI 兼容 `/audio/speech`、音频缓存。
+pub mod tts_lane;
 #[cfg(test)]
 mod test_http;
 pub mod prompt_templates;

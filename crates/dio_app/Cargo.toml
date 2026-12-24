@@ -34,6 +34,8 @@ sha2 = "0.10"
 # The world's rules and their version chain. The lorebook is one world's
 # shared canon, so nothing here is keyed by a character.
 dio_lorebook = { workspace = true }
+# 语音一路的纯逻辑（音色、切段、请求体）。网络在本 crate 的 `tts_lane`。
+dio_tts = { workspace = true }
 dio_llm = { workspace = true }
 # The read side. This crate's own doc comment says it is "where the layers are
 # finally held at once"; until these two arrived that sentence was true of the

@@ -256,9 +256,16 @@ describe("连接与模型：保存", () => {
         kind: "openai",
       },
     ]);
-    expect(payload.lanes).toHaveLength(6);
+    expect(payload.lanes).toHaveLength(7);
     expect(payload.lanes[5]).toEqual({
       lane: "portrait",
+      endpoint_id: "",
+      model: "",
+      timeout_secs: null,
+      sampling: undefined,
+    });
+    expect(payload.lanes[6]).toEqual({
+      lane: "tts",
       endpoint_id: "",
       model: "",
       timeout_secs: null,

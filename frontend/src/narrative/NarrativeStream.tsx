@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsRight, RotateCcw, Volume2, X } from "lucide-react";
 import { idsBetween, rangeHint, type RangeHint } from "./selectRange";
 import { selectedTurnsCopy } from "../uiCopy";
 import { RetryPanel, type RetryTarget } from "./RetryPanel";
@@ -26,7 +26,8 @@ import {
 } from "../api";
 import { CreateChapterDialog, SummaryDialog } from "../world/ChapterDialogs";
 import type { ChapterDto, SessionRosterEntryDto } from "../api";
-import { cancelChatRound, deleteTurns } from "../api";
+import { cancelChatRound, deleteTurns, ttsStatus } from "../api";
+import { useTtsPlayer } from "./tts/useTtsPlayer";
 import { speakerChoices } from "./speakerChoices";
 import { rosterName } from "../utils/roster";
 import { toast } from "sonner";
@@ -84,6 +85,10 @@ export function NarrativeStream({
   // 名册里的用户：用户头像和角色头像没有本质区别，有就画（作者 2026-12-11）。
   const userEntry = Object.entries(roster).find(([id]) => id.startsWith("user_")) ?? null;
   const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
+  //  台词朗读。错误只弹一条提示，不打断对话。
+  const tts = useTtsPlayer((message) => toast.error(message));
+  //  自动朗读按 turn 记，同一句的流式气泡与落库事件只读一次。
+  const autoReadRef = useRef<Set<string>>(new Set());
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);
@@ -132,6 +137,29 @@ export function NarrativeStream({
       event.speaker_id ?? null,
       event.scene,
     );
+    //  自动朗读：只读实时落下的角色台词（有 turn 和说话人），不读重载的历史。
+    //  开关每次现读，设置页改了不用重进世界。
+    const turnId = event.turn_id ?? null;
+    const speakerId = event.speaker_id ?? null;
+    if (turnId && speakerId && !autoReadRef.current.has(turnId)) {
+      autoReadRef.current.add(turnId);
+      void ttsStatus()
+        .then((status) => {
+          if (!status.enabled || !status.autoplay) return;
+          tts.enqueue(
+            {
+              id: turnId,
+              turn_id: turnId,
+              role: "character",
+              text: event.text,
+              character_id: speakerId,
+              timestamp: Date.now(),
+            },
+            event.character_name ? rosterName(event.character_name) : "角色",
+          );
+        })
+        .catch(() => undefined);
+    }
   });
   useTauriEvent<ChatStreamEvent>("chat-stream", (event) => {
     stream.appendStream(event.character_id, event.character_name, event.text, event.reset);
@@ -326,7 +354,10 @@ export function NarrativeStream({
 
   const actions: MessageActionHooks | undefined = sessionId
     ? {
-        onOpenMenu: (message, point) => setMenu({ message, point }),
+        onOpenMenu: (message, point) => {
+          tts.refreshStatus();
+          setMenu({ message, point });
+        },
         selecting: selected !== null,
         selected: selected ?? new Set(),
         onToggleSelect: (m) => {
@@ -555,6 +586,21 @@ export function NarrativeStream({
           <div ref={bottomRef} />
         </div>
       </ScrollArea>
+      {tts.playing ? (
+        <button
+          type="button"
+          data-slot="tts-playing"
+          onClick={tts.stop}
+          className="dio-enter absolute bottom-3 right-3 flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3.5 py-2 text-sm shadow-md"
+          aria-label="停止朗读"
+        >
+          <Volume2 className={`size-4 text-primary ${tts.playing.loading ? "animate-pulse" : ""}`} />
+          <span className="max-w-40 truncate">
+            {tts.playing.loading ? `正在合成 · ${tts.playing.speaker}` : `朗读中 · ${tts.playing.speaker}`}
+          </span>
+          <X className="size-4 text-muted-foreground" />
+        </button>
+      ) : null}
       {hint ? (
         <button
           type="button"
@@ -603,6 +649,15 @@ export function NarrativeStream({
             setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []));
             setAnchor(menu.message.turn_id ?? null);
           }}
+          onSpeak={
+            tts.status?.enabled && menu.message.role === "character" && menu.message.character_id
+              ? () => {
+                  if (tts.playing?.messageId === menu.message.id) tts.stop();
+                  else tts.play(menu.message, speakerLabel(menu.message));
+                }
+              : undefined
+          }
+          speaking={tts.playing?.messageId === menu.message.id}
           onClose={() => setMenu(null)}
         />
       ) : null}

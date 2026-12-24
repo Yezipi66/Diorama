@@ -107,6 +107,8 @@ export function laneAccepts(lane: LaneId, kind: EndpointKind | undefined): boole
  * checkpoint，SD WebUI 不指定时用已加载的那个。
  */
 export function laneNeedsModel(lane: LaneId, kind: EndpointKind | undefined): boolean {
+  //  语音一路按 voice 选声音（Aurivox 不需要模型名），模型可不填。
+  if (lane === "tts") return false;
   return lane === "portrait" ? (kind ?? "openai") === "openai" : true;
 }
 
@@ -172,6 +174,14 @@ export const LANES: ReadonlyArray<LaneMeta> = [
     endpoint: "portrait_endpoint",
     model: "portrait_model",
     timeout: "portrait_timeout_secs",
+    sampling: undefined,
+  },
+  {
+    id: "tts",
+    label: "语音",
+    endpoint: "tts_endpoint",
+    model: "tts_model",
+    timeout: "tts_timeout_secs",
     sampling: undefined,
   },
 ];
@@ -1282,7 +1292,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       model={draft.model}
                       decisionMode={lane.id === "director" && settings?.director_api_kind === "decision"}
                       // 立绘绑 ComfyUI/SD 端点时模型可空：列表里给「先绑端点」的入口。
-                      modelOptional={lane.id === "portrait"}
+                      modelOptional={lane.id === "portrait" || lane.id === "tts"}
                       onPick={(endpointId, model) => changeLane(lane.id, { endpointId, model })}
                     />
                   </div>

@@ -786,6 +786,20 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   />
                 ) : null}
               </section>
+              <section className="space-y-4 border-t border-border-hairline pt-5">
+                <h3 className="text-sm font-medium">语音</h3>
+                {settings ? (
+                  <LaneSwitch
+                    settings={settings}
+                    field="tts_autoplay"
+                    title="自动朗读"
+                    label="新台词自动朗读"
+                    defaultOn={false}
+                    description="开启时，角色说完一句就用该角色的声音读出来；关闭时长按台词选「朗读」。先在「连接与模型」接好语音一路，并在角色页给角色配好声音。"
+                    onSaved={reload}
+                  />
+                ) : null}
+              </section>
             </div>
 
             <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>

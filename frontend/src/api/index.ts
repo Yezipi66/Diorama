@@ -185,6 +185,72 @@ export async function getCharacterAvatarSquare(characterId: string): Promise<str
  * 原图（`extensions.raw_ref`）的 data URL。裁剪器总是对它开：烤好的立绘/头像是
  * 派生品，不是重裁的合法来源。没有 raw ref 时返回 `null`。
  */
+// ── 语音一路 ──
+
+/** 一种语气下的读法（括号里出现任一关键词就用它）。字段与 `dio_tts::ToneVariant` 一致。 */
+export interface ToneVariantDto {
+  name: string;
+  keywords: string[];
+  voice?: string | null;
+  speed?: number | null;
+  instructions?: string | null;
+  extra?: Record<string, unknown>;
+}
+
+/** 角色音色。字段与 `dio_tts::VoiceProfile` 一致。 */
+export interface VoiceProfileDto {
+  voice: string;
+  model?: string | null;
+  speed?: number | null;
+  instructions?: string | null;
+  tone_as_instructions?: boolean;
+  extra?: Record<string, unknown>;
+  tones?: ToneVariantDto[];
+}
+
+export interface TtsStatusDto {
+  enabled: boolean;
+  autoplay: boolean;
+}
+
+export interface TtsSegmentDto {
+  text: string;
+  cue: string;
+}
+
+export interface TtsAudioDto {
+  data_url: string;
+  tone: string | null;
+  cached: boolean;
+}
+
+export async function ttsStatus(): Promise<TtsStatusDto> {
+  return invoke<TtsStatusDto>("tts_status");
+}
+
+export async function getCharacterVoice(characterId: string): Promise<VoiceProfileDto | null> {
+  return invoke<VoiceProfileDto | null>("get_character_voice", { characterId });
+}
+
+export async function saveCharacterVoice(characterId: string, profile: VoiceProfileDto | null): Promise<void> {
+  return invoke<void>("save_character_voice", { characterId, profile });
+}
+
+export async function ttsSegments(text: string): Promise<TtsSegmentDto[]> {
+  return invoke<TtsSegmentDto[]>("tts_segments", { text });
+}
+
+/** 合成一段。给 `profile` = 试听未保存的音色（不走缓存）。 */
+export async function ttsSpeak(
+  characterId: string,
+  text: string,
+  cue: string,
+  profile?: VoiceProfileDto,
+  callId?: string,
+): Promise<TtsAudioDto> {
+  return invoke<TtsAudioDto>("tts_speak", { characterId, text, cue, profile: profile ?? null, callId: callId ?? null });
+}
+
 export async function getCharacterPortraitRaw(characterId: string): Promise<string | null> {
   const url = await invoke<string>("get_character_portrait_raw", { characterId });
   return url === "" ? null : url;
@@ -1248,6 +1314,13 @@ export interface AppSettingsDto {
   portrait_kind: EndpointKind | "";
   portrait_api_key: string;
   portrait_key_set: boolean;
+  /** 语音一路（台词朗读）：地址、模型、超时由「连接与模型」写；格式与自动朗读在「通用」页。 */
+  tts_endpoint?: string;
+  tts_model?: string;
+  tts_timeout_secs?: number | null;
+  /** `response_format`；空 = wav。 */
+  tts_format?: string;
+  tts_autoplay?: boolean;
   // 超时（秒；null = 后端默认）
   chat_timeout_secs: number | null;
   write_timeout_secs: number | null;
@@ -1395,8 +1468,8 @@ export interface EndpointCardDto {
   models: string[];
 }
 
-/** 各路的机器名（五路文字 + 立绘），与后端 `Lane::parse` 认的词一致。 */
-export type LaneId = "chat" | "write" | "director" | "state" | "card" | "portrait";
+/** 各路的机器名（五路文字 + 立绘 + 语音），与后端 `Lane::parse` 认的词一致。 */
+export type LaneId = "chat" | "write" | "director" | "state" | "card" | "portrait" | "tts";
 
 /** 一路绑在哪条端点的哪个模型上。 */
 export interface LaneBindingDto {

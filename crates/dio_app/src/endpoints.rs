@@ -563,17 +563,21 @@ pub enum Lane {
     /// may point at a non-OpenAI endpoint (ComfyUI, SD WebUI), and the only one
     /// for which "unbound" is an everyday state — no image, card text intact.
     Portrait,
+    /// 语音：角色台词朗读（OpenAI 兼容 `/audio/speech`）。和立绘一样，没接是
+    /// 日常状态：不显示朗读按钮，别的照常。
+    Tts,
 }
 
 impl Lane {
     /// Every lane, in the order the settings page lists them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Chat,
         Self::Write,
         Self::Director,
         Self::State,
         Self::Card,
         Self::Portrait,
+        Self::Tts,
     ];
 
     /// The word `keys.toml` and the settings page use for this role.
@@ -586,6 +590,7 @@ impl Lane {
             Self::State => "state",
             Self::Card => "card",
             Self::Portrait => "portrait",
+            Self::Tts => "tts",
         }
     }
 
@@ -601,6 +606,7 @@ impl Lane {
             // The same key the pre-lane 角色卡 page wrote, on purpose: an
             // existing install keeps its ComfyUI URL without a migration step.
             Self::Portrait => "DIORAMA_PORTRAIT_ENDPOINT",
+            Self::Tts => "DIORAMA_TTS_ENDPOINT",
         }
     }
 
@@ -614,6 +620,7 @@ impl Lane {
             Self::State => "DIORAMA_STATE_MODEL",
             Self::Card => "DIORAMA_CARD_MODEL",
             Self::Portrait => "DIORAMA_PORTRAIT_MODEL",
+            Self::Tts => "DIORAMA_TTS_MODEL",
         }
     }
 
@@ -627,6 +634,7 @@ impl Lane {
             Self::State => "DIORAMA_STATE_TIMEOUT_SECS",
             Self::Card => "DIORAMA_CARD_TIMEOUT_SECS",
             Self::Portrait => "DIORAMA_PORTRAIT_TIMEOUT_SECS",
+            Self::Tts => "DIORAMA_TTS_TIMEOUT_SECS",
         }
     }
 
@@ -662,6 +670,8 @@ impl Lane {
     pub fn requires_model(self, kind: EndpointKind) -> bool {
         match self {
             Self::Portrait => kind == EndpointKind::OpenAi,
+            //  Aurivox 这类服务按 `voice` 选声音，模型名可以不填。
+            Self::Tts => false,
             _ => true,
         }
     }
@@ -1496,7 +1506,7 @@ mod tests {
         assert!(!Lane::Portrait.requires_model(EndpointKind::SdWebUi));
         assert!(Lane::Card.requires_model(EndpointKind::OpenAi));
         assert_eq!(Lane::parse("portrait"), Some(Lane::Portrait));
-        assert_eq!(Lane::ALL.len(), 6);
+        assert_eq!(Lane::ALL.len(), 7);
     }
 
     #[test]

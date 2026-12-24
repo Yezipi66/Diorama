@@ -1028,6 +1028,19 @@ pub struct AppSettings {
     pub portrait_api_key: String,
     #[serde(default)]
     pub portrait_key_set: bool,
+    /// 语音一路（台词朗读）。地址、模型、超时由「连接与模型」的语音一路投影
+    /// 写入；格式与自动朗读在「通用」页。`serde(default)`：老前端缺字段按空收。
+    #[serde(default)]
+    pub tts_endpoint: String,
+    #[serde(default)]
+    pub tts_model: String,
+    #[serde(default)]
+    pub tts_timeout_secs: Option<u64>,
+    /// `response_format`；空串 = `wav`。
+    #[serde(default)]
+    pub tts_format: String,
+    #[serde(default)]
+    pub tts_autoplay: bool,
     // Tool budget
     pub max_tool_iterations: u32,
     pub max_tool_calls_per_iteration: u32,
@@ -1193,6 +1206,11 @@ impl Default for AppSettings {
             portrait_workflow: String::new(),
             portrait_model: String::new(),
             portrait_timeout_secs: None,
+            tts_endpoint: String::new(),
+            tts_model: String::new(),
+            tts_timeout_secs: None,
+            tts_format: String::new(),
+            tts_autoplay: false,
             portrait_kind: String::new(),
             portrait_api_key: String::new(),
             portrait_key_set: false,
@@ -1395,6 +1413,9 @@ struct KeysToml {
     /// 没有这一行，缺字段不能让整份密钥读成空。
     #[serde(default)]
     portrait: Option<String>,
+    /// 语音（台词朗读）这一路。`serde(default)` 的理由与 `card` 相同。
+    #[serde(default)]
+    tts: Option<String>,
 }
 
 fn load_keys() -> Result<KeysToml, String> {
@@ -1458,6 +1479,9 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
     }
     if let Some(ref portrait) = keys.portrait {
         content.push_str(&format!("portrait = {:?}\n", portrait));
+    }
+    if let Some(ref tts) = keys.tts {
+        content.push_str(&format!("tts = {:?}\n", tts));
     }
 
     // 同目录下的临时文件，rename 才是原子的（跨文件系统会退化成拷贝）。
@@ -2170,6 +2194,12 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         portrait_workflow: get_env("DIORAMA_PORTRAIT_WORKFLOW"),
         portrait_model: get_env("DIORAMA_PORTRAIT_MODEL"),
         portrait_timeout_secs: parse_u64(&get_env("DIORAMA_PORTRAIT_TIMEOUT_SECS")),
+        tts_endpoint: get_env("DIORAMA_TTS_ENDPOINT"),
+        tts_model: get_env("DIORAMA_TTS_MODEL"),
+        tts_timeout_secs: parse_u64(&get_env("DIORAMA_TTS_TIMEOUT_SECS")),
+        tts_format: get_env("DIORAMA_TTS_FORMAT"),
+        tts_autoplay: get_env_opt("DIORAMA_TTS_AUTOPLAY")
+            .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
         portrait_kind,
         portrait_api_key: masked_key(keys.portrait.as_deref()),
         portrait_key_set: portrait_set,
@@ -2306,6 +2336,8 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         state: resolve_submitted_key(&settings.state_api_key, existing.state.as_deref()),
         card: resolve_submitted_key(&settings.card_api_key, existing.card.as_deref()),
         portrait: resolve_submitted_key(&settings.portrait_api_key, existing.portrait.as_deref()),
+        //  语音一路的密钥只由「连接与模型」写（端点带密钥），这里原样留下。
+        tts: existing.tts.clone(),
     };
     save_keys(&keys)?;
 
@@ -2441,6 +2473,16 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
             .map(|v| v.to_string())
             .unwrap_or_default()));
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_KIND", Some(&settings.portrait_kind));
+    collect_env_update(&mut updates, "DIORAMA_TTS_ENDPOINT", Some(&settings.tts_endpoint));
+    collect_env_update(&mut updates, "DIORAMA_TTS_MODEL", Some(&settings.tts_model));
+    collect_env_update(&mut updates,
+        "DIORAMA_TTS_TIMEOUT_SECS", Some(&settings
+            .tts_timeout_secs
+            .map(|v| v.to_string())
+            .unwrap_or_default()));
+    collect_env_update(&mut updates, "DIORAMA_TTS_FORMAT", Some(&settings.tts_format));
+    collect_env_update(&mut updates,
+        "DIORAMA_TTS_AUTOPLAY", Some(if settings.tts_autoplay { "true" } else { "false" }));
 
     // Tool budget
     collect_env_update(&mut updates,
@@ -2777,6 +2819,7 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
             dio_app::endpoints::Lane::State => "状态",
             dio_app::endpoints::Lane::Card => "角色卡",
             dio_app::endpoints::Lane::Portrait => "立绘",
+            dio_app::endpoints::Lane::Tts => "语音",
         };
         return Err(format!(
             "端点「{name}」不是 OpenAI 兼容服务，无法用于{label}一路。"
@@ -2848,6 +2891,7 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
             dio_app::endpoints::Lane::State => keys.state = credential,
             dio_app::endpoints::Lane::Card => keys.card = credential,
             dio_app::endpoints::Lane::Portrait => keys.portrait = credential,
+            dio_app::endpoints::Lane::Tts => keys.tts = credential,
         }
     }
     save_keys(&keys)
@@ -7450,6 +7494,127 @@ async fn get_character_portrait_raw(
     character_image_data_url(&cards_dir, &character_id, "raw_ref")
 }
 
+// ── 语音一路（台词朗读）──────────────────────────────────────────────
+//
+// 逻辑都在 `dio_tts`（切段、音色、请求体）和 `dio_app::tts_lane`（接口、缓存、
+// 音色文件）；这里只把它们接成命令。音色文件和立绘一样放在角色卡目录，
+// 开局前也能读写（没有会话时用默认卡片目录）。
+
+fn voice_cards_dir(state: &AppState) -> Result<PathBuf, String> {
+    match cards_dir_for(state) {
+        Ok(dir) => Ok(PathBuf::from(dir)),
+        Err(_) => default_cards_dir(),
+    }
+}
+
+#[derive(Serialize)]
+struct TtsStatusDto {
+    /// 语音一路接了地址。
+    enabled: bool,
+    /// 新台词自动朗读。
+    autoplay: bool,
+}
+
+/// 语音一路接没接、要不要自动朗读。界面据此决定显不显示朗读按钮。
+#[tauri::command]
+fn tts_status() -> TtsStatusDto {
+    let settings = dio_app::config::Settings::from_files();
+    TtsStatusDto {
+        enabled: dio_app::tts_lane::TtsLane::from_settings(&settings).is_some(),
+        autoplay: settings.tts_autoplay,
+    }
+}
+
+/// 读一个角色的音色；没配过是 `null`。
+#[tauri::command]
+fn get_character_voice(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+) -> Result<Option<dio_tts::VoiceProfile>, String> {
+    let _ = dio_core::session::CharacterId::try_new(&character_id).map_err(|e| e.to_string())?;
+    dio_app::tts_lane::load_voice(&voice_cards_dir(&state)?, &character_id)
+}
+
+/// 存一个角色的音色；`null` 或没有填声音就删掉。
+#[tauri::command]
+fn save_character_voice(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    profile: Option<dio_tts::VoiceProfile>,
+) -> Result<(), String> {
+    let _ = dio_core::session::CharacterId::try_new(&character_id).map_err(|e| e.to_string())?;
+    dio_app::tts_lane::save_voice(&voice_cards_dir(&state)?, &character_id, profile.as_ref())
+}
+
+#[derive(Serialize)]
+struct TtsSegmentDto {
+    text: String,
+    cue: String,
+}
+
+/// 一条台词里要读的几段（括号里的动作不读，只当语气）。
+#[tauri::command]
+fn tts_segments(text: String) -> Vec<TtsSegmentDto> {
+    dio_tts::segments(&text)
+        .into_iter()
+        .map(|s| TtsSegmentDto { text: s.text, cue: s.cue })
+        .collect()
+}
+
+#[derive(Serialize)]
+struct TtsAudioDto {
+    data_url: String,
+    /// 命中的语气变体名。
+    tone: Option<String>,
+    cached: bool,
+}
+
+/// 合成一段。`profile` 给了就是试听：用这份（还没存的）音色、不读也不写缓存；
+/// 没给就读这个角色存好的音色，走缓存。
+#[tauri::command]
+async fn tts_speak(
+    state: tauri::State<'_, AppState>,
+    character_id: String,
+    text: String,
+    cue: Option<String>,
+    profile: Option<dio_tts::VoiceProfile>,
+    call_id: Option<String>,
+) -> Result<TtsAudioDto, String> {
+    let _ = dio_core::session::CharacterId::try_new(&character_id).map_err(|e| e.to_string())?;
+    let cards_dir = voice_cards_dir(&state)?;
+    blocking_call(call_id, move || {
+        let settings = dio_app::config::Settings::from_files();
+        let lane = dio_app::tts_lane::TtsLane::from_settings(&settings)
+            .ok_or_else(|| "语音一路还没有接：在设置的「连接与模型」里给语音选一个端点。".to_string())?
+            .with_standard_key();
+        let cue = cue.unwrap_or_default();
+        let audio = match profile {
+            Some(preview) => {
+                if !preview.is_set() {
+                    return Err("还没有填声音（voice）。".to_string());
+                }
+                let req = lane.request(&preview, &text, &cue);
+                let bytes = lane.post(&req.body)?;
+                dio_app::tts_lane::Audio {
+                    bytes,
+                    mime: dio_app::tts_lane::mime_for(&lane.format).to_string(),
+                    cached: false,
+                    tone: req.tone,
+                }
+            }
+            None => {
+                let stored = dio_app::tts_lane::load_voice(&cards_dir, &character_id)?
+                    .filter(dio_tts::VoiceProfile::is_set)
+                    .ok_or_else(|| "这个角色还没有配声音：在角色页的「语音」里设置。".to_string())?;
+                let cache = dio_core::paths::cache_dir().ok();
+                lane.speak(&stored, &text, &cue, cache.as_deref())?
+            }
+        };
+        Ok(TtsAudioDto { data_url: audio.data_url(), tone: audio.tone, cached: audio.cached })
+    })
+    .await
+}
+
 /// 把一个角色的原图 / 立绘 / 方形头像落进角色卡目录，并让卡片的
 /// `extensions.raw_ref` / `profile_image_ref` / `avatar_ref` 指向它们。
 ///
@@ -11912,6 +12077,11 @@ pub fn run() {
             get_character_expressions,
             save_character_expressions,
             get_character_portrait_raw,
+            tts_status,
+            get_character_voice,
+            save_character_voice,
+            tts_segments,
+            tts_speak,
             save_character_portrait,
             list_character_portrait_versions,
             delete_character_portrait_version,
@@ -13479,6 +13649,7 @@ mod key_file_tests {
             state: None,
             card: None,
             portrait: None,
+            tts: None,
         }
     }
 
@@ -13630,6 +13801,7 @@ mod settings_secret_tests {
             state: Some("sk-state-真实的假密钥-0004".to_string()),
             card: Some("sk-card-真实的假密钥-0005".to_string()),
             portrait: Some("sk-portrait-真实的假密钥-0006".to_string()),
+            tts: Some("sk-tts-真实的假密钥-0007".to_string()),
         };
         save_keys_to(&path, &keys).expect("写入临时 keys.toml");
         path

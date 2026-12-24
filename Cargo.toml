@@ -10,6 +10,7 @@ members = [
     "crates/dio_store",
     "crates/dio_retrieval",
     "crates/dio_llm",
+    "crates/dio_tts",
     "crates/dio_app",
     "crates/dio_cli",
     "crates/dio_bg_queue",
@@ -44,6 +45,7 @@ unicode-general-category = "0.6"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 dio_core = { path = "crates/dio_core" }
 dio_lorebook = { path = "crates/dio_lorebook" }
+dio_tts = { path = "crates/dio_tts" }
 # B6c2-beta Persistence Slice 2B: `dio_store` implements the frozen
 # `SemanticMappingStore` contract that is *defined* in `dio_retrieval`.
 # The approved production direction is therefore
