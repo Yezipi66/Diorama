@@ -45,7 +45,11 @@ interface Job {
   speaker: string;
 }
 
-export function useTtsPlayer(onError: (message: string) => void): TtsPlayer {
+export function useTtsPlayer(
+  onError: (message: string) => void,
+  /** 读出来了但有话要说（换过的声音没读出来、改用了默认）。 */
+  onNotice?: (message: string) => void,
+): TtsPlayer {
   const [status, setStatus] = useState<TtsStatusDto | null>(null);
   const [playing, setPlaying] = useState<TtsPlaying | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -54,6 +58,10 @@ export function useTtsPlayer(onError: (message: string) => void): TtsPlayer {
   const generationRef = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onNoticeRef = useRef(onNotice);
+  onNoticeRef.current = onNotice;
+  //  同一份没做的声音一次朗读里只提示一次，不然一条台词几段就弹几回。
+  const noticedRef = useRef(new Set<string>());
 
   const refreshStatus = useCallback(() => {
     ttsStatus()
@@ -106,6 +114,10 @@ export function useTtsPlayer(onError: (message: string) => void): TtsPlayer {
         const audio = await next;
         if (generation !== generationRef.current) return;
         if (i + 1 < segments.length) next = fetchAt(i + 1);
+        if (audio.fallback && !noticedRef.current.has(audio.fallback)) {
+          noticedRef.current.add(audio.fallback);
+          onNoticeRef.current?.(audio.fallback);
+        }
         setPlaying({ messageId: message.id, speaker, loading: false });
         await playUrl(audio.data_url, generation);
         if (generation !== generationRef.current) return;

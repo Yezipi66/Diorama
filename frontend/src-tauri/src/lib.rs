@@ -7566,22 +7566,45 @@ struct TtsAudioDto {
     data_url: String,
     /// 命中的语气变体名。
     tone: Option<String>,
+    /// 用上的情绪标签。
+    emotion: Option<String>,
+    /// 换过的声音没读出来、退回默认时的说明。
+    fallback: Option<String>,
     cached: bool,
 }
 
 /// 合成一段。`profile` 给了就是试听：用这份（还没存的）音色、不读也不写缓存；
 /// 没给就读这个角色存好的音色，走缓存。
+///
+/// `emotional_state` 给了就按它选情绪那一行（试听用）；没给就读这个角色在
+/// 当前世界里的情绪，和头像的表情同一个来源。没开局就是没有情绪。
 #[tauri::command]
 async fn tts_speak(
     state: tauri::State<'_, AppState>,
     character_id: String,
     text: String,
     cue: Option<String>,
+    emotional_state: Option<String>,
     profile: Option<dio_tts::VoiceProfile>,
     call_id: Option<String>,
 ) -> Result<TtsAudioDto, String> {
     let _ = dio_core::session::CharacterId::try_new(&character_id).map_err(|e| e.to_string())?;
     let cards_dir = voice_cards_dir(&state)?;
+    let raw_emotion = match emotional_state {
+        Some(value) => value,
+        None => match (session_for(&state), read_store_for(&state)) {
+            (Ok(session), Ok((repo, _))) => repo
+                .load_emotional_state(
+                    &dio_core::session::SessionId::new(session),
+                    &dio_core::session::CharacterId::new(&character_id),
+                )
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            _ => String::new(),
+        },
+    };
+    let emotion = dio_core::expression::parse_emotional_state(&raw_emotion).as_str().to_string();
     blocking_call(call_id, move || {
         let settings = dio_app::config::Settings::from_files();
         let lane = dio_app::tts_lane::TtsLane::from_settings(&settings)
@@ -7593,13 +7616,15 @@ async fn tts_speak(
                 if !preview.is_set() {
                     return Err("还没有填声音（voice）。".to_string());
                 }
-                let req = lane.request(&preview, &text, &cue);
+                let req = lane.request_for(&preview, &text, &cue, Some(&emotion));
                 let bytes = lane.post(&req.body)?;
                 dio_app::tts_lane::Audio {
                     bytes,
                     mime: dio_app::tts_lane::mime_for(&lane.format).to_string(),
                     cached: false,
                     tone: req.tone,
+                    emotion: req.emotion,
+                    fallback: None,
                 }
             }
             None => {
@@ -7607,10 +7632,16 @@ async fn tts_speak(
                     .filter(dio_tts::VoiceProfile::is_set)
                     .ok_or_else(|| "这个角色还没有配声音：在角色页的「语音」里设置。".to_string())?;
                 let cache = dio_core::paths::cache_dir().ok();
-                lane.speak(&stored, &text, &cue, cache.as_deref())?
+                lane.speak_as(&stored, &text, &cue, Some(&emotion), cache.as_deref())?
             }
         };
-        Ok(TtsAudioDto { data_url: audio.data_url(), tone: audio.tone, cached: audio.cached })
+        Ok(TtsAudioDto {
+            data_url: audio.data_url(),
+            tone: audio.tone,
+            emotion: audio.emotion,
+            fallback: audio.fallback,
+            cached: audio.cached,
+        })
     })
     .await
 }

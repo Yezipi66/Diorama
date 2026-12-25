@@ -18,6 +18,12 @@
 //! 同一句话同一副嗓子第二次点播放不再请求；改了音色、语速或任何透传参数，
 //! 键就变了。缓存目录是可丢的：删掉只是下次重新合成。
 //!
+//! # 换过的声音读不出来就退回默认
+//!
+//! 情绪表或语气变体换了 `voice`，那份声音在服务那边可能还没做（Aurivox 回
+//! 404 未知配方）。这时用默认读法再请求一次，并把原因带回界面；默认读法本身
+//! 失败才算失败。不认任何一家的错误码：换过声音的请求失败一律退一次。
+//!
 //! # 没接不是错
 //!
 //! `DIORAMA_TTS_ENDPOINT` 没设时 [`TtsLane::from_settings`] 返回 `None`，界面
@@ -104,6 +110,10 @@ pub struct Audio {
     pub cached: bool,
     /// 命中的语气变体名。
     pub tone: Option<String>,
+    /// 用上的情绪标签。
+    pub emotion: Option<String>,
+    /// 换过的声音没读出来、退回默认读法时，原来那份声音和失败原因。
+    pub fallback: Option<String>,
 }
 
 impl Audio {
@@ -168,7 +178,19 @@ impl TtsLane {
     /// 这一句用这副嗓子读出来的请求体。
     #[must_use]
     pub fn request(&self, profile: &VoiceProfile, text: &str, cue: &str) -> dio_tts::SpeechRequest {
-        dio_tts::build(profile, text, cue, self.model.as_deref(), &self.format)
+        self.request_for(profile, text, cue, None)
+    }
+
+    /// 同 [`TtsLane::request`]，再按情绪标签选读法。
+    #[must_use]
+    pub fn request_for(
+        &self,
+        profile: &VoiceProfile,
+        text: &str,
+        cue: &str,
+        emotion: Option<&str>,
+    ) -> dio_tts::SpeechRequest {
+        dio_tts::build_for(profile, text, cue, emotion, self.model.as_deref(), &self.format)
     }
 
     /// 缓存文件路径。
@@ -199,13 +221,55 @@ impl TtsLane {
         cue: &str,
         cache_dir: Option<&Path>,
     ) -> Result<Audio, String> {
-        let req = self.request(profile, text, cue);
+        self.speak_as(profile, text, cue, None, cache_dir)
+    }
+
+    /// 同 [`TtsLane::speak`]，按情绪标签选读法；换过的声音失败时退回默认读一次。
+    ///
+    /// # Errors
+    ///
+    /// 默认读法也失败。
+    pub fn speak_as(
+        &self,
+        profile: &VoiceProfile,
+        text: &str,
+        cue: &str,
+        emotion: Option<&str>,
+        cache_dir: Option<&Path>,
+    ) -> Result<Audio, String> {
+        let req = self.request_for(profile, text, cue, emotion);
+        match self.fetch(&req, cache_dir) {
+            Ok(audio) => Ok(audio),
+            Err(err) => {
+                let plain = profile.plain();
+                let base = self.request(&plain, text, "");
+                //  声音没换过：失败与哪份声音无关（连不上、超时），再请求一次只是多等。
+                if base.body.get("voice") == req.body.get("voice") {
+                    return Err(err);
+                }
+                let tried = req.body.get("voice").and_then(|v| v.as_str()).unwrap_or_default();
+                let mut audio = self.fetch(&base, cache_dir)?;
+                audio.fallback = Some(format!("「{tried}」没读出来，改用默认声音：{err}"));
+                Ok(audio)
+            }
+        }
+    }
+
+    fn fetch(&self, req: &dio_tts::SpeechRequest, cache_dir: Option<&Path>) -> Result<Audio, String> {
         let mime = mime_for(&self.format).to_owned();
         let cache = cache_dir.map(|d| self.cache_file(d, &req.body));
+        let done = |bytes, cached| Audio {
+            bytes,
+            mime: mime.clone(),
+            cached,
+            tone: req.tone.clone(),
+            emotion: req.emotion.clone(),
+            fallback: None,
+        };
         if let Some(path) = &cache {
             if let Ok(bytes) = std::fs::read(path) {
                 if !bytes.is_empty() {
-                    return Ok(Audio { bytes, mime, cached: true, tone: req.tone });
+                    return Ok(done(bytes, true));
                 }
             }
         }
@@ -216,7 +280,7 @@ impl TtsLane {
             }
             let _ = std::fs::write(path, &bytes);
         }
-        Ok(Audio { bytes, mime, cached: false, tone: req.tone })
+        Ok(done(bytes, false))
     }
 
     /// 发一次请求，不碰缓存。试听用这一条：作者点「试听」就是想听现在的效果。
@@ -303,5 +367,25 @@ mod tests {
         assert_ne!(fa, fb);
         assert_eq!(fa.extension().unwrap(), "ogg");
         assert!(fa.starts_with("/c/tts"));
+    }
+
+    #[test]
+    fn the_emotion_picks_the_voice_in_the_request() {
+        let lane = TtsLane {
+            endpoint: "http://h/v1".into(),
+            model: None,
+            format: "wav".into(),
+            timeout: DEFAULT_TIMEOUT,
+            key: None,
+        };
+        let mut p = VoiceProfile { voice: "mikael/neutral".into(), ..Default::default() };
+        p.emotions.insert(
+            "anger".into(),
+            dio_tts::EmotionReading { voice: Some("mikael/anger".into()), ..Default::default() },
+        );
+        let req = lane.request_for(&p, "走。", "", Some("anger"));
+        assert_eq!(req.body["voice"], "mikael/anger");
+        assert_eq!(req.emotion.as_deref(), Some("anger"));
+        assert_eq!(lane.request_for(&p, "走。", "", Some("fear")).body["voice"], "mikael/neutral");
     }
 }

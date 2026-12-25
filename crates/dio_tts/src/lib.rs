@@ -19,6 +19,6 @@ pub mod profile;
 pub mod request;
 pub mod script;
 
-pub use profile::{ToneVariant, VoiceProfile};
-pub use request::{build, cache_key, SpeechRequest};
+pub use profile::{EmotionReading, ToneVariant, VoiceProfile};
+pub use request::{build, build_for, cache_key, SpeechRequest};
 pub use script::{segments, Segment};

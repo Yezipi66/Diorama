@@ -12,6 +12,8 @@ pub struct SpeechRequest {
     pub body: Value,
     /// 命中的语气变体名（界面显示用，不发出去）。
     pub tone: Option<String>,
+    /// 用上的情绪标签（界面显示用，不发出去）。
+    pub emotion: Option<String>,
 }
 
 /// 用 `profile` 读 `text`，语气提示是 `cue`。
@@ -30,7 +32,20 @@ pub fn build(
     lane_model: Option<&str>,
     format: &str,
 ) -> SpeechRequest {
-    let reading = profile.reading(cue);
+    build_for(profile, text, cue, None, lane_model, format)
+}
+
+/// 同 [`build`]，再按情绪标签 `emotion` 选读法（见 [`VoiceProfile::reading_for`]）。
+#[must_use]
+pub fn build_for(
+    profile: &VoiceProfile,
+    text: &str,
+    cue: &str,
+    emotion: Option<&str>,
+    lane_model: Option<&str>,
+    format: &str,
+) -> SpeechRequest {
+    let reading = profile.reading_for(cue, emotion);
     let mut body: Map<String, Value> = reading.extra.clone();
     let model = reading
         .model
@@ -52,7 +67,7 @@ pub fn build(
     if let Some(i) = reading.instructions {
         body.insert("instructions".into(), Value::String(i));
     }
-    SpeechRequest { body: Value::Object(body), tone: reading.tone }
+    SpeechRequest { body: Value::Object(body), tone: reading.tone, emotion: reading.emotion }
 }
 
 /// 缓存键：接口地址加请求体的 sha256（十六进制）。

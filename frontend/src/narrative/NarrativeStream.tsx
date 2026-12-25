@@ -86,7 +86,10 @@ export function NarrativeStream({
   const userEntry = Object.entries(roster).find(([id]) => id.startsWith("user_")) ?? null;
   const stream = useNarrativeStream(sessionId, running, roster, onSessionLost);
   //  台词朗读。错误只弹一条提示，不打断对话。
-  const tts = useTtsPlayer((message) => toast.error(message));
+  const tts = useTtsPlayer(
+    (message) => toast.error(message),
+    (message) => toast.message(message),
+  );
   //  自动朗读按 turn 记，同一句的流式气泡与落库事件只读一次。
   const autoReadRef = useRef<Set<string>>(new Set());
   const worldNotes = useWorldNotes();

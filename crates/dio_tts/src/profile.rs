@@ -8,13 +8,22 @@
 //! （Aurivox 的「音色/配方」）；支持指令的模型靠 `instructions`。两种都只是
 //! 字段，这一层不分家。
 //!
-//! 以后有了逐句的情绪判定（#83 的标签），标签也只是又一种关键词来源，不用改
-//! 这里的结构。
+//! # 情绪表
+//!
+//! 角色自己报的情绪（`set_own_emotional_state` 的标签，28 个之一）是第二个
+//! 来源，逐轮而不是逐句。每个标签可以对应一份读法：零样本引擎上就是一份
+//! 参考音频（Aurivox 的一份配方，`voice` 写「角色/配方名」）。表里没有的
+//! 标签用默认读法，所以默认读法就是 neutral，一行不填也照常读。
+//!
+//! 叠的顺序：默认 → 情绪 → 括号语气。括号是逐句写在台词前的，比逐轮的情绪
+//! 更贴这一句，所以最后盖。
 //!
 //! # 第一个命中的变体生效
 //!
 //! 和作者排的顺序一致：一句话同时带「冷笑」和「轻声」时，排在前面的那个
 //! 变体赢。按命中数打分会让结果随措辞里同义词的多少漂移。
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -46,6 +55,32 @@ pub struct VoiceProfile {
     /// 语气变体，按作者排的顺序匹配。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tones: Vec<ToneVariant>,
+    /// 情绪标签（小写英文，如 `anger`）→ 这种情绪下的读法。没有的标签用默认。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub emotions: BTreeMap<String, EmotionReading>,
+}
+
+/// 一种情绪下的读法；没写的字段沿用默认。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EmotionReading {
+    /// 换成的 `voice`（Aurivox：「角色/配方名」）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extra: Map<String, Value>,
+}
+
+impl EmotionReading {
+    fn is_empty(&self) -> bool {
+        non_empty(self.voice.as_deref()).is_none()
+            && self.speed.is_none()
+            && non_empty(self.instructions.as_deref()).is_none()
+            && self.extra.is_empty()
+    }
 }
 
 /// 一种语气下的读法。
@@ -79,6 +114,30 @@ pub struct Reading {
     pub extra: Map<String, Value>,
     /// 命中的变体名；没有命中是 `None`。
     pub tone: Option<String>,
+    /// 用上的情绪标签；表里没有这一行（或这一行是空的）是 `None`。
+    pub emotion: Option<String>,
+}
+
+/// 盖一层：写了的字段换掉，没写的留着。
+fn overlay(
+    r: &mut Reading,
+    voice: Option<&str>,
+    speed: Option<f64>,
+    instructions: Option<&str>,
+    extra: &Map<String, Value>,
+) {
+    if let Some(v) = non_empty(voice) {
+        r.voice = v;
+    }
+    if speed.is_some() {
+        r.speed = speed;
+    }
+    if let Some(i) = non_empty(instructions) {
+        r.instructions = Some(i);
+    }
+    for (k, v) in extra {
+        r.extra.insert(k.clone(), v.clone());
+    }
 }
 
 impl VoiceProfile {
@@ -88,43 +147,54 @@ impl VoiceProfile {
         !self.voice.trim().is_empty()
     }
 
-    /// 按括号里的语气 `cue` 算出这一句的读法。
+    /// 按括号里的语气 `cue` 算出这一句的读法（不看情绪）。
     #[must_use]
     pub fn reading(&self, cue: &str) -> Reading {
-        let hit = self.tones.iter().find(|t| t.matches(cue));
-        let mut extra = self.extra.clone();
-        let mut voice = self.voice.trim().to_owned();
-        let mut speed = self.speed;
-        let mut instructions = non_empty(self.instructions.as_deref());
-        if let Some(t) = hit {
-            if let Some(v) = non_empty(t.voice.as_deref()) {
-                voice = v;
-            }
-            if t.speed.is_some() {
-                speed = t.speed;
-            }
-            if let Some(i) = non_empty(t.instructions.as_deref()) {
-                instructions = Some(i);
-            }
-            for (k, v) in &t.extra {
-                extra.insert(k.clone(), v.clone());
-            }
+        self.reading_for(cue, None)
+    }
+
+    /// 按情绪标签 `emotion` 和括号语气 `cue` 算出这一句的读法。
+    ///
+    /// 标签按小写比对；表里没有就当没有情绪。
+    #[must_use]
+    pub fn reading_for(&self, cue: &str, emotion: Option<&str>) -> Reading {
+        let mut r = Reading {
+            voice: self.voice.trim().to_owned(),
+            model: non_empty(self.model.as_deref()),
+            speed: self.speed,
+            instructions: non_empty(self.instructions.as_deref()),
+            extra: self.extra.clone(),
+            tone: None,
+            emotion: None,
+        };
+        let label = emotion.map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty());
+        if let Some((label, e)) = label
+            .as_deref()
+            .and_then(|l| self.emotions.get(l).map(|e| (l, e)))
+            .filter(|(_, e)| !e.is_empty())
+        {
+            overlay(&mut r, e.voice.as_deref(), e.speed, e.instructions.as_deref(), &e.extra);
+            r.emotion = Some(label.to_owned());
+        }
+        if let Some(t) = self.tones.iter().find(|t| t.matches(cue)) {
+            overlay(&mut r, t.voice.as_deref(), t.speed, t.instructions.as_deref(), &t.extra);
+            r.tone = Some(t.name.clone());
         }
         let cue = cue.trim();
         if self.tone_as_instructions && !cue.is_empty() {
-            instructions = Some(match instructions {
+            r.instructions = Some(match r.instructions {
                 Some(base) => format!("{base}\n此刻的语气：{cue}"),
                 None => format!("此刻的语气：{cue}"),
             });
         }
-        Reading {
-            voice,
-            model: non_empty(self.model.as_deref()),
-            speed,
-            instructions,
-            extra,
-            tone: hit.map(|t| t.name.clone()),
-        }
+        r
+    }
+
+    /// 只剩默认读法的一份：情绪表和语气变体都拿掉。换过的声音合成失败
+    /// （比如那份配方还没做）时用它再读一次。
+    #[must_use]
+    pub fn plain(&self) -> Self {
+        Self { tones: Vec::new(), emotions: BTreeMap::new(), ..self.clone() }
     }
 }
 
@@ -193,6 +263,54 @@ mod tests {
             p.reading("声音很轻").instructions.as_deref(),
             Some("年轻女性，温柔\n此刻的语气：声音很轻")
         );
+    }
+
+    fn with_emotions() -> VoiceProfile {
+        let mut p = profile();
+        p.emotions = serde_json::from_value(json!({
+            "anger": {"voice": "米迦勒/anger"},
+            "sadness": {"speed": 0.8},
+            "joy": {}
+        }))
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn an_emotion_row_overrides_the_default() {
+        let r = with_emotions().reading_for("", Some("Anger"));
+        assert_eq!(r.voice, "米迦勒/anger");
+        assert_eq!(r.emotion.as_deref(), Some("anger"));
+        let r = with_emotions().reading_for("", Some("sadness"));
+        assert_eq!(r.voice, "米迦勒/平静");
+        assert_eq!(r.speed, Some(0.8));
+    }
+
+    #[test]
+    fn a_missing_or_empty_emotion_row_reads_with_the_default() {
+        for label in [Some("fear"), Some("joy"), Some(" "), None] {
+            let r = with_emotions().reading_for("", label);
+            assert_eq!(r.voice, "米迦勒/平静", "{label:?}");
+            assert_eq!(r.emotion, None, "{label:?}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_tone_beats_the_emotion() {
+        let r = with_emotions().reading_for("声音很轻", Some("anger"));
+        assert_eq!(r.voice, "米迦勒/anger");
+        assert_eq!(r.speed, Some(0.9));
+        assert_eq!(r.tone.as_deref(), Some("耳语"));
+        let r = with_emotions().reading_for("冷笑", Some("sadness"));
+        assert_eq!(r.voice, "米迦勒/怒");
+        assert_eq!(r.speed, Some(0.8));
+    }
+
+    #[test]
+    fn plain_drops_emotions_and_tones() {
+        let p = with_emotions().plain();
+        assert!(p.emotions.is_empty() && p.tones.is_empty());
+        assert_eq!(p.reading_for("冷笑", Some("anger")).voice, "米迦勒/平静");
     }
 
     #[test]

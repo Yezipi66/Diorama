@@ -64,3 +64,38 @@ fn a_line_is_read_segment_by_segment_with_the_tone_variant_and_cached() {
         assert_eq!(again.bytes, audio.bytes);
     }
 }
+
+#[test]
+fn the_emotion_picks_its_voice_and_a_missing_one_falls_back_to_the_default() {
+    let Ok(endpoint) = std::env::var("DIORAMA_TTS_LIVE_ENDPOINT") else {
+        eprintln!("skip: DIORAMA_TTS_LIVE_ENDPOINT unset");
+        return;
+    };
+    let voice_a = std::env::var("DIORAMA_TTS_LIVE_VOICE_A").unwrap_or_else(|_| "a".into());
+    let voice_b = std::env::var("DIORAMA_TTS_LIVE_VOICE_B").unwrap_or_else(|_| "b".into());
+    let settings = dio_app::config::Settings {
+        tts_endpoint: Some(endpoint),
+        ..dio_app::config::Settings::default()
+    };
+    let lane = TtsLane::from_settings(&settings).expect("lane");
+    let profile: VoiceProfile = serde_json::from_value(json!({
+        "voice": voice_a,
+        "emotions": {
+            "anger": {"voice": voice_b},
+            "fear": {"voice": "no-such-voice/fear"}
+        }
+    }))
+    .unwrap();
+
+    let t = Instant::now();
+    let angry = lane.speak_as(&profile, "走吧。", "", Some("anger"), None).expect("anger");
+    eprintln!("anger: emotion={:?} {:.1}s", angry.emotion, t.elapsed().as_secs_f32());
+    assert_eq!(angry.emotion.as_deref(), Some("anger"));
+    assert_eq!(angry.fallback, None);
+
+    let t = Instant::now();
+    let scared = lane.speak_as(&profile, "走吧。", "", Some("fear"), None).expect("falls back");
+    eprintln!("fear: fallback={:?} {:.1}s", scared.fallback, t.elapsed().as_secs_f32());
+    assert!(scared.fallback.as_deref().is_some_and(|f| f.contains("no-such-voice/fear")));
+    assert_eq!(&scared.bytes[..4], b"RIFF");
+}

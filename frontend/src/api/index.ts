@@ -197,6 +197,14 @@ export interface ToneVariantDto {
   extra?: Record<string, unknown>;
 }
 
+/** 一种情绪下的读法。字段与 `dio_tts::EmotionReading` 一致。 */
+export interface EmotionReadingDto {
+  voice?: string | null;
+  speed?: number | null;
+  instructions?: string | null;
+  extra?: Record<string, unknown>;
+}
+
 /** 角色音色。字段与 `dio_tts::VoiceProfile` 一致。 */
 export interface VoiceProfileDto {
   voice: string;
@@ -206,6 +214,8 @@ export interface VoiceProfileDto {
   tone_as_instructions?: boolean;
   extra?: Record<string, unknown>;
   tones?: ToneVariantDto[];
+  /** 情绪标签（小写英文）→ 读法；没有的标签用默认。 */
+  emotions?: Record<string, EmotionReadingDto>;
 }
 
 export interface TtsStatusDto {
@@ -221,6 +231,10 @@ export interface TtsSegmentDto {
 export interface TtsAudioDto {
   data_url: string;
   tone: string | null;
+  /** 用上的情绪标签。 */
+  emotion: string | null;
+  /** 换过的声音没读出来、退回默认时的说明。 */
+  fallback: string | null;
   cached: boolean;
 }
 
@@ -240,15 +254,24 @@ export async function ttsSegments(text: string): Promise<TtsSegmentDto[]> {
   return invoke<TtsSegmentDto[]>("tts_segments", { text });
 }
 
-/** 合成一段。给 `profile` = 试听未保存的音色（不走缓存）。 */
+/**
+ * 合成一段。给 `profile` = 试听未保存的音色（不走缓存）。`emotionalState` 不给时
+ * 后端读这个角色在当前世界里的情绪。
+ */
 export async function ttsSpeak(
   characterId: string,
   text: string,
   cue: string,
-  profile?: VoiceProfileDto,
-  callId?: string,
+  options: { profile?: VoiceProfileDto; emotionalState?: string; callId?: string } = {},
 ): Promise<TtsAudioDto> {
-  return invoke<TtsAudioDto>("tts_speak", { characterId, text, cue, profile: profile ?? null, callId: callId ?? null });
+  return invoke<TtsAudioDto>("tts_speak", {
+    characterId,
+    text,
+    cue,
+    emotionalState: options.emotionalState ?? null,
+    profile: options.profile ?? null,
+    callId: options.callId ?? null,
+  });
 }
 
 export async function getCharacterPortraitRaw(characterId: string): Promise<string | null> {

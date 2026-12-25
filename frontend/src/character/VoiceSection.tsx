@@ -5,14 +5,20 @@
  * 声音、模型、语速、读法说明，加一格原样透传的 JSON（Aurivox 的 `language`、
  * `engine_params` 之类放那里）。语气变体按括号里的关键词认，第一个命中的生效。
  *
+ * 情绪表：角色报的情绪标签（28 个，和表情同一套）各自换一种读法，零样本引擎
+ * 上就是换一份参考音频（Aurivox 的一份配方）。空着的行用默认声音，所以默认声音
+ * 就算「平静」。常用的几种先摆出来，其余收在「全部情绪」里。
+ *
  * 音色存在卡片旁边的文件里，不进角色卡版本历史；保存即生效，不用重进世界。
  */
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { STANDARD_EXPRESSIONS } from "./expressions";
 import {
   getCharacterVoice,
+  type EmotionReadingDto,
   saveCharacterVoice,
   ttsSpeak,
   type ToneVariantDto,
@@ -27,6 +33,23 @@ interface ToneDraft {
   instructions: string;
 }
 
+interface EmotionDraft {
+  voice: string;
+  speed: string;
+}
+
+/** 默认摆出来的情绪：最常见、最容易听出差别的几种。平静就是默认声音，不单列。 */
+export const COMMON_EMOTIONS = [
+  "joy",
+  "sadness",
+  "anger",
+  "fear",
+  "surprise",
+  "embarrassment",
+  "nervousness",
+  "disgust",
+] as const;
+
 interface Draft {
   voice: string;
   model: string;
@@ -35,6 +58,7 @@ interface Draft {
   toneAsInstructions: boolean;
   extra: string;
   tones: ToneDraft[];
+  emotions: Record<string, EmotionDraft>;
 }
 
 const EMPTY: Draft = {
@@ -45,6 +69,7 @@ const EMPTY: Draft = {
   toneAsInstructions: false,
   extra: "",
   tones: [],
+  emotions: {},
 };
 
 const PREVIEW_DEFAULT = "初次见面。今天的风有点大，进屋坐坐。";
@@ -65,7 +90,26 @@ function toDraft(p: VoiceProfileDto | null): Draft {
       speed: t.speed != null ? String(t.speed) : "",
       instructions: t.instructions ?? "",
     })),
+    emotions: Object.fromEntries(
+      Object.entries(p.emotions ?? {}).map(([label, e]) => [
+        label,
+        { voice: e.voice ?? "", speed: e.speed != null ? String(e.speed) : "" },
+      ]),
+    ),
   };
+}
+
+/** 按默认声音的「角色/」前缀，把空着的常用情绪行填成「角色/标签」。默认声音没有斜杠时不填。 */
+export function fillEmotionsByLabel(d: Draft, labels: ReadonlyArray<string>): Draft {
+  const slash = d.voice.trim().indexOf("/");
+  if (slash <= 0) return d;
+  const role = d.voice.trim().slice(0, slash);
+  const emotions = { ...d.emotions };
+  for (const label of labels) {
+    const row = emotions[label] ?? { voice: "", speed: "" };
+    if (!row.voice.trim()) emotions[label] = { ...row, voice: `${role}/${label}` };
+  }
+  return { ...d, emotions };
 }
 
 /** 草稿转成请求里的音色；格式不对时返回错误说明。 */
@@ -107,6 +151,14 @@ export function fromDraft(d: Draft): { profile: VoiceProfileDto } | { error: str
       instructions: t.instructions.trim() || null,
     });
   }
+  const emotions: Record<string, EmotionReadingDto> = {};
+  for (const [label, e] of Object.entries(d.emotions)) {
+    const voice = e.voice.trim();
+    const s = num(e.speed, `情绪「${label}」的语速`);
+    if (typeof s === "string") return { error: s };
+    if (!voice && s == null) continue;
+    emotions[label] = { voice: voice || null, speed: s };
+  }
   return {
     profile: {
       voice: d.voice.trim(),
@@ -116,6 +168,7 @@ export function fromDraft(d: Draft): { profile: VoiceProfileDto } | { error: str
       tone_as_instructions: d.toneAsInstructions,
       extra,
       tones,
+      emotions,
     },
   };
 }
@@ -127,6 +180,8 @@ export function VoiceSection({ characterId }: { characterId: string }) {
   const [saving, setSaving] = useState(false);
   const [previewText, setPreviewText] = useState(PREVIEW_DEFAULT);
   const [previewCue, setPreviewCue] = useState("");
+  const [previewEmotion, setPreviewEmotion] = useState("neutral");
+  const [allEmotions, setAllEmotions] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -148,7 +203,20 @@ export function VoiceSection({ characterId }: { characterId: string }) {
   }, [characterId]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  //  常用的几种之外，已经填过的情绪也摆出来，免得收起后看不到自己配过的。
+  const shownEmotions: string[] = allEmotions
+    ? STANDARD_EXPRESSIONS.map((x) => x.label).filter((l) => l !== "neutral")
+    : STANDARD_EXPRESSIONS.map((x) => x.label).filter(
+        (l) =>
+          (COMMON_EMOTIONS as ReadonlyArray<string>).includes(l) ||
+          (l !== "neutral" && !!draft.emotions[l]?.voice.trim()),
+      );
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  const setEmotion = (label: string, patch: Partial<EmotionDraft>) =>
+    setDraft((d) => ({
+      ...d,
+      emotions: { ...d.emotions, [label]: { ...(d.emotions[label] ?? { voice: "", speed: "" }), ...patch } },
+    }));
   const setTone = (i: number, patch: Partial<ToneDraft>) =>
     setDraft((d) => ({ ...d, tones: d.tones.map((t, j) => (j === i ? { ...t, ...patch } : t)) }));
 
@@ -182,12 +250,19 @@ export function VoiceSection({ characterId }: { characterId: string }) {
     }
     setPreviewing(true);
     try {
-      const audio = await ttsSpeak(characterId, previewText, previewCue, built.profile);
+      const audio = await ttsSpeak(characterId, previewText, previewCue, {
+        profile: built.profile,
+        emotionalState: previewEmotion,
+      });
       const el = audioRef.current ?? new Audio();
       audioRef.current = el;
       el.src = audio.data_url;
       await el.play();
-      if (audio.tone) toast.message(`用了语气「${audio.tone}」的读法。`);
+      const used = [
+        audio.emotion ? `情绪「${emotionName(audio.emotion)}」` : "",
+        audio.tone ? `语气「${audio.tone}」` : "",
+      ].filter(Boolean);
+      if (used.length > 0) toast.message(`用了${used.join("和")}的读法。`);
     } catch (e) {
       toast.error(`试听失败：${String(e)}`);
     } finally {
@@ -343,17 +418,81 @@ export function VoiceSection({ characterId }: { characterId: string }) {
         </div>
       )}
 
+      <div className="mt-3 mb-2 flex items-center justify-between">
+        <span className="text-micro font-semibold tracking-wider text-subtle-foreground">情绪</span>
+        <button
+          type="button"
+          className="cm-btn inline-flex items-center gap-1 px-2.5 py-1 text-caption"
+          disabled={draft.voice.trim().indexOf("/") <= 0}
+          title="默认声音写成「角色/配方」时可用"
+          onClick={() => setDraft((d) => fillEmotionsByLabel(d, shownEmotions))}
+        >
+          按标签名填
+        </button>
+      </div>
+      <p className="cm-hint mb-2">
+        角色报的情绪对应的声音，例如同一角色的另一个配方。空着的行用默认声音；台词前括号命中语气变体时，以语气变体为准。
+      </p>
+      <div className="cm-panel is-editing">
+        {shownEmotions.map((label) => {
+          const row = draft.emotions[label] ?? { voice: "", speed: "" };
+          return (
+            <div key={label} className="cm-row gap-2">
+              <span className="w-14 shrink-0 text-xs text-muted-foreground">{emotionName(label)}</span>
+              <input
+                className="cm-input min-w-0 flex-1 px-2 py-1 text-body"
+                value={row.voice}
+                placeholder={label}
+                aria-label={`${emotionName(label)}的声音`}
+                onChange={(e) => setEmotion(label, { voice: e.target.value })}
+              />
+              <input
+                className="cm-input w-16 px-2 py-1 text-body"
+                inputMode="decimal"
+                value={row.speed}
+                placeholder="语速"
+                aria-label={`${emotionName(label)}的语速`}
+                onChange={(e) => setEmotion(label, { speed: e.target.value })}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        className="mt-1 text-caption text-muted-foreground underline-offset-2 hover:underline"
+        onClick={() => setAllEmotions((v) => !v)}
+      >
+        {allEmotions ? "只看常用情绪" : `全部情绪（${STANDARD_EXPRESSIONS.length} 种）`}
+      </button>
+
       <div className="mt-3 cm-panel is-editing">
         <div className="cm-row gap-2">
+          <span className="w-14 shrink-0 text-xs text-muted-foreground">试听</span>
+          <select
+            className="cm-input min-w-0 flex-1 px-2 py-1 text-body"
+            value={previewEmotion}
+            aria-label="试听用的情绪"
+            onChange={(e) => setPreviewEmotion(e.target.value)}
+          >
+            {STANDARD_EXPRESSIONS.map((x) => (
+              <option key={x.label} value={x.label}>
+                {x.name}
+              </option>
+            ))}
+          </select>
           <input
             className="cm-input w-28 px-2 py-1 text-body"
             value={previewCue}
             placeholder="括号语气"
             onChange={(e) => setPreviewCue(e.target.value)}
           />
+        </div>
+        <div className="cm-row gap-2">
           <input
             className="cm-input min-w-0 flex-1 px-2 py-1 text-body"
             value={previewText}
+            aria-label="试听的台词"
             onChange={(e) => setPreviewText(e.target.value)}
           />
           <button
@@ -379,4 +518,8 @@ export function VoiceSection({ characterId }: { characterId: string }) {
       </div>
     </div>
   );
+}
+
+function emotionName(label: string): string {
+  return STANDARD_EXPRESSIONS.find((x) => x.label === label)?.name ?? label;
 }
