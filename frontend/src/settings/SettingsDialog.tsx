@@ -280,7 +280,7 @@ const DIRECTOR_KIND_FIELDS: NumberField[] = [
   {
     key: "director_api_kind",
     label: "接口类型",
-    hint: "决策模型（如 Perplexity Decider）只回答固定题目并给出概率，响应快；端点、模型与密钥沿用导演的连接配置，OpenRouter 端点自动换成决策接口地址。",
+    hint: "决策模型只答固定题目、给出概率，响应快；端点与密钥沿用导演一路。「连接与模型」的导演一行也能切换。",
     min: 0,
     testId: "field-director-api-kind",
     options: [

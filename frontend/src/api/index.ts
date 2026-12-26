@@ -846,6 +846,18 @@ export async function setPlaceOpenToParent(
   });
 }
 
+/** 「试一下」的结果：一句结论、耗时，语音一路另带可播放的音频。 */
+export interface LaneProbeDto {
+  summary: string;
+  millis: number;
+  audio?: string;
+}
+
+/** 用某一路已保存的设置发一次最短的请求，看通不通。语音一路可指定试读的声音。 */
+export async function tryLane(lane: string, voice?: string): Promise<LaneProbeDto> {
+  return invoke<LaneProbeDto>("try_lane", { lane, voice: voice || undefined });
+}
+
 export async function getStoryRuler(): Promise<unknown> {
   return invoke("get_story_ruler", {});
 }

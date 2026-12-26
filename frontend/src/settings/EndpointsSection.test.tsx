@@ -5,6 +5,8 @@ import { EndpointsSection } from "./EndpointsSection";
 const listEndpoints = vi.fn();
 const probeEndpointModels = vi.fn();
 const saveLlmRouting = vi.fn();
+const tryLane = vi.fn();
+const saveSettings = vi.fn();
 const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
 
 vi.mock("sonner", () => ({
@@ -22,6 +24,8 @@ vi.mock("../api", () => ({
     modality?: string,
   ) => probeEndpointModels(baseUrl, endpointId, apiKey, kind, callId, modality),
   saveLlmRouting: (payload: unknown) => saveLlmRouting(payload),
+  tryLane: (lane: string, voice?: string) => tryLane(lane, voice),
+  saveSettings: (payload: unknown) => saveSettings(payload),
   newCallId: () => "call-test",
   cancelLlmCall: () => Promise.resolve(),
   isCancelled: (e: unknown) => String(e).includes("已取消"),
@@ -81,6 +85,9 @@ beforeEach(() => {
   listEndpoints.mockResolvedValue(CARDS);
   probeEndpointModels.mockResolvedValue([]);
   saveLlmRouting.mockResolvedValue(undefined);
+  tryLane.mockReset();
+  saveSettings.mockReset();
+  saveSettings.mockResolvedValue(undefined);
 });
 
 const mount = (settings: unknown = BASE) =>
@@ -716,5 +723,32 @@ describe("连接与模型：导演的决策模型", () => {
       screen.queryByText("决策模型不走对话模型清单；扫不到就直接填模型名。"),
     ).toBeNull();
     expect(screen.getByRole("option", { name: "gpt-4.1" })).toBeTruthy();
+  });
+});
+
+describe("连接与模型：试一下与导演用", () => {
+  it("绑了端点的一路可以试一下，结论显示在那一行；没绑的一路按钮不可用", async () => {
+    tryLane.mockResolvedValue({ summary: "通了：「好」", millis: 820 });
+    mount();
+    const chatTry = await screen.findByTestId("routing-chat-try");
+    expect((screen.getByTestId("routing-write-try") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(chatTry);
+    await waitFor(() => expect(tryLane).toHaveBeenCalledWith("chat", undefined));
+    expect((await screen.findByTestId("routing-chat-try-result")).textContent).toBe("通了：「好」（0.8 秒）");
+  });
+
+  it("失败的原因原样显示", async () => {
+    tryLane.mockRejectedValue("请求失败：限流（HTTP 429）");
+    mount();
+    fireEvent.click(await screen.findByTestId("routing-chat-try"));
+    await waitFor(() => expect(screen.getByTestId("routing-chat-try-result").textContent).toContain("限流（HTTP 429）"));
+  });
+
+  it("导演一行切到决策模型就保存这一项", async () => {
+    mount();
+    const select = await screen.findByTestId("routing-director-kind");
+    fireEvent.change(select, { target: { value: "decision" } });
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+    expect((saveSettings.mock.calls[0][0] as { director_api_kind: string }).director_api_kind).toBe("decision");
   });
 });

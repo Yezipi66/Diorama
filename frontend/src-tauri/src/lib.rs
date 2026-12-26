@@ -2790,6 +2790,20 @@ async fn probe_endpoint_models(
     .await
 }
 
+/// 设置页「试一下」：用某一路已保存的设置发一次最短的请求（见 `dio_app::lane_probe`）。
+#[tauri::command]
+async fn try_lane(
+    lane: String,
+    voice: Option<String>,
+    call_id: Option<String>,
+) -> Result<dio_app::lane_probe::LaneProbe, String> {
+    blocking_call(call_id, move || {
+        let settings = dio_app::config::Settings::from_files();
+        dio_app::lane_probe::try_lane(&settings, &lane, voice.as_deref())
+    })
+    .await
+}
+
 /// 保存端点清单与五路绑定：写 `endpoints.json`、投影到 `env.conf`、写 `keys.toml`。
 ///
 /// 三份文件一个动作，顺序固定：端点先落盘（投影只引用 id），再合并写 env.conf，
@@ -12059,6 +12073,7 @@ pub fn run() {
             rename_map_node,
             rename_place,
             set_place_open_to_parent,
+            try_lane,
             get_llm_lanes,
             get_lane_detail,
             summon_character,

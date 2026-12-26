@@ -9,6 +9,8 @@ import {
   listEndpoints,
   probeEndpointModels,
   saveLlmRouting,
+  saveSettings,
+  tryLane,
   type AppSettingsDto,
   type EndpointCardDto,
   type EndpointKind,
@@ -86,13 +88,13 @@ export const KIND_OPTIONS: ReadonlyArray<{
   label: string;
   placeholder: string;
 }> = [
-  { value: "openai", label: "OpenAI 兼容", placeholder: "https://…/v1" },
+  { value: "openai", label: "OpenAI 兼容（对话、语音、嵌入）", placeholder: "https://…/v1" },
   { value: "comfyui", label: "ComfyUI", placeholder: "http://127.0.0.1:8188" },
   { value: "sdwebui", label: "SD WebUI", placeholder: "http://127.0.0.1:7860" },
 ];
 
 export function kindLabel(kind: EndpointKind | undefined): string {
-  return KIND_OPTIONS.find((option) => option.value === (kind ?? "openai"))?.label ?? "OpenAI 兼容";
+  return KIND_OPTIONS.find((option) => option.value === (kind ?? "openai"))?.label ?? "OpenAI 兼容（对话、语音、嵌入）";
 }
 
 /** 这一路能不能用这种端点：文字五路只认 OpenAI 兼容，立绘一路三种都行。 */
@@ -789,6 +791,40 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
   const syncedSettings = useRef<AppSettingsDto | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 每一路「试一下」的结果；只在这一页里有意义。 */
+  const [probes, setProbes] = useState<Partial<Record<LaneId, { busy: boolean; text: string; ok: boolean }>>>({});
+  /** 语音一路试读用的声音名；空 = 后端默认（alloy）。 */
+  const [probeVoice, setProbeVoice] = useState("");
+
+  const runProbe = async (id: LaneId) => {
+    setProbes((prev) => ({ ...prev, [id]: { busy: true, text: "正在试…", ok: true } }));
+    try {
+      const result = await tryLane(id, id === "tts" ? probeVoice : undefined);
+      const seconds = (result.millis / 1000).toFixed(1);
+      setProbes((prev) => ({ ...prev, [id]: { busy: false, text: `${result.summary}（${seconds} 秒）`, ok: true } }));
+      if (result.audio) void new Audio(result.audio).play().catch(() => {});
+    } catch (e) {
+      setProbes((prev) => ({ ...prev, [id]: { busy: false, text: String(e), ok: false } }));
+    }
+  };
+
+  /** 导演用对话模型还是决策模型：选了就存（与「保存连接配置」分开，只改这一项）。 */
+  const [directorKind, setDirectorKind] = useState<string>(settings?.director_api_kind ?? "chat");
+  useEffect(() => {
+    setDirectorKind(settings?.director_api_kind ?? "chat");
+  }, [settings]);
+  const changeDirectorKind = async (next: string) => {
+    if (!settings) return;
+    setDirectorKind(next);
+    try {
+      await saveSettings({ ...settings, director_api_kind: next });
+      toast.success(next === "decision" ? "导演改用决策模型。下次开始对话起生效。" : "导演改用对话模型。下次开始对话起生效。");
+      onSaved();
+    } catch (e) {
+      setDirectorKind(settings.director_api_kind ?? "chat");
+      setError(String(e));
+    }
+  };
 
   // 端点清单：打开这一页时读一次。后端在清单为空时会把五路地址收成端点，
   // 所以第一次进来看到的是现有配置，而不是一张白纸。
@@ -1290,7 +1326,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       cards={usable}
                       endpointId={draft.endpointId}
                       model={draft.model}
-                      decisionMode={lane.id === "director" && settings?.director_api_kind === "decision"}
+                      decisionMode={lane.id === "director" && directorKind === "decision"}
                       // 立绘绑 ComfyUI/SD 端点时模型可空：列表里给「先绑端点」的入口。
                       modelOptional={lane.id === "portrait" || lane.id === "tts"}
                       onPick={(endpointId, model) => changeLane(lane.id, { endpointId, model })}
@@ -1342,6 +1378,28 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       />
                     </div>
                   ) : null}
+                  {lane.id === "director" ? (
+                    <div className="col-span-2 flex flex-wrap items-center gap-2 sm:col-span-full">
+                      <Label htmlFor="routing-director-kind" className="whitespace-nowrap text-micro text-muted-foreground">
+                        导演用
+                      </Label>
+                      <select
+                        id="routing-director-kind"
+                        data-testid="routing-director-kind"
+                        className="cm-form-input h-8 w-auto text-xs"
+                        value={directorKind}
+                        onChange={(e) => void changeDirectorKind(e.target.value)}
+                      >
+                        <option value="chat">对话模型</option>
+                        <option value="decision">决策模型</option>
+                      </select>
+                      <span className="text-caption text-muted-foreground">
+                        {directorKind === "decision"
+                          ? "只答固定题目、给出概率，响应快；端点与密钥沿用这一路，OpenRouter 自动换成决策接口地址。"
+                          : "按提示词判断谁接话。"}
+                      </span>
+                    </div>
+                  ) : null}
                   {lane.id === "chat" ? (
                     // 对话的流式与采样参数放在「对话」这一路里，和其他几路的采样同处一格。
                     <div className="col-span-2 space-y-2 sm:col-span-full">
@@ -1361,6 +1419,39 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                           </div>
                         ))}
                       </div>
+                    </div>
+                  ) : null}
+                  {lane.id !== "portrait" ? (
+                    <div className="col-span-2 flex flex-wrap items-center gap-2 sm:col-span-full">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid={`routing-${lane.id}-try`}
+                        disabled={dirty || probes[lane.id]?.busy || !draft.endpointId}
+                        title={dirty ? "先保存连接配置再试" : !draft.endpointId ? "这一路还没有绑端点" : undefined}
+                        onClick={() => void runProbe(lane.id)}
+                      >
+                        试一下
+                      </Button>
+                      {lane.id === "tts" ? (
+                        <Input
+                          aria-label="试读用的声音"
+                          value={probeVoice}
+                          onChange={(e) => setProbeVoice(e.target.value)}
+                          placeholder="声音名，默认 alloy"
+                          className="h-8 w-40 text-xs"
+                        />
+                      ) : null}
+                      {probes[lane.id] ? (
+                        <span
+                          role="status"
+                          data-testid={`routing-${lane.id}-try-result`}
+                          className={`min-w-0 break-all text-caption ${probes[lane.id]?.ok ? "text-muted-foreground" : "text-destructive"}`}
+                        >
+                          {probes[lane.id]?.text}
+                        </span>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
