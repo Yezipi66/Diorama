@@ -1313,6 +1313,8 @@ export interface AppSettingsDto {
   director_enabled?: boolean;
   /** `/as` 代演之后是否立刻让角色们接话。缺省视为不接。 */
   as_triggers_reply?: boolean;
+  /** 角色回复末尾的「【记】」一栏（记下带走的事、看法与心情）。缺省视为开。 */
+  note_slot_enabled?: boolean;
   /** 导演接口：`chat` 对话模型 / `decision` 决策模型。 */
   director_api_kind?: string;
   /** 决策模型：第一名对第二名的概率倍数门槛。 */

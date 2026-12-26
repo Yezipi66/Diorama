@@ -6214,7 +6214,21 @@ where
             // 用户门槛只对 bge 生效：e5 的平方余弦分布与 bge 的原始余弦不在
             // 同一区间，套用 bge 的门槛会让几乎所有记忆都通过，等于关掉精度
             // 优先。e5 因此沿用其独立实测门槛，不受这个设置项影响。
-            writeln!(out, "{phase_head} recall").map_err(io_failed)?;
+            //  「我在回想往事…」只在真有往事可想时出现。原先每条回复都打这一行
+            //  —— 没有一条记忆的角色也「在回想」，所有者看到的是「角色老在读记
+            //  忆却从来不写」（2026-12-26）。
+            let has_memories = {
+                use dio_core::memory::CharacterMemoryRepository as _;
+                repo.memories_for(&dio_core::memory::CharacterMemoryScope::new(
+                    resolved.session.clone(),
+                    target_character.clone(),
+                ))
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+            };
+            if has_memories {
+                writeln!(out, "{phase_head} recall").map_err(io_failed)?;
+            }
             let bge = dio_retrieval::embedding::real::OnnxE5SmallBackend::shared_bge_from_env();
             let (embedding, threshold_override) = match bge {
                 Ok(bge) => (Ok(bge), Some(settings.semantic_recall_threshold)),
@@ -6542,7 +6556,8 @@ where
                         //  「【记】」一栏（note_slot.rs）：角色以前的回复后面都补上
                         //  「【记】无」—— 实测里历史带着这一栏，填写率从 6/20 升到
                         //  16/21；全是「无」的历史也顺带告诉模型平时是什么比例。
-                        for seg in segments.iter_mut() {
+                        let note_slot_on = settings.note_slot_enabled;
+                        for seg in segments.iter_mut().filter(|_| note_slot_on) {
                             if matches!(seg.speaker, Some(TurnSpeaker::Character { .. })) {
                                 seg.text = format!("{}\n\n{}", seg.text.trim_end(), crate::note_slot::EMPTY_NOTE_LINE);
                             }
@@ -6556,11 +6571,13 @@ where
                             speaker: None,
                         });
                         //  放在最后：埋进开头那一大段系统提示时 0/20。
-                        segments.push(dio_core::render::RenderedSegment {
-                            label: NOTE_SLOT_LABEL.into(),
-                            text: crate::note_slot::NOTE_SLOT_TEXT.into(),
-                            speaker: None,
-                        });
+                        if note_slot_on {
+                            segments.push(dio_core::render::RenderedSegment {
+                                label: NOTE_SLOT_LABEL.into(),
+                                text: crate::note_slot::NOTE_SLOT_TEXT.into(),
+                                speaker: None,
+                            });
+                        }
                         dio_core::render::RenderedInput { segments }
                     };
                     //  The tools ride as data on every iteration. Whether the
@@ -7776,6 +7793,11 @@ where
                 for note in std::mem::take(&mut slot_notes) {
                     match note {
                         crate::note_slot::Note::Memory(body) => {
+                            //  模型有时写「玩家」而不是名字；记忆里要的是那个人。
+                            let body = match reference_names.label_for(&args.user) {
+                                Some(name) if !name.trim().is_empty() => body.replace("玩家", name),
+                                _ => body,
+                            };
                             if known_bodies.iter().any(|k| crate::note_slot::is_near_duplicate(k, &body)) {
                                 continue;
                             }

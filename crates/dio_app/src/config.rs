@@ -245,6 +245,13 @@ pub const ENV_DIRECTOR_ECONOMY_MODE: &str = "DIORAMA_DIRECTOR_ECONOMY_MODE";
 /// = 不接，代演只是写下一句台词（作者 2026-12-17：两种用法都有，做成选项）。
 pub const ENV_AS_TRIGGERS_REPLY: &str = "DIORAMA_AS_TRIGGERS_REPLY";
 
+/// Environment variable overriding [`Settings::note_slot_enabled`].
+///
+/// 缺省 / 其他值 = 开：角色每条回复末尾带「【记】」一栏（`note_slot`），把这一轮
+/// 要带走的事、看法与心情的变化记下来。`false` = 关，角色只在主动调用写入工具时
+/// 才记（真实模型上几乎不会发生，见 `note_slot` 模块注释）。
+pub const ENV_NOTE_SLOT: &str = "DIORAMA_NOTE_SLOT";
+
 /// Environment variable overriding [`Settings::divergence_threshold`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the value a user
@@ -792,6 +799,8 @@ pub struct Settings {
     pub director_economy_mode: bool,
     /// `/as` 代演之后是否立刻触发下一轮角色回复。默认 `false`。
     pub as_triggers_reply: bool,
+    /// 角色回复末尾的「【记】」一栏。See [`ENV_NOTE_SLOT`].
+    pub note_slot_enabled: bool,
     /// Model name for the director role, as the provider spells it.
     pub director_model: Option<String>,
     /// 导演走哪种接口：对话模型（默认）还是决策模型。
@@ -1046,6 +1055,7 @@ impl Default for Settings {
             director_enabled: true,
             director_economy_mode: false,
             as_triggers_reply: false,
+            note_slot_enabled: true,
             director_endpoint: None,
             director_model: None,
             director_api_kind: DirectorApiKind::Chat,
@@ -1221,6 +1231,8 @@ impl Settings {
                 .map_or(false, |v| v.eq_ignore_ascii_case("true")),
             as_triggers_reply: var(ENV_AS_TRIGGERS_REPLY)
                 .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+            note_slot_enabled: var(ENV_NOTE_SLOT)
+                .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_model: var(ENV_DIRECTOR_MODEL),
             director_api_kind: var(ENV_DIRECTOR_API_KIND)
                 .map_or(DirectorApiKind::Chat, |v| DirectorApiKind::parse(&v)),

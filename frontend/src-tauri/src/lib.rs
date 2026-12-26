@@ -993,6 +993,9 @@ pub struct AppSettings {
     /// `/as` 代演之后是否立刻让角色们接话（缺键 = 不接）。
     #[serde(default)]
     pub as_triggers_reply: bool,
+    /// 角色回复末尾的「【记】」一栏是否开启（缺键 = 开）。
+    #[serde(default = "lane_on")]
+    pub note_slot_enabled: bool,
     /// 导演接口：`chat`（对话模型）或 `decision`（决策模型）。缺键 = `chat`。
     #[serde(default = "director_api_kind_default")]
     pub director_api_kind: String,
@@ -1197,6 +1200,7 @@ impl Default for AppSettings {
             state_enabled: true,
             director_enabled: true,
             as_triggers_reply: false,
+            note_slot_enabled: true,
             director_api_kind: director_api_kind_default(),
             director_decide_ratio: director_decide_ratio_default(),
             director_named_threshold: director_named_threshold_default(),
@@ -2171,6 +2175,8 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
         as_triggers_reply: get_env_opt("DIORAMA_AS_TRIGGERS_REPLY")
             .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+        note_slot_enabled: get_env_opt("DIORAMA_NOTE_SLOT")
+            .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
         director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env("DIORAMA_DIRECTOR_API_KIND"))
             .as_str()
             .to_string(),
@@ -2452,6 +2458,8 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
         "DIORAMA_DIRECTOR_ENABLED", Some(if settings.director_enabled { "true" } else { "false" }));
     collect_env_update(&mut updates,
         "DIORAMA_AS_TRIGGERS_REPLY", Some(if settings.as_triggers_reply { "true" } else { "false" }));
+    collect_env_update(&mut updates,
+        "DIORAMA_NOTE_SLOT", Some(if settings.note_slot_enabled { "true" } else { "false" }));
     collect_env_update(&mut updates, "DIORAMA_DIRECTOR_API_KIND",
         Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()));
     collect_env_update(&mut updates, "DIORAMA_DIRECTOR_DECIDE_RATIO",

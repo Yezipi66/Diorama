@@ -19,7 +19,7 @@ export function LaneSwitch({
   defaultOn = true,
 }: {
   settings: AppSettingsDto;
-  field: "state_enabled" | "director_enabled" | "as_triggers_reply" | "tts_autoplay";
+  field: "state_enabled" | "director_enabled" | "as_triggers_reply" | "tts_autoplay" | "note_slot_enabled";
   title: string;
   description: string;
   onSaved: () => void;
