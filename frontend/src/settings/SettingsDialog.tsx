@@ -780,7 +780,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                     field="note_slot_enabled"
                     title="角色演变"
                     label="角色自己记下变化"
-                    description="开启时，角色每说完一句，顺手记下这一轮值得带走的事，以及对他人看法、自己心情的变化，之后开口时用得上；记下的内容只给运行时看，不出现在台词里。关闭后角色只在主动调用记忆工具时才记，多数模型很少这样做。"
+                    description="开启时，角色每说完一句，顺手记下这一回合值得带走的事，以及对他人看法、自己心情的变化，之后开口时用得上；记下的内容只给运行时看，不出现在台词里。关闭后角色只在主动调用记忆工具时才记，多数模型很少这样做。"
                     onSaved={reload}
                   />
                 ) : null}
