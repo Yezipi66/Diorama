@@ -840,7 +840,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                     <span className="grid gap-1">
                       <span className="text-sm">与上层互通</span>
                       <span className="text-subtle-foreground text-caption">
-                        关闭时，这里和「{node.parent_id?.split("/").pop() ?? "上层"}」互相听不见，只有同在这里的人听得到；开启后并回「{node.parent_id?.split("/").pop() ?? "上层"}」。下一个回合起生效。
+                        关闭时，「{node.name}」与「{node.parent_id?.split("/").pop() ?? "上层"}」互相听不见，只有同在「{node.name}」的角色听得到；开启后并回「{node.parent_id?.split("/").pop() ?? "上层"}」。下一个回合起生效。
                       </span>
                     </span>
                   </label>
