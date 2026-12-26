@@ -25,6 +25,7 @@ import {
 } from "../api";
 import { WorldPlanForm } from "./WorldPlanForm";
 import { toast } from "sonner";
+import { useConfirm } from "../components/useConfirm";
 import {
   addChapter,
   addEntry,
@@ -938,6 +939,7 @@ function LoreEditor({
   const [local, setLocal] = useState<WorldDraft | null>(null);
   const [chapterKey, setChapterKey] = useState<string | null>(null);
   const [entryKey, setEntryKey] = useState<string | null>(null);
+  const [confirm, confirmDialog] = useConfirm();
 
   useEffect(() => {
     if (open) {
@@ -965,6 +967,23 @@ function LoreEditor({
     onClose();
   };
 
+  const askRemoveChapter = async (key: string, name: string, entries: number) => {
+    const ok = await confirm({
+      title: `删除章节「${name || "未命名"}」`,
+      detail: entries > 0 ? `章节里的 ${entries} 个条目一并删除。` : "删除后章节从草稿里移除。",
+    });
+    if (!ok) return;
+    apply((prev) => removeChapter(prev, key));
+    setChapterKey(null);
+    setEntryKey(null);
+  };
+  const askRemoveEntry = async (chapter: string, key: string, name: string) => {
+    const ok = await confirm({ title: `删除条目「${name || "未命名"}」`, detail: "删除后条目从草稿里移除。" });
+    if (!ok) return;
+    apply((prev) => removeEntry(prev, chapter, key));
+    setEntryKey(null);
+  };
+
   return (
     <Dialog
       open={open}
@@ -976,6 +995,7 @@ function LoreEditor({
         className="top-[calc(var(--safe-top)+0.75rem)] flex h-[calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--ime-bottom)-1.5rem)] max-h-none translate-y-0 flex-col gap-0 p-0 sm:top-[calc((100dvh-var(--ime-bottom))/2)] sm:h-[min(680px,calc(90dvh-var(--ime-bottom)))] sm:max-w-4xl sm:translate-y-[-50%]"
         showCloseButton={false}
       >
+        {confirmDialog}
         <DialogHeader className="shrink-0 px-6 pt-6 pb-4">
           <DialogTitle>编辑世界设定</DialogTitle>
           <DialogDescription>按章与条目组织；至少填写一条内容。</DialogDescription>
@@ -1077,11 +1097,7 @@ function LoreEditor({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    onClick={() => {
-                      apply((prev) => removeChapter(prev, chapter.key));
-                      setChapterKey(null);
-                      setEntryKey(null);
-                    }}
+                    onClick={() => void askRemoveChapter(chapter.key, chapter.title, chapter.entries.length)}
                   >
                     删除章节
                   </Button>
@@ -1110,10 +1126,7 @@ function LoreEditor({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        onClick={() => {
-                          apply((prev) => removeEntry(prev, chapter.key, entry.key));
-                          setEntryKey(null);
-                        }}
+                        onClick={() => void askRemoveEntry(chapter.key, entry.key, entry.name)}
                       >
                         删除条目
                       </Button>

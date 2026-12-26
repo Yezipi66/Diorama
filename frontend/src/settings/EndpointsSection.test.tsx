@@ -316,6 +316,17 @@ describe("连接与模型：保存", () => {
     await expandAll();
 
     fireEvent.click(screen.getByRole("button", { name: "删除端点" }));
+    // 先问一句：确认框说明哪几路会回到「不使用」；取消则什么都不动。
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("对话");
+    expect(dialog.textContent).toContain("不使用");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByTestId("endpoint-card-0")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除端点" }));
+    await screen.findByRole("alertdialog");
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByTestId("endpoint-card-0")).toBeNull());
     expect(comboText("对话")).toContain("不使用");
 

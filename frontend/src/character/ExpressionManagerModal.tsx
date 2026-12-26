@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { getCharacterExpressions, saveCharacterExpressions } from "../api";
 import { STANDARD_EXPRESSIONS } from "./expressions";
 import { invalidateSquareAvatar } from "./useSquareAvatar";
+import { useConfirm } from "../components/useConfirm";
 
 interface ImageGroup {
   id: string;
@@ -121,8 +122,16 @@ export function ExpressionManagerModal({
     );
   };
 
-  const removeGroup = (groupId: string) => {
-    setGroups((prev) => (prev ?? []).filter((group) => group.id !== groupId));
+  const [confirm, confirmDialog] = useConfirm();
+  const askRemoveGroup = async (groupId: string) => {
+    const group = (groups ?? []).find((g) => g.id === groupId);
+    const labels = group && group.labels.length > 0 ? `（对应 ${group.labels.length} 个表情）` : "";
+    const ok = await confirm({
+      title: "移除表情图片",
+      detail: `从列表移除${labels}，点保存后生效；不保存直接关闭则不改动。`,
+      action: "移除",
+    });
+    if (ok) setGroups((prev) => (prev ?? []).filter((g) => g.id !== groupId));
   };
 
   const save = async () => {
@@ -148,6 +157,8 @@ export function ExpressionManagerModal({
   const assignedCount = (groups ?? []).reduce((sum, group) => sum + group.labels.length, 0);
 
   return (
+    <>
+    {confirmDialog}
     <div
       className="fixed inset-0 z-[1600] flex items-center justify-center bg-scrim p-3"
       role="dialog"
@@ -226,7 +237,7 @@ export function ExpressionManagerModal({
                         </span>
                         <button
                           type="button"
-                          onClick={() => removeGroup(group.id)}
+                          onClick={() => void askRemoveGroup(group.id)}
                           className="shrink-0 rounded px-2 py-0.5 text-caption text-destructive hover:bg-destructive-soft"
                         >
                           移除
@@ -286,5 +297,6 @@ export function ExpressionManagerModal({
         </div>
       </div>
     </div>
+    </>
   );
 }

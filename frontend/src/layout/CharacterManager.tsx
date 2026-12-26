@@ -71,6 +71,7 @@ import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phon
 import { detailPortraitMask, useAppearancePrefs } from "./appearancePrefs";
 import { toast } from "sonner";
 import { MemoryPanel } from "../world/MemoryPanel";
+import { useConfirm } from "../components/useConfirm";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -220,6 +221,13 @@ ${MANAGER_TOKENS_CSS}
 .cm-input.is-changed { border-color: var(--info); }
 .cm-input.is-changed:focus { border-color: var(--primary); }
 .cm-input::placeholder { color: var(--subtle-foreground); }
+/* 需要用户主动填的新内容（添加关系、手动加记忆）：边框一直可见。
+   透明输入框在手机上和背景融成一片，用户看不出那里能打字（2026-12-26）。 */
+.cm-input.cm-input-boxed { border-color: var(--border); background: var(--surface-veil-strong); }
+.cm-input.cm-input-boxed:focus { border-color: var(--primary); }
+/* 关系：一条一块，名字与按钮一行，描述独占下一行；手机上不再挤成一行。 */
+.cm-stack { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.cm-stack-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 /* 原生 select 的箭头在暗色下几乎是黑的，自己画一个 */
 .cm-select {
   appearance: none;
@@ -1488,6 +1496,15 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                     {activeTab === "state" && sessionId && selectedId && !isDraft ? (
                       <MemoryPanel sessionId={sessionId} characterId={selectedId} />
                     ) : null}
+                    {/* 语音：角色的声音设置。不进角色卡 —— 声音名取决于各人自己的语音
+                        服务，卡分享出去就失效（所有者 2026-12-26）。存在卡旁的独立文件里，
+                        每个角色一份、各世界共用；默认收起。 */}
+                    {activeTab === "state" && selectedId && !isDraft && !selectedIsUser ? (
+                      <div>
+                        <SectionTitle>语音</SectionTitle>
+                        <VoiceSection characterId={selectedId} />
+                      </div>
+                    ) : null}
                     {activeTab === "state" ? null : (
                       <CardTab
                         card={cardData}
@@ -2439,14 +2456,6 @@ function CardTab({
         </p>
       </div>
 
-      {/* 语音：角色的声音与语气变体，存在卡片旁边，不进卡片版本历史 */}
-      {onOpenExpressions ? (
-        <div>
-          <SectionTitle>语音</SectionTitle>
-          <VoiceSection characterId={characterId} />
-        </div>
-      ) : null}
-
       {/* 主题色 */}
       <div>
         <SectionTitle>主题色</SectionTitle>
@@ -2649,6 +2658,14 @@ function RelationshipsSection({
 
   const relationships = runtime?.relationships ?? [];
   const targets = roster.filter((r) => r.character_id !== selfId);
+  const [confirm, confirmDialog] = useConfirm();
+  const askDelete = async (targetId: string, name: string) => {
+    const ok = await confirm({
+      title: `删除对「${name}」的关系`,
+      detail: "该关系从角色状态里移除，角色之后发言时可能重新写下。",
+    });
+    if (ok) void onDelete(targetId);
+  };
 
   return (
     <div>
@@ -2662,104 +2679,107 @@ function RelationshipsSection({
           relationships.map((r) => {
             const editing = editingTarget === r.target_id;
             return (
-              <div key={r.target_id} className="cm-row items-start" >
-                <span className="text-xs text-foreground min-w-24 pt-1 truncate">
-                  {r.target_name ?? r.target_id}
-                </span>
+              <div key={r.target_id} className="cm-row cm-stack">
+                <div className="cm-stack-head">
+                  <span className="flex-1 text-xs text-foreground truncate">{r.target_name ?? r.target_id}</span>
+                  {editing ? (
+                    <>
+                      <button
+                        onClick={() => {
+                          setEditingTarget(null);
+                          void onSave(r.target_id, draft);
+                        }}
+                        className="cm-btn-accent shrink-0 px-2.5 py-0.5 text-caption"
+                      >
+                        保存
+                      </button>
+                      <button onClick={() => setEditingTarget(null)} className="cm-btn shrink-0 px-2.5 py-0.5 text-caption">
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => {
+                          setEditingTarget(r.target_id);
+                          setDraft(r.summary);
+                        }}
+                        className="cm-btn shrink-0 px-2.5 py-0.5 text-caption"
+                      >
+                        编辑
+                      </button>
+                      <button
+                        onClick={() => void askDelete(r.target_id, r.target_name ?? r.target_id)}
+                        className="cm-btn-danger shrink-0 px-2.5 py-0.5 text-caption"
+                        title="删除该关系"
+                      >
+                        删除
+                      </button>
+                    </>
+                  )}
+                </div>
                 {editing ? (
                   <textarea
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     rows={2}
-                    className="cm-input flex-1 resize-none"
-                    style={{ padding: "5px 8px", fontSize: "var(--text-xs)", fontFamily: "var(--font-serif)" }}
+                    className="cm-input cm-input-boxed w-full resize-none px-2 py-1 text-xs font-serif"
                   />
                 ) : (
-                  <span className="flex-1 text-body text-muted-foreground font-serif" >
-                    {r.summary}
-                  </span>
-                )}
-                {editing ? (
-                  <>
-                    <button
-                      onClick={() => {
-                        setEditingTarget(null);
-                        void onSave(r.target_id, draft);
-                      }}
-                      className="cm-btn-accent shrink-0"
-                      style={{ padding: "3px 9px", fontSize: "var(--text-caption)" }}
-                    >
-                      保存
-                    </button>
-                    <button
-                      onClick={() => setEditingTarget(null)}
-                      className="cm-btn shrink-0"
-                      style={{ padding: "3px 9px", fontSize: "var(--text-caption)" }}
-                    >
-                      取消
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      onClick={() => { setEditingTarget(r.target_id); setDraft(r.summary); }}
-                      className="cm-btn shrink-0"
-                      style={{ padding: "3px 9px", fontSize: "var(--text-caption)" }}
-                    >
-                      编辑
-                    </button>
-                    <button
-                      onClick={() => void onDelete(r.target_id)}
-                      className="cm-btn-danger shrink-0"
-                      style={{ padding: "3px 9px", fontSize: "var(--text-caption)" }}
-                      title="从名册中删除关系"
-                    >
-                      删除
-                    </button>
-                  </>
+                  <span className="text-body text-muted-foreground font-serif break-words">{r.summary}</span>
                 )}
               </div>
             );
           })
         )}
-        {/* 添加一条：目标从名册里选（排除自己），后端再验一次 */}
-        <div className="cm-row items-center" >
-          <span className="text-xs text-muted-foreground min-w-24" >添加</span>
-          <select
-            value={addTarget}
-            onChange={(e) => setAddTarget(e.target.value)}
-            className="cm-input cm-select"
-            style={{ padding: "4px 8px", fontSize: "var(--text-caption)", width: 140, flexShrink: 0 }}
-          >
-            <option value="">选角色…</option>
-            {targets.map((t) => (
-              <option key={t.character_id} value={t.character_id}>
-                {t.name ?? t.character_id}
-              </option>
-            ))}
-          </select>
-          <input
+        {/* 添加一条：目标从名册里选（排除自己），后端再验一次。
+            三样东西分三行：手机上挤一行时输入框被压到零宽、看不见，按钮又因为
+            描述为空一直灰着，用户点了没反应（2026-12-26 真机）。 */}
+        <div className="cm-row cm-stack">
+          <div className="cm-stack-head">
+            <span className="text-xs text-muted-foreground shrink-0">添加关系</span>
+            <select
+              value={addTarget}
+              onChange={(e) => setAddTarget(e.target.value)}
+              aria-label="关系对象"
+              className="cm-input cm-input-boxed cm-select flex-1 px-2 py-1 text-caption"
+            >
+              <option value="">选择对象…</option>
+              {targets.map((t) => (
+                <option key={t.character_id} value={t.character_id}>
+                  {t.name ?? t.character_id}
+                </option>
+              ))}
+            </select>
+          </div>
+          <textarea
             value={addSummary}
             onChange={(e) => setAddSummary(e.target.value)}
-            placeholder="角色对该对象的关系描述"
-            className="cm-input flex-1"
-            style={{ padding: "5px 8px", fontSize: "var(--text-xs)" }}
+            placeholder="角色对对方的感觉，例如：并肩同行；尚有戒心"
+            aria-label="关系描述"
+            rows={2}
+            className="cm-input cm-input-boxed w-full resize-none px-2 py-1 text-xs font-serif"
           />
-          <button
-            onClick={() => {
-              if (!addTarget || !addSummary.trim()) return;
-              void onSave(addTarget, addSummary);
-              setAddTarget("");
-              setAddSummary("");
-            }}
-            disabled={!addTarget || !addSummary.trim()}
-            className="cm-btn-accent shrink-0"
-            style={{ padding: "3px 9px", fontSize: "var(--text-caption)" }}
-          >
-            添加
-          </button>
+          <div className="cm-stack-head">
+            <span className="flex-1 text-caption text-subtle-foreground">
+              {!addTarget ? "先选择对象" : !addSummary.trim() ? "再写下关系描述" : ""}
+            </span>
+            <button
+              onClick={() => {
+                if (!addTarget || !addSummary.trim()) return;
+                void onSave(addTarget, addSummary);
+                setAddTarget("");
+                setAddSummary("");
+              }}
+              disabled={!addTarget || !addSummary.trim()}
+              className="cm-btn-accent shrink-0 px-3 py-0.5 text-caption"
+            >
+              添加
+            </button>
+          </div>
         </div>
       </div>
+      {confirmDialog}
       <p className="cm-hint">
         角色发言时会自动更新，也可以在此页手动改。关系分方向记录：A 对 B、B 对 A 是两条。
       </p>
@@ -2831,6 +2851,7 @@ function InteriorSection({
       <div className="mt-[6px] flex items-center gap-2">
         <p className="cm-hint mt-0 flex-1">
           多项用「; 」分隔。保存后只改角色当前的状态，角色卡不变；要改角色卡，去「角色卡」标签。
+          {dirty ? "" : "改动任一项后才能保存。"}
         </p>
         <button
           onClick={() => void onSave({ personality, principles, long_term_goals: goals, role_anchors: anchors })}
