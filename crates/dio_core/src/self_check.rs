@@ -80,12 +80,16 @@ pub const PRE_SPEECH_SELF_CHECK_LABEL: &str = "character.pre_speech_self_check";
 /// Written as instruction with no persona in it, and it names no tool — a
 /// line that read "check your state" would be an instruction to call
 /// `get_own_state`, which is the cost this whole design exists to avoid.
+///
+/// 2026-12-26：原句末尾还有「也不该为了确认而调用任何工具」。它想拦的是
+/// 读状态，模型读到的却是「别调用工具」—— 真实模型实测 28 句回复一次都
+/// 没写记忆、关系、心情。只说不必去查，不再碰工具。
 /// 中文单语：提示词脚手架是中文，双语对照是重复（#45 现场裁决）。
 const SELF_CHECK_LINE: &str = "\
 在开口之前，先对照刚发生的事确认一下自己：\
 如果其中任何一件事在你身上留下了痕迹——身体、心情，或你与在场之人的关系——\
 让你的语气和举动把那痕迹带出来。\
-你自己的状态你本来就知道，不必为此去查，也不该为了确认而调用任何工具。";
+你自己的状态你本来就知道，不必为此去查。";
 
 /// Whether this character should be asked to check itself before speaking.
 ///
