@@ -5,11 +5,11 @@ import { selectedTurnsCopy } from "../uiCopy";
 import { RetryPanel, type RetryTarget } from "./RetryPanel";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { useTauriEvent } from "../hooks/useTauriEvent";
-import { TurnGroup } from "./TurnGroup";
+import { RuntimeNoteLine, TurnGroup } from "./TurnGroup";
 import { Composer } from "./Composer";
 import { TypingIndicator } from "./TypingIndicator";
 import { DirectorIndicator } from "./DirectorIndicator";
-import { useNarrativeStream, WORLD_CHANGED_PREFIX, WORLD_CHANGING_NOTE } from "./useNarrativeStream";
+import { useNarrativeStream, WORLD_CHANGING_NOTE } from "./useNarrativeStream";
 import { formatElapsed, useElapsedSeconds } from "../components/wait/useElapsed";
 import { useWorldNotes } from "./useWorldNotes";
 import { useNarrativePerspective } from "./useNarrativePerspective";
@@ -92,6 +92,23 @@ export function NarrativeStream({
   );
   //  自动朗读按 turn 记，同一句的流式气泡与落库事件只读一次。
   const autoReadRef = useRef<Set<string>>(new Set());
+  //  状态行分两类：钉得住的（到达时那条消息还在当前的分节里）交给所在的
+  //  TurnGroup 画在那条消息之后；钉不住的和进行中提示留在流的最下面。
+  const anchoredNotes = useMemo(() => {
+    const shown = new Set<string>();
+    for (const section of stream.sections) for (const run of section.runs) for (const m of run.messages) shown.add(m.id);
+    const byMessage = new Map<string, string[]>();
+    const floating: typeof stream.runtimeNotes = [];
+    for (const note of stream.runtimeNotes) {
+      if (note.text !== WORLD_CHANGING_NOTE && note.afterId && shown.has(note.afterId)) {
+        byMessage.set(note.afterId, [...(byMessage.get(note.afterId) ?? []), note.text]);
+      } else {
+        floating.push(note);
+      }
+    }
+    return { byMessage, floating };
+  }, [stream.sections, stream.runtimeNotes]);
+
   const worldNotes = useWorldNotes();
   const perspective = useNarrativePerspective();
   const visibility = useVisibilityMap(stream.messages);
@@ -512,24 +529,21 @@ export function NarrativeStream({
               userName={userEntry?.[1] ?? null}
               onAvatarClick={onOpenCharacter}
               actions={actions}
+              notesAfter={anchoredNotes.byMessage}
             />
           ))}
 
           {/* 运行时状态行：进程自己打印的，不是任何角色说的话。
-              独立成行、居中、小字 —— 混进角色正文里会被读成台词。 */}
-          {stream.runtimeNotes.map((note) =>
+              独立成行、居中、小字 —— 混进角色正文里会被读成台词。
+              回执类（移动成功、跟到了、世界变化：…）钉在到达时的那条消息之后，
+              由 TurnGroup 画；这里只剩没地方钉的，和「世界正在变化」这条
+              进行中提示 —— 它说的是此刻，留在最下面。 */}
+          {anchoredNotes.floating.map((note) =>
             note.text === WORLD_CHANGING_NOTE ? (
               //  结算进行中：一行带微光的字加计时，说明世界在动、没卡住。
               <SettlingNote key={note.id} text={note.text} />
             ) : (
-              <div
-                key={note.id}
-                className={`w-full max-w-[680px] text-center font-serif text-caption italic text-muted-foreground py-1 select-none ${
-                  note.text.startsWith(WORLD_CHANGED_PREFIX) ? "dio-enter text-primary/80" : ""
-                }`}
-              >
-                {note.text}
-              </div>
+              <RuntimeNoteLine key={note.id} text={note.text} />
             ),
           )}
 

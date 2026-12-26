@@ -4,6 +4,7 @@ import { SceneShift, sceneShiftBetween, type SceneShiftPair } from "./SceneShift
 import type { SpeakerRun } from "./mergeSpeakerRuns";
 import { SelectMark, useLongPress, VersionSwitcher, type MenuPoint } from "./MessageActions";
 import type { Message } from "../types/Message";
+import { WORLD_CHANGED_PREFIX } from "./useNarrativeStream";
 
 /** 长按菜单、多选、版本切换要的东西；不给就是只读的叙事流。 */
 export interface MessageActionHooks {
@@ -59,6 +60,8 @@ export interface TurnGroupProps {
   onAvatarClick?: (id: string) => void;
   /** 长按菜单、多选、版本切换。 */
   actions?: MessageActionHooks;
+  /** 钉在某条消息之后的运行时状态行（移动回执等）：消息 id → 正文。 */
+  notesAfter?: Map<string, string[]>;
 }
 
 export function TurnGroup({
@@ -75,6 +78,7 @@ export function TurnGroup({
   userName = null,
   onAvatarClick,
   actions,
+  notesAfter,
 }: TurnGroupProps) {
   //  换场行是**显示元素**，不往消息数组里塞假消息：消息 id、视角高亮、
   //  删除都按真实消息算，多一条就会被算进去。
@@ -165,6 +169,7 @@ export function TurnGroup({
                     }
                   />
                   </MessageShell>
+                  {notesAfter?.get(m.id)?.map((text) => <RuntimeNoteLine key={text} text={text} />)}
                 </Fragment>
               );
             })}
@@ -233,6 +238,25 @@ function MessageShell({
           onNext={() => actions.onSwitchVersion(message, 1)}
         />
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * 一行运行时状态（不是谁说的话）：居中、小字、斜体。
+ *
+ * 「世界变化：…」是一次落地的回执，用强调色淡入；其余（移动成功、跟到了）
+ * 用弱化色。流底部那些没地方钉的状态行也用这个组件，两处长得一样。
+ */
+export function RuntimeNoteLine({ text }: { text: string }) {
+  return (
+    <div
+      data-slot="runtime-note"
+      className={`w-full max-w-[680px] text-center font-serif text-caption italic text-muted-foreground py-1 select-none ${
+        text.startsWith(WORLD_CHANGED_PREFIX) ? "dio-enter text-primary/80" : ""
+      }`}
+    >
+      {text}
     </div>
   );
 }

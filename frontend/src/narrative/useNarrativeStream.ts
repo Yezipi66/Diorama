@@ -77,6 +77,12 @@ export const HISTORY_PAGE_ROUNDS = 20;
 
 export type { TurnGroupData };
 
+/** 一条运行时状态行与它钉住的位置（到达时最后一条消息的 id；没有则为 null）。 */
+interface RuntimeNoteEntry {
+  text: string;
+  afterId: string | null;
+}
+
 export function useNarrativeStream(
   sessionId: string | null,
   running: boolean | null = null,
@@ -84,6 +90,9 @@ export function useNarrativeStream(
   onSessionLost?: () => void,
 ) {
   const [messages, setMessages] = useState<Message[]>([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
   const [groups, setGroups] = useState<TurnGroupDto[]>([]);
   /** 有不止一个版本的当前行：turn_id → [第几版, 共几版]。 */
   const [versions, setVersions] = useState<Map<string, [number, number]>>(new Map());
@@ -118,7 +127,15 @@ export function useNarrativeStream(
    * 只存在于实时流里 —— 它们不进数据库，所以重新加载历史时清空，不能把上
    * 一个会话的行留在新会话的时间线上。
    */
-  const [runtimeNoteMap, setRuntimeNoteMap] = useState<Map<string, string>>(new Map());
+  const [runtimeNoteMap, setRuntimeNoteMap] = useState<Map<string, RuntimeNoteEntry>>(new Map());
+  /**
+   * 状态行到达时最后一条（已说完的）消息：行就钉在这条之后显示。
+   *
+   * 以前状态行一律画在全部消息下面，于是「移动成功」这种回执排在随后几位
+   * 角色的回复之后，看起来像是说完话才动的（所有者 2026-12-26）。钉住到达
+   * 那一刻的位置，后来的回复就排在它下面，顺序和发生的顺序一致。
+   */
+  const messagesRef = useRef<Message[]>([]);
   const nextIdRef = useRef(0);
 
   /**
@@ -347,9 +364,11 @@ export function useNarrativeStream(
         });
         return;
       }
+      const anchor = [...messagesRef.current].reverse().find((m) => !m.streaming)?.id ?? null;
       setRuntimeNoteMap((prev) => {
         const next = new Map(prev);
-        next.set(text, text);
+        //  同正文重复到达（进行中信号再发一次）保留第一次的位置。
+        next.set(text, prev.get(text) ?? { text, afterId: anchor });
         return next;
       });
       //  「世界变化：林夏 受伤」是一次落地的回执，不是持续状态：停留几秒后自己淡出。
@@ -513,7 +532,7 @@ export function useNarrativeStream(
   // 运行时状态行的渲染视图：从按 key 的 Map 派生，插入序即到达序，
   // id 用正文本身（稳定，React key 不会因重新计数而错位）。
   const runtimeNotes = useMemo(
-    () => Array.from(runtimeNoteMap.values()).map((text) => ({ id: text, text })),
+    () => Array.from(runtimeNoteMap.values()).map((note) => ({ id: note.text, text: note.text, afterId: note.afterId })),
     [runtimeNoteMap],
   );
 
