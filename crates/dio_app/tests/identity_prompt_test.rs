@@ -203,10 +203,12 @@ fn handshake_merged_identity_no_prefix() {
         !hs.contains("都在这段提示里"),
         "handshake must stop claiming the card is in the prompt:\n{hs}"
     );
-    //  缺席说的是缺席，而工具名一个都不提 —— 提了就是往台词里漏词。
+    //  握手说清提示里给了什么（设定、状态、记忆），缺什么由工具段旁的
+    //  `CARD_ABSENCE_NOTE` 逐项说（2026-12-26 改：旧句「角色卡不在这段提示里」
+    //  对一半错一半，设定其实就在提示里）。工具名一个都不提。
     assert!(
-        hs.contains("角色卡") && hs.contains("不在这段提示里"),
-        "handshake must state the card's absence plainly:\n{hs}"
+        hs.contains("下面给出你的设定"),
+        "handshake must say what the prompt carries:\n{hs}"
     );
     assert!(
         tools_named_in(&hs).is_empty(),
