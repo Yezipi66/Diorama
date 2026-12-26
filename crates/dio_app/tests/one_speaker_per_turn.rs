@@ -116,9 +116,20 @@ impl DirectorLlm for InsistsOn {
     }
 }
 
-/// 守规矩的导演：点候选名单里的第一个人（名单已经是「本回合能说话的人」）。
+/// 守规矩的导演：点候选里第一个本回合还没说过话的人；人人都说过了就交回玩家。
+///
+/// 2026-12-26 起有导演时由导演掌握话筒：运行时只拦「刚说完的那一位」，说过
+/// 的人可以再被点（A→B→A），什么时候停由导演决定（交回玩家）。这个替身用
+/// `set_turn_order` 看本回合谁说过，模拟一个「人人各说一次就交回」的导演。
 struct FirstCandidate {
     seen: Seen,
+    order: Mutex<Vec<String>>,
+}
+
+impl FirstCandidate {
+    fn new(seen: Seen) -> Self {
+        FirstCandidate { seen, order: Mutex::new(Vec::new()) }
+    }
 }
 
 impl DirectorLlm for FirstCandidate {
@@ -130,10 +141,20 @@ impl DirectorLlm for FirstCandidate {
         _card_gen: Option<dio_app::director_llm::CardGenSubmitter<'_>>,
     ) -> Result<CharacterId, DirectorError> {
         record(&self.seen, candidates);
+        if candidates.is_empty() {
+            return Err(DirectorError::NoCandidates);
+        }
+        let order = self.order.lock().unwrap();
         candidates
-            .first()
+            .iter()
+            .find(|(id, ..)| !order.iter().any(|o| o == id.as_str()))
             .map(|(id, _, _, _)| id.clone())
-            .ok_or(DirectorError::NoCandidates)
+            .ok_or(DirectorError::PlayerTurn)
+    }
+
+    fn set_turn_order(&self, order: &[(CharacterId, String)], owns_turn: bool) {
+        *self.order.lock().unwrap() =
+            if owns_turn { order.iter().map(|(id, _)| id.as_str().to_string()).collect() } else { Vec::new() };
     }
 }
 
@@ -368,7 +389,7 @@ fn an_unconscious_character_is_never_called_on() {
     ];
     let out = play(
         &f,
-        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        Some(Box::new(FirstCandidate::new(seen.clone()))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -510,7 +531,7 @@ fn a_scene_with_nobody_able_to_speak_produces_no_reply() {
     ];
     let out = play(
         &f,
-        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        Some(Box::new(FirstCandidate::new(seen.clone()))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -553,19 +574,16 @@ fn a_character_speaks_at_most_once_per_user_turn() {
         1,
         "被坚持点名的角色只能发一次言：\n{out}"
     );
+    //  2026-12-26：导演掌握话筒时，点了刚说完的人 = 无效答复 = 交回玩家
+    //  （所有者：「无效输出就是轮到玩家，不是重试三次再轮转」）。
     assert_eq!(
         count(&out, &format!("@speaker {}", f.b)),
-        1,
-        "另一个角色拿到一次发言：\n{out}"
+        0,
+        "无效答复之后不再轮转塞人：\n{out}"
     );
-    assert!(
-        out.contains("has already spoken in this turn"),
-        "第二次点名必须被拒绝，理由要留在输出里：\n{out}"
-    );
-    assert!(
-        out.contains("降级 round-robin"),
-        "拒绝之后要降级到 round-robin，而不是把回合丢了：\n{out}"
-    );
+    assert!(out.contains("@lane director ok 玩家"), "无效答复交回玩家：\n{out}");
+    assert!(!out.contains("降级 round-robin"), "不再降级轮转：\n{out}");
+    assert!(!out.contains("retrying"), "无效答复不重试：\n{out}");
 
     // 第二轮起的候选名单里，都不该再有已经说过话的人。
     let seen = seen.lock().unwrap();
@@ -592,7 +610,7 @@ fn the_next_question_does_not_offer_the_one_who_spoke() {
     ];
     let out = play(
         &f,
-        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        Some(Box::new(FirstCandidate::new(seen.clone()))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -601,16 +619,14 @@ fn the_next_question_does_not_offer_the_one_who_spoke() {
     );
 
     let seen = seen.lock().unwrap();
-    //  第三次选人只剩最后一个人：单候选短路（2026-12-17）不再问导演，
-    //  直接让他开口。
-    assert_eq!(
-        seen.len(),
-        2,
-        "有得选时才问：三个角色各说一次，第三次只剩一人不问：{seen:?}"
-    );
+    //  2026-12-26：候选只拦刚说完的那一位。三人各说一次，第四次问导演时
+    //  它交回玩家：一共问四次。
+    assert_eq!(seen.len(), 4, "三次点人 + 一次交回玩家：{seen:?}");
     assert_eq!(seen[0].len(), 3, "第一轮三个候选都在：{seen:?}");
-    assert_eq!(seen[1].len(), 2, "第二轮少一个：{seen:?}");
-    assert!(!seen[1].contains(&f.a), "说过话的人不再进候选：{seen:?}");
+    assert!(!seen[1].contains(&f.a), "刚说完的人不在下一次候选里：{seen:?}");
+    assert!(seen[2].contains(&f.a), "隔一位之后可以再被点（A→B→A）：{seen:?}");
+    assert!(!seen[2].contains(&f.b), "刚说完的人不在下一次候选里：{seen:?}");
+    assert!(out.contains("@lane director ok 玩家"), "人人说过之后交回玩家：\n{out}");
 
     assert_eq!(speakers(&out, &f.ids()), vec![1, 1, 1], "{out}");
 }
@@ -641,9 +657,7 @@ fn a_dropped_reply_does_not_consume_the_characters_turn() {
     let out = play_with_model(
         &f,
         &model,
-        Some(Box::new(FirstCandidate {
-            seen: Arc::new(Mutex::new(Vec::new())),
-        })),
+        Some(Box::new(FirstCandidate::new(Arc::new(Mutex::new(Vec::new()))))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -681,9 +695,7 @@ fn director_economy_mode_asks_the_llm_once_per_turn() {
     let seen_on: Seen = Arc::new(Mutex::new(Vec::new()));
     let out_on = play_economy(
         &f,
-        Some(Box::new(FirstCandidate {
-            seen: seen_on.clone(),
-        })),
+        Some(Box::new(FirstCandidate::new(seen_on.clone()))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -705,9 +717,7 @@ fn director_economy_mode_asks_the_llm_once_per_turn() {
     let seen_off: Seen = Arc::new(Mutex::new(Vec::new()));
     let out_off = play_economy(
         &f,
-        Some(Box::new(FirstCandidate {
-            seen: seen_off.clone(),
-        })),
+        Some(Box::new(FirstCandidate::new(seen_off.clone()))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -718,8 +728,8 @@ fn director_economy_mode_asks_the_llm_once_per_turn() {
     //  2026-12-17）。前两次照旧问。
     assert_eq!(
         seen_off.lock().unwrap().len(),
-        2,
-        "默认路径每次有得选时都问 director LLM，只剩一人时不问：{seen:?}",
+        4,
+        "默认路径由导演掌握话筒：三次点人 + 一次交回玩家：{seen:?}",
         seen = seen_off.lock().unwrap()
     );
     assert_eq!(
@@ -758,7 +768,7 @@ fn a_single_candidate_skips_the_director_unless_a_newcomer_could_be_asked_for() 
     let out = play_with_settings(
         &f,
         &PlainChat,
-        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        Some(Box::new(FirstCandidate::new(seen.clone()))),
         healths,
         "这是哪？\n/quit\n",
         "single_no_tool",
@@ -775,7 +785,7 @@ fn a_single_candidate_skips_the_director_unless_a_newcomer_could_be_asked_for() 
     let out = play_with_settings(
         &f,
         &PlainChat,
-        Some(Box::new(FirstCandidate { seen: seen.clone() })),
+        Some(Box::new(FirstCandidate::new(seen.clone()))),
         healths,
         "这是哪？\n/quit\n",
         "single_with_tool",

@@ -4931,6 +4931,10 @@ where
         let mut force_next_selection = false;
         //  一次说完（owner 裁决）：同一个角色在一个用户回合里只说一次。
         let mut spoken_this_turn: Vec<CharacterId> = Vec::new();
+        //  导演掌握话筒时，本回合点过几次人（不论说没说成）。硬上限按它算：
+        //  说话失败的人不进 `spoken_this_turn`、也不进衰减计数，没有这一格，
+        //  导演反复点同一个说不出话的人就停不下来。
+        let mut director_picks_this_turn: u32 = 0;
         //  代演那句就是这个角色本回合说的话：一次说完，接话的是别人。台上只有
         //  他一个人时不拦 —— 否则「代演后接话」在单角色故事里永远没人接。
         if let Some(actor) = after_as.as_ref().filter(|_| characters.len() > 1) {
@@ -5060,11 +5064,26 @@ where
             //  回答一句它没听见的话。判据改为那条用户消息的 `seq` 上的站位，
             //  与 `judge_turns` 同源；两侧都没位置（没有地图的会话）按「一屋」
             //  算，否则没地图的会话谁都接不了话。
+            //  有导演时由导演掌握话筒（所有者 2026-12-26）：玩家说完 → 导演点一个
+            //  角色 → 说完 → 导演再点下一个角色或交回玩家。这一段里不跑衰减，
+            //  说过的人也可以再被点（A→B→A），只是不能紧接着自己再说一遍；
+            //  兜底只有硬上限。导演本回合失败降级、省话模式问过一次之后，回到
+            //  轮转 + 衰减 + 一次说完。
+            let director_owns = director_llm.is_some()
+                && !director_degraded_this_turn
+                && !(settings.director_economy_mode && first_director_pick_done)
+                && characters.len() > 1;
             let still_able: Vec<(CharacterId, String)> = known
                 .iter()
                 .filter(|(id, name)| {
-                    //  「一次说完」对 @ 也成立：说过的人不再开口。
-                    if spoken_this_turn.contains(id) {
+                    //  「一次说完」对 @ 也成立：说过的人不再开口。有导演时只拦
+                    //  刚说完的那一位（不让同一个人连着说两段）。
+                    let blocked = if director_owns {
+                        spoken_this_turn.last() == Some(id)
+                    } else {
+                        spoken_this_turn.contains(id)
+                    };
+                    if blocked {
                         return false;
                     }
                     //  @ 点名强拉（owner 2026-11-18）：「哪怕不在场，哪怕昏迷，都要
@@ -5105,6 +5124,9 @@ where
                 pool_was_empty = true;
                 break;
             }
+            if director_owns && director_picks_this_turn >= settings.hard_cap.max(1) {
+                break;
+            }
             let able_ids: Vec<CharacterId> = still_able.iter().map(|(id, _)| id.clone()).collect();
             //  在场、听得见、只是开不了口的人（昏迷、沉睡……）：交给导演当名册
             //  背景，标明无法接话，不进候选。「某某醒了没有」靠它才认得出某某是谁、
@@ -5143,7 +5165,10 @@ where
                 llm.set_world(&cast_world);
             }
 
-            if !addressed_checked {
+            //  「玩家点了谁」的预判队列：有导演掌握话筒时不用 —— 它会绕过导演
+            //  先排好人（2026-12-26 殿侧那一轮：预判先排了一位，导演又三次点
+            //  她，三次都被判无效）。谁先接话由导演这一次决定。
+            if !addressed_checked && !director_owns {
                 addressed_checked = true;
                 if current_mentions.is_empty() && characters.len() > 1 && !said_is_only_inner_voice {
                     if let Some(llm) = director_llm.as_ref().filter(|_| !director_degraded_this_turn) {
@@ -5227,7 +5252,7 @@ where
                 //  一次说完不需要额外约束它：mention 只在回合第一次迭代生效，
                 //  那时还没人说过话。
                 director.decide_responder(&current_mentions, &known, &mut rng)
-            } else if (!force_next_selection && !director.should_continue(&mut rng))
+            } else if (!director_owns && !force_next_selection && !director.should_continue(&mut rng))
                 || !director.within_hard_cap()
             {
                 // Decay says stop → hand the mic back to the user
@@ -5235,6 +5260,9 @@ where
             } else if director_llm.is_some()
                 && able_ids.len() == 1
                 && (!card_request_available || first_director_pick_done)
+                //  导演掌握话筒、已经有人说过：剩下的那一位接不接，还是交回玩家，
+                //  仍要问导演。
+                && !(director_owns && !spoken_this_turn.is_empty())
             {
                 //  只剩一个能开口的人：「谁接话」没有可问的。还要问导演的只有
                 //  「要不要加新人」，而那只在本回合第一次选人、且建角色的工具还
@@ -5285,6 +5313,28 @@ where
                     .iter()
                     .map(|t| format!("{}: {}", t.speaker, t.body))
                     .collect();
+
+                //  本回合谁已经按什么顺序说过：导演据此判断这句话回应够了没有，
+                //  该接着点人还是交回玩家（只在导演掌握话筒时给）。
+                let turn_order: Vec<(CharacterId, String)> = if director_owns {
+                    spoken_this_turn
+                        .iter()
+                        .map(|id| {
+                            let name = characters
+                                .iter()
+                                .find(|(cid, ..)| cid == id)
+                                .map(|(_, card, ..)| card.core.name.clone())
+                                .unwrap_or_else(|| id.as_str().to_string());
+                            (id.clone(), name)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                llm.set_turn_order(&turn_order, director_owns);
+                //  导演说「交回玩家」或给了无效答复（掌握话筒时）：本回合到此为止。
+                let mut director_yielded = false;
+                let mut director_invalid: Option<String> = None;
 
                 //  Retry with exponential backoff. If all attempts fail,
                 // silently fall back to round-robin for the remainder of this turn.
@@ -5379,6 +5429,20 @@ where
                             }
                             break;
                         }
+                        Err(crate::director_llm::DirectorError::PlayerTurn)
+                            if director_owns && !spoken_this_turn.is_empty() =>
+                        {
+                            director_yielded = true;
+                            writeln!(out, "{LANE_DIRECTOR} ok 玩家\n").map_err(io_failed)?;
+                            break;
+                        }
+                        //  掌握话筒时，答非所问不重试：重试三次再轮转，正是那一轮
+                        //  「同一个人被点三次、最后轮到别人」的来路。
+                        Err(crate::director_llm::DirectorError::InvalidResponse(msg)) if director_owns => {
+                            last_err_msg = msg.clone();
+                            director_invalid = Some(msg);
+                            break;
+                        }
                         Err(e) => {
                             last_err_msg = e.to_string();
                             if attempt + 1 < max_retries {
@@ -5458,6 +5522,8 @@ where
                         "outcome: {}\n",
                         match &director_result {
                             Some(id) => format!("selected {}", id.as_str()),
+                            None if director_yielded => "player".to_string(),
+                            None if director_invalid.is_some() => format!("invalid: {last_err_msg}"),
                             None => format!("failed after {max_retries} attempts: {last_err_msg}"),
                         }
                     ));
@@ -5469,6 +5535,17 @@ where
 
                 if director_result.is_some() {
                     director_result.clone()
+                } else if director_yielded {
+                    //  导演判定这句话回应够了：话筒交回玩家。不是失败。
+                    director_should_have_decided = false;
+                    None
+                } else if director_invalid.is_some() && !spoken_this_turn.is_empty() {
+                    //  已经有人接过话，导演又答不出有效的下一位：按所有者的规则
+                    //  当作交回玩家，不再轮转硬塞一个人。
+                    director_should_have_decided = false;
+                    writeln!(out, "{LANE_DIRECTOR} ok 玩家\n").map_err(io_failed)?;
+                    eprintln!("⚠ 导演答复无效，交回玩家：{last_err_msg}");
+                    None
                 } else {
                     //  `@note`：这是**行为变化**（这一轮改成轮转选人），玩家该
                     //  知道，但必须以运行时小字出现 —— 不带前缀会被拼进上一条
@@ -5539,6 +5616,9 @@ where
                 .unwrap_or_else(|| characters[0].1.clone());
 
             director.advance_round_robin();
+            if director_owns {
+                director_picks_this_turn += 1;
+            }
 
             writeln!(out, "@speaker {}", target_character.as_str()).map_err(io_failed)?;
             let phase_head = format!(

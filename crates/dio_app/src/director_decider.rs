@@ -98,6 +98,9 @@ pub struct DeciderDirector<B: DecisionBackend> {
     world: Mutex<String>,
     /// 选角层（角色卡那一路）。没有时退回旧路：最近原话直接当意图。
     cast: Option<Box<dyn CastWriter>>,
+    /// 本回合已按顺序说过话的人。非空 = 导演掌握话筒且有人接过话，下一位
+    /// 可以是「玩家」（交回话筒）。
+    turn_order: Mutex<Vec<(CharacterId, String)>>,
 }
 
 impl<B: DecisionBackend> DeciderDirector<B> {
@@ -111,6 +114,7 @@ impl<B: DecisionBackend> DeciderDirector<B> {
             offstage: Mutex::new(Vec::new()),
             world: Mutex::new(String::new()),
             cast: None,
+            turn_order: Mutex::new(Vec::new()),
         }
     }
 
@@ -131,7 +135,13 @@ impl<B: DecisionBackend> DeciderDirector<B> {
             .into_iter()
             .filter(|(id, ..)| !candidates.iter().any(|(cid, ..)| cid == id))
             .collect();
-        render_state(candidates, &bystanders, recent_turns, user_input)
+        let mut state = render_state(candidates, &bystanders, recent_turns, user_input);
+        let order = self.turn_order.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !order.is_empty() {
+            let names: Vec<String> = order.iter().map(|(_, name)| name.clone()).collect();
+            state.push_str(&format!("\n本回合已发言（按顺序）：{}\n", names.join(" → ")));
+        }
+        state
     }
 
     fn cooled_down(&self) -> bool {
@@ -152,9 +162,10 @@ impl<B: DecisionBackend> DeciderDirector<B> {
         let state = self.state(candidates, recent_turns, user_input);
         let ask_new = allow_new_char && card_gen.is_some() && self.cooled_down();
 
+        let can_yield = !self.turn_order.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
         let mut questions = Map::new();
-        if candidates.len() > 1 {
-            questions.insert("next_speaker".into(), next_speaker_question(candidates));
+        if candidates.len() > 1 || can_yield {
+            questions.insert("next_speaker".into(), next_speaker_question(candidates, can_yield));
         }
         if ask_new {
             questions.insert(
@@ -196,11 +207,14 @@ impl<B: DecisionBackend> DeciderDirector<B> {
             }
         }
 
-        if candidates.len() == 1 {
+        if candidates.len() == 1 && !can_yield {
             return Ok(candidates[0].0.clone());
         }
         let probabilities = choice_probabilities(&answers, "next_speaker")
             .ok_or_else(|| DirectorError::InvalidResponse("next_speaker 没有给出概率".into()))?;
+        if can_yield && player_leads(&probabilities) {
+            return Err(DirectorError::PlayerTurn);
+        }
         Ok(pick_next(candidates, &probabilities, self.tuning.decide_ratio))
     }
 
@@ -282,6 +296,11 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
 
     fn set_world(&self, world: &str) {
         *self.world.lock().unwrap_or_else(|e| e.into_inner()) = world.to_owned();
+    }
+
+    fn set_turn_order(&self, order: &[(CharacterId, String)], owns_turn: bool) {
+        *self.turn_order.lock().unwrap_or_else(|e| e.into_inner()) =
+            if owns_turn { order.to_vec() } else { Vec::new() };
     }
 
     fn begin_turn(&self) {
@@ -413,16 +432,31 @@ fn render_state(
     state
 }
 
-fn next_speaker_question(candidates: &[Candidate]) -> Value {
+/// 「交回玩家」这个选项在单选题里的码。
+pub const PLAYER_CHOICE: &str = "player";
+
+fn next_speaker_question(candidates: &[Candidate], can_yield: bool) -> Value {
     let mut criteria = Map::new();
     for (id, card, _, _) in candidates {
         criteria.insert(id.as_str().to_owned(), Value::String(card.core.name.clone()));
+    }
+    if can_yield {
+        criteria.insert(
+            PLAYER_CHOICE.to_owned(),
+            Value::String("玩家（这句话已经回应够了，或接下来该玩家开口）".into()),
+        );
     }
     json!({
         "type": "choice",
         "instructions": template::render(&DIRECTOR_DECIDE_NEXT, &[]),
         "criteria": criteria,
     })
+}
+
+/// 「玩家」一项概率最高（并列也算）：交回话筒。
+fn player_leads(probabilities: &[(String, f64)]) -> bool {
+    let player = probabilities.iter().find(|(c, _)| c == PLAYER_CHOICE).map(|(_, p)| *p).unwrap_or(0.0);
+    player > 0.0 && probabilities.iter().all(|(c, p)| c == PLAYER_CHOICE || *p <= player + 1e-9)
 }
 
 /// 是非题的「是」概率。`refusal` 或缺字段 = 没答。
@@ -740,6 +774,25 @@ mod tests {
             got.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
             ["char_00000002", "char_00000001", "char_00000004", "char_00000003"]
         );
+    }
+
+    // 所有者 2026-12-26：有人接过话之后，「玩家」也是下一位的一个选项。
+    #[test]
+    fn player_option_appears_only_after_someone_has_spoken() {
+        let c = vec![cand(1, "小周", 3), cand(2, "老王", 1)];
+        let without = next_speaker_question(&c, false);
+        assert!(without["criteria"].get(PLAYER_CHOICE).is_none());
+        let with = next_speaker_question(&c, true);
+        assert!(with["criteria"].get(PLAYER_CHOICE).is_some());
+    }
+
+    #[test]
+    fn player_leads_only_when_its_probability_is_the_highest() {
+        let p = |v: &[(&str, f64)]| v.iter().map(|(c, x)| (c.to_string(), *x)).collect::<Vec<_>>();
+        assert!(player_leads(&p(&[("player", 0.6), ("char_00000001", 0.4)])));
+        assert!(player_leads(&p(&[("player", 0.5), ("char_00000001", 0.5)])));
+        assert!(!player_leads(&p(&[("player", 0.3), ("char_00000001", 0.7)])));
+        assert!(!player_leads(&p(&[("char_00000001", 1.0)])));
     }
 
     #[test]

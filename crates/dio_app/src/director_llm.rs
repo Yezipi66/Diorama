@@ -92,6 +92,12 @@ pub trait DirectorLlm: Send + Sync {
     /// 不进对话。默认忽略。
     fn set_offstage(&self, _offstage: &[(CharacterId, CharacterCard)]) {}
 
+    /// 本回合已经按顺序说过话的人，以及导演此刻是否掌握话筒。
+    ///
+    /// 掌握话筒且已有人说过时，导演可以答「交回玩家」（[`DirectorError::PlayerTurn`]）。
+    /// 默认忽略：测试替身与旧实现照旧只选人。
+    fn set_turn_order(&self, _order: &[(CharacterId, String)], _owns_turn: bool) {}
+
     /// 设定集与玩家所在场景，已拼成文字（见 [`crate::director_cast::render_world`]）。
     /// 只给选角层定来者的题材与身份，不进决策模型的名册。默认忽略。
     fn set_world(&self, _world: &str) {}
@@ -120,6 +126,8 @@ pub enum DirectorError {
     InvalidResponse(String),
     /// No candidates available to choose from
     NoCandidates,
+    /// 导演判定这句话已经回应够了：话筒交回玩家。不是失败。
+    PlayerTurn,
 }
 
 impl std::fmt::Display for DirectorError {
@@ -130,6 +138,7 @@ impl std::fmt::Display for DirectorError {
                 write!(f, "invalid character id in response: {}", msg)
             }
             DirectorError::NoCandidates => write!(f, "no candidates available"),
+            DirectorError::PlayerTurn => write!(f, "director hands the turn back to the player"),
         }
     }
 }
@@ -386,13 +395,26 @@ fn submit_card_request(
 /// HTTP-backed director LLM using the same ChatModel trait.
 pub struct HttpDirectorLlm<M: ChatModel> {
     model: M,
+    /// 本回合已说过话的人（按顺序）；空 = 还没人接话，不给「交回玩家」这个选项。
+    turn_order: std::sync::Mutex<Vec<(CharacterId, String)>>,
 }
 
 impl<M: ChatModel> HttpDirectorLlm<M> {
     /// Create a new HttpDirectorLlm from a ChatModel backend.
     pub fn new(model: M) -> Self {
-        Self { model }
+        Self { model, turn_order: std::sync::Mutex::new(Vec::new()) }
     }
+
+    fn order(&self) -> Vec<(CharacterId, String)> {
+        self.turn_order.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// 模型答「交回玩家」的几种写法：`player`、`user`、`玩家`，或玩家自己的 `user_` id。
+pub fn is_player_answer(text: &str) -> bool {
+    let t = text.trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '`' || c == '。' || c == '.');
+    let lower = t.to_ascii_lowercase();
+    lower == "player" || lower == "user" || t == "玩家" || lower.starts_with("user_")
 }
 
 fn decide_with<M: ChatModel>(
@@ -402,6 +424,7 @@ fn decide_with<M: ChatModel>(
     user_input: &str,
     mut card_gen: Option<CardGenSubmitter<'_>>,
     rejected_proposal: bool,
+    turn_order: &[(CharacterId, String)],
 ) -> Result<CharacterId, DirectorError> {
     if candidates.is_empty() {
         return Err(DirectorError::NoCandidates);
@@ -409,8 +432,19 @@ fn decide_with<M: ChatModel>(
 
     // The tool is advertised only when it can actually be performed.
     let card_tool = card_gen.is_some();
-    let (base_system, base_user) =
+    let (base_system, mut base_user) =
         build_director_prompt(candidates, recent_turns, user_input, card_tool, rejected_proposal);
+    //  掌握话筒、已经有人接过话：把本回合的发言顺序摆出来，并给「交回玩家」
+    //  这个选项。这一段只在有人说过之后才出现 —— 玩家那句话至少要有一个人接。
+    let can_yield = !turn_order.is_empty();
+    if can_yield {
+        let order: Vec<String> =
+            turn_order.iter().map(|(id, name)| format!("{name}（{}）", id.as_str())).collect();
+        base_user.push_str(&format!(
+            "\n## 本回合已发言（按顺序）\n{}\n刚说完的人不能紧接着再说。玩家那句话已经得到足够回应、或者接下来该玩家开口时，输出 player 交回玩家；还有人该接话时，输出那个人的角色 ID。\n",
+            order.join(" → ")
+        ));
+    }
 
         // feat/llm-tools Phase 5: the tool loop. The director may query
         // (participants / summary / stats) before deciding. `submit_interaction`
@@ -459,6 +493,9 @@ fn decide_with<M: ChatModel>(
                 let id = call
                     .arg_str("character_id")
                     .ok_or_else(|| DirectorError::InvalidResponse(text.to_string()))?;
+                if can_yield && is_player_answer(id) {
+                    return Err(DirectorError::PlayerTurn);
+                }
                 let id = CharacterId::try_new(id)
                     .map_err(|_| DirectorError::InvalidResponse(text.to_string()))?;
                 if !candidates.iter().any(|(cid, _, _, _)| cid == &id) {
@@ -469,6 +506,9 @@ fn decide_with<M: ChatModel>(
 
             let calls = crate::tool_call::parse_tool_calls(text);
             if calls.is_empty() {
+                if can_yield && is_player_answer(text) {
+                    return Err(DirectorError::PlayerTurn);
+                }
                 // Bare ID text — the classic format, unchanged.
                 let id = CharacterId::try_new(text)
                     .map_err(|_| DirectorError::InvalidResponse(text.to_string()))?;
@@ -512,6 +552,9 @@ fn decide_with<M: ChatModel>(
                 let final_reply = model.reply(&ChatRequest::new(&final_rendered));
                 if let Ok(reply) = final_reply {
                     let text = reply.text.trim();
+                    if can_yield && is_player_answer(text) {
+                        return Err(DirectorError::PlayerTurn);
+                    }
                     // Try parsing as a bare ID
                     if let Ok(id) = CharacterId::try_new(text) {
                         if candidates.iter().any(|(cid, _, _, _)| cid == &id) {
@@ -534,6 +577,11 @@ fn decide_with<M: ChatModel>(
                     }
                 }
 
+                //  掌握话筒、已经有人接过话：还是答不出来，就当交回玩家
+                //  （所有者 2026-12-26：无效输出就是轮到玩家）。
+                if can_yield {
+                    return Err(DirectorError::PlayerTurn);
+                }
                 // Still no decision after the tool budget. Pick
                 // deterministically — the *least*-spoken candidate.
                 //
@@ -597,6 +645,7 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             user_input,
             card_gen,
             false,
+            &self.order(),
         )
     }
 
@@ -614,7 +663,13 @@ impl<M: ChatModel + Send + Sync> DirectorLlm for HttpDirectorLlm<M> {
             user_input,
             card_gen,
             true,
+            &self.order(),
         )
+    }
+
+    fn set_turn_order(&self, order: &[(CharacterId, String)], owns_turn: bool) {
+        let mut slot = self.turn_order.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = if owns_turn { order.to_vec() } else { Vec::new() };
     }
 }
 
@@ -903,6 +958,55 @@ mod tests {
         let result = director.decide(&one_candidate(), &[], "你好", None);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().as_str(), "char_00000001");
+    }
+
+    // 所有者 2026-12-26：有导演时由导演决定下一位或交回玩家。
+    #[test]
+    fn player_answer_hands_the_turn_back_once_someone_has_spoken() {
+        let director = HttpDirectorLlm::new(ScriptedModel::new(vec!["player"]));
+        director.set_turn_order(&[(CharacterId::new("char_00000002"), "书记官".into())], true);
+        assert!(matches!(
+            director.decide(&one_candidate(), &[], "你好", None),
+            Err(DirectorError::PlayerTurn)
+        ));
+
+        let director = HttpDirectorLlm::new(ScriptedModel::new(vec![
+            "{\"tool\": \"submit_interaction\", \"args\": {\"character_id\": \"玩家\"}}",
+        ]));
+        director.set_turn_order(&[(CharacterId::new("char_00000002"), "书记官".into())], true);
+        assert!(matches!(
+            director.decide(&one_candidate(), &[], "你好", None),
+            Err(DirectorError::PlayerTurn)
+        ));
+    }
+
+    #[test]
+    fn player_is_not_an_answer_before_anyone_has_spoken() {
+        let director = HttpDirectorLlm::new(ScriptedModel::new(vec!["player", "player"]));
+        director.set_turn_order(&[], true);
+        assert!(!matches!(
+            director.decide(&one_candidate(), &[], "你好", None),
+            Err(DirectorError::PlayerTurn)
+        ));
+    }
+
+    #[test]
+    fn turn_order_is_shown_and_cleared_when_the_director_does_not_own_the_turn() {
+        let director = HttpDirectorLlm::new(EchoModel { response: String::new() });
+        director.set_turn_order(&[(CharacterId::new("char_00000002"), "书记官".into())], true);
+        assert_eq!(director.order().len(), 1);
+        director.set_turn_order(&[(CharacterId::new("char_00000002"), "书记官".into())], false);
+        assert!(director.order().is_empty());
+    }
+
+    #[test]
+    fn is_player_answer_accepts_the_usual_spellings() {
+        for t in ["player", "Player", " 玩家 ", "\"player\"", "user", "user_00000001", "player。"] {
+            assert!(is_player_answer(t), "{t}");
+        }
+        for t in ["char_00000001", "玩家说", ""] {
+            assert!(!is_player_answer(t), "{t}");
+        }
     }
 
     #[test]
