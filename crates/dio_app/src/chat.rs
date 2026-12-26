@@ -859,6 +859,9 @@ const IDENTITY_SEGMENT_LABEL: &str = "character.character_core";
 /// 追随 / 寄宿 / 现身那一段的标签。只出现在当事人自己的提示里。
 const BOND_SEGMENT_LABEL: &str = "character.companion_bond";
 
+/// 请求最末尾「【记】」一栏的段名（见 `note_slot`）。
+const NOTE_SLOT_LABEL: &str = "turn.note_slot";
+
 /// ❷ 工具清单末尾那句：说清角色卡**不在**提示里。
 ///
 /// 原先这里是按轮次分的两句，前 5 轮那句「你的角色卡已注入提示」是**假话**
@@ -878,23 +881,6 @@ const BOND_SEGMENT_LABEL: &str = "character.companion_bond";
 /// 照实说给了什么、缺什么。仍然不点名任何工具。
 const CARD_ABSENCE_NOTE: &str =
     "提示里已经给了你的名字、设定、原则、此刻的心情、对别人的看法和想起来的记忆；性格与长期目标没有写在这里。要读更多、要改，办法都在上面的清单里。";
-
-/// 何时写记忆与状态：给判断标准，不列情形（所有者 2026-12-26：列出来的
-/// 情形模型会当成全部，而需要更新的情况列不完）。
-///
-/// 试验期：几种口吻用 `DIORAMA_SELF_WRITE_GUIDE`（0/1/2/3）在真实模型上比，
-/// 定稿后只留一种。
-fn self_write_guide() -> &'static str {
-    const V1: &str = "你下一次开口时，不会记得这一轮。能带过去的，只有你写进记忆和状态里的东西。所以每次说完，对照两件事：刚发生的事，以后的你会不会想知道，会就记下来；你此刻对自己、对在场某个人（包括玩家）的看法，和状态里写的还一不一样，不一样就改。都不是，就什么也不写。";
-    const V2: &str = "【记忆与状态】本轮的经过不会保留到下一轮，跨轮延续只依靠你写入的记忆与状态。每次回复后自行判断：本轮发生的事若对之后的你有用，写入记忆；你对自己或在场者（含玩家）的看法与状态记录不一致时，更新状态。两者都不满足时不写。";
-    const V3: &str = "写入规则：之后还需要知道的事 → write_own_memory；对自己或在场者（含玩家）的看法、心情与状态记录不符 → 对应的 set_own_* 工具。都不满足则不调用。";
-    match std::env::var("DIORAMA_SELF_WRITE_GUIDE").as_deref() {
-        Ok("0") => "",
-        Ok("2") => V2,
-        Ok("3") => V3,
-        _ => V1,
-    }
-}
 
 /// 问题 3：世界状态结算进行中的运行时行（`@note` 通道）。
 ///
@@ -6157,14 +6143,7 @@ where
             //  按轮次分两句还会在同一轮里自相矛盾）。
             inputs.tools = Some(Annotated::new(
                 dio_core::runtime_input::ToolInventory {
-                    text: {
-                        let guide = self_write_guide();
-                        if guide.is_empty() {
-                            format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n")
-                        } else {
-                            format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n\n{guide}\n")
-                        }
-                    },
+                    text: format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"),
                 },
                 //  这两个值必须与 `composer::static_annotation` 的 180 号行
                 //  一致 —— 表是唯一真源，带错的轴是一个硬错误，不是一个警告。
@@ -6470,6 +6449,8 @@ where
             // process, so one recorded against a reply that is thrown away is a
             // permanent fact about something the user never saw.
             let mut deferred_self_memory: Option<crate::chat_tools::SelfMemoryWrite> = None;
+            //  这条回复末尾「【记】」一栏里拆出来的几句，回复落盘后再写。
+            let mut slot_notes: Vec<crate::note_slot::Note> = Vec::new();
 
             // 角色 A 提议改角色 B 的状态：只登记，回复落盘后写 pending。
             // 与自写状态分开：提议不落地，只有主人审核后才改客观状态层。
@@ -6558,12 +6539,26 @@ where
                         //  锚定放请求末尾 —— 它是模型读到的最后一句。forced
                         //  路径已经有 director.must_speak，不重复。
                         let mut segments = rendered.segments.clone();
+                        //  「【记】」一栏（note_slot.rs）：角色以前的回复后面都补上
+                        //  「【记】无」—— 实测里历史带着这一栏，填写率从 6/20 升到
+                        //  16/21；全是「无」的历史也顺带告诉模型平时是什么比例。
+                        for seg in segments.iter_mut() {
+                            if matches!(seg.speaker, Some(TurnSpeaker::Character { .. })) {
+                                seg.text = format!("{}\n\n{}", seg.text.trim_end(), crate::note_slot::EMPTY_NOTE_LINE);
+                            }
+                        }
                         segments.push(dio_core::render::RenderedSegment {
                             label: "turn.speaker_anchor".into(),
                             text: speaker_anchor(
                                 reference_names.label_for(&target_character).as_deref().unwrap_or(""),
                                 target_character.as_str(),
                             ),
+                            speaker: None,
+                        });
+                        //  放在最后：埋进开头那一大段系统提示时 0/20。
+                        segments.push(dio_core::render::RenderedSegment {
+                            label: NOTE_SLOT_LABEL.into(),
+                            text: crate::note_slot::NOTE_SLOT_TEXT.into(),
                             speaker: None,
                         });
                         dio_core::render::RenderedInput { segments }
@@ -6630,6 +6625,8 @@ where
                     let stream_started = std::cell::Cell::new(false);
                     let stream_suppressed = std::cell::Cell::new(false);
                     let stream_leak = std::cell::Cell::new(false);
+                    //  已经推给前端的字节数：「【记】」一栏不上屏，流式也一样。
+                    let stream_emitted = std::cell::Cell::new(0usize);
                     let stream_can_retry = !forced_speech;
                     let reply_result = {
                         let sink = std::cell::RefCell::new(&mut *out);
@@ -6665,11 +6662,28 @@ where
                                 return;
                             }
                             if delta.is_empty() { return; }
+                            //  只推「【记】」之前的部分；结尾半个「【」「【记」先扣着，
+                            //  等下一段来了再判。
+                            let mark = crate::note_slot::NOTE_MARK;
+                            let visible_end = match accumulated.find(mark) {
+                                Some(at) => at,
+                                None => {
+                                    let held = ["【记", "【"]
+                                        .iter()
+                                        .find(|p| accumulated.ends_with(*p))
+                                        .map_or(0, |p| p.len());
+                                    accumulated.len() - held
+                                }
+                            };
+                            let start = stream_emitted.get();
+                            if visible_end <= start { return; }
+                            let piece = accumulated[start..visible_end].to_owned();
+                            stream_emitted.set(visible_end);
                             stream_visible.set(true);
                             let payload = serde_json::json!({
                                 "character_id": target_character.as_str(),
                                 "character_name": card.core.name,
-                                "text": delta,
+                                "text": piece,
                                 "reset": false,
                             });
                             if let Ok(mut writer) = sink.try_borrow_mut() {
@@ -6790,6 +6804,13 @@ where
                         // assumption that leaked 240 turns once already.
                         let mut cleaned =
                             crate::tool_call::strip_tool_lines(reply.text.trim()).to_string();
+                        //  先把「【记】」一栏从台词里拆出来：它只给运行时看，
+                        //  不上屏、不进记录，也不该被下面的漏词检查当成台词。
+                        {
+                            let (speech, notes) = crate::note_slot::split(&cleaned);
+                            cleaned = speech;
+                            slot_notes = notes;
+                        }
                         //  2026-12-08：模型把提示词当台词说了出来（点名
                         // get_own_state、「现在请你作为…做出回应」）。这不是一句
                         // 能上屏的话：先给一次重说的机会；重说还漏，就只留下
@@ -7723,6 +7744,99 @@ where
                     }
                     Err(e) => {
                         writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?;
+                    }
+                }
+            }
+
+            //  「【记】」一栏：事进记忆（与已有记忆太像的丢掉），看法、心情
+            //  跟现在一样就不改。主人永远是这一轮的发言者。
+            if !slot_notes.is_empty() {
+                let people: Vec<(String, String)> = characters
+                    .iter()
+                    .map(|(id, card, ..)| (id.as_str().to_owned(), card.core.name.clone()))
+                    .chain(std::iter::once((
+                        args.user.as_str().to_owned(),
+                        reference_names.label_for(&args.user).unwrap_or("").to_owned(),
+                    )))
+                    .collect();
+                let owner = target_character.clone();
+                let scope = dio_core::memory::CharacterMemoryScope::new(
+                    resolved.session.clone(),
+                    owner.clone(),
+                );
+                let mut known_bodies: Vec<String> = {
+                    use dio_core::memory::CharacterMemoryRepository as _;
+                    repo.memories_for(&scope)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|m| repo.effective_revisions(&m.id).ok()?.pop())
+                        .map(|r| r.content.body)
+                        .collect()
+                };
+                for note in std::mem::take(&mut slot_notes) {
+                    match note {
+                        crate::note_slot::Note::Memory(body) => {
+                            if known_bodies.iter().any(|k| crate::note_slot::is_near_duplicate(k, &body)) {
+                                continue;
+                            }
+                            let write = crate::self_write::SelfWrite { owner: owner.clone(), body: body.clone() };
+                            match crate::self_write::commit(&mut repo, &resolved.session, &write, recorded as u64) {
+                                Ok(_) => {
+                                    self_write_counter.record_write(&owner);
+                                    known_bodies.push(body);
+                                }
+                                Err(e) => writeln!(out, "（这一件没有记住：{e}）").map_err(io_failed)?,
+                            }
+                        }
+                        crate::note_slot::Note::View { who, summary } => {
+                            let Some(target) = crate::note_slot::resolve_who(
+                                &who,
+                                people.iter().map(|(i, n)| (i.as_str(), n.as_str())),
+                                Some(args.user.as_str()),
+                            ) else {
+                                continue;
+                            };
+                            let target = CharacterId::new(target);
+                            if target == owner {
+                                continue;
+                            }
+                            let unchanged = kernel
+                                .binding(&owner)
+                                .map(|b| b.relationships.iter().any(|r| r.target_id == target && r.summary == summary))
+                                .unwrap_or(false);
+                            if unchanged {
+                                continue;
+                            }
+                            match kernel.set_relationship(&owner, &target, summary.clone()) {
+                                Ok(()) => {
+                                    self_written_fields.push(DivergenceField::RelationshipState);
+                                    if let Err(e) = repo.save_relationship(&resolved.session, &owner, &target, &summary) {
+                                        writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
+                                    }
+                                    let _ = repo.note_state_change(&resolved.session);
+                                }
+                                Err(e) => writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?,
+                            }
+                        }
+                        crate::note_slot::Note::Mood(mood) => {
+                            let unchanged = kernel
+                                .binding(&owner)
+                                .map(|b| b.emotional_state.as_deref() == Some(mood.as_str()))
+                                .unwrap_or(false);
+                            if unchanged {
+                                continue;
+                            }
+                            match kernel.set_emotional_state(&owner, mood.clone()) {
+                                Ok(()) => {
+                                    self_written_fields.push(DivergenceField::EmotionalState);
+                                    if let Err(e) = repo.save_emotional_state(&resolved.session, &owner, &mood) {
+                                        writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
+                                    }
+                                    let _ = repo.note_state_change(&resolved.session);
+                                }
+                                Err(e) => writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?,
+                            }
+                        }
                     }
                 }
             }

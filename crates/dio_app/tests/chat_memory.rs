@@ -630,8 +630,8 @@ fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_li
     //  清单之后只剩发言者锚定（f69cba5f：锚定放请求末尾顶掉接续惯性）。
     assert_eq!(
         &labels[tools_at + 1..],
-        &["turn.speaker_anchor"],
-        "only the speaker anchor follows the tool list: {labels:?}"
+        &["turn.speaker_anchor", "turn.note_slot"],
+        "only the speaker anchor and the note slot follow the tool list: {labels:?}"
     );
 
     // ❸+❷ 工具清单的内容：并进来的小节 + 末尾那句真话。
