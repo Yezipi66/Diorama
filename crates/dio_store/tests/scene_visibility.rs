@@ -306,3 +306,32 @@ fn a_summary_reads_only_what_the_observer_heard() {
         deaf.iter().map(|t| t.body.as_str()).collect::<Vec<_>>()
     );
 }
+
+/// 第四级（处）默认隔音（v46，所有者 2026-12-27）：站在处里说的话冻结成四段
+/// 路径，轨迹也读成四段，父场景里的人对不上；打开「与上层互通」后回到三段。
+#[test]
+fn a_detail_is_its_own_room_until_it_is_opened_to_its_scene() {
+    let f = fixture();
+    let mut repo = open(&f);
+    let side = CharacterPosition::new("天堂", "天界内", "父神殿").with_detail("殿侧");
+    repo.save_character_state(&SessionId::new("s1"), &CharacterId::new(USER), Some(&side), Some(HealthStatus::Normal))
+        .expect("placed in the detail");
+    repo.append_state_history_at(&SessionId::new("s1"), &CharacterId::new(USER), HealthStatus::Normal, &side, "开场位置", 0)
+        .expect("history row");
+
+    say(&mut repo, USER, SourceType::UserMessage, "悄悄话");
+    let trail = repo.scene_trail(&SessionId::new("s1"), &CharacterId::new(USER)).expect("trail");
+    assert_eq!(trail.last().map(|t| t.1.as_str()), Some("天堂/天界内/父神殿/殿侧"));
+    let first = repo.recent_turns(&SessionId::new("s1"), 1).expect("turns");
+    assert_eq!(first[0].scene_id, "天堂/天界内/父神殿/殿侧", "the line is frozen in the detail");
+
+    repo.set_place_open_to_parent("s1", "天堂/天界内/父神殿/殿侧", true).expect("opened");
+    assert_eq!(repo.open_place_paths("s1").expect("read"), vec!["天堂/天界内/父神殿/殿侧".to_owned()]);
+    say(&mut repo, USER, SourceType::UserMessage, "大声说");
+    let last = repo.recent_turns(&SessionId::new("s1"), 1).expect("turns");
+    assert_eq!(last[0].scene_id, "天堂/天界内/父神殿", "an opened detail is its scene");
+    let trail = repo.scene_trail(&SessionId::new("s1"), &CharacterId::new(USER)).expect("trail");
+    assert_eq!(trail.last().map(|t| t.1.as_str()), Some("天堂/天界内/父神殿"));
+
+    assert!(repo.set_place_open_to_parent("s1", "天堂/天界内/父神殿", true).is_err(), "only a detail has the switch");
+}

@@ -2429,6 +2429,10 @@ where
         .start()
         .map_err(|e| AppError::Turn(format!("cannot start the session: {e}")))?;
 
+    //  处的隔音开关（v46）：开场先换上这个世界的，别带着上一个世界的。
+    dio_core::session::position::set_open_places(
+        repo.open_place_paths(resolved.session.as_str()).unwrap_or_default(),
+    );
     // Bind all characters, restoring state from DB if available.
     //
     // Each character's roster card is swapped for this session's card instance
@@ -4967,6 +4971,10 @@ where
         let one_room = repo
             .scene_map_is_empty(resolved.session.as_str())
             .unwrap_or(false);
+        //  处的隔音开关（v46）：场景页随时能改，每个用户回合刷新一次。
+        dio_core::session::position::set_open_places(
+            repo.open_place_paths(resolved.session.as_str()).unwrap_or_default(),
+        );
         let listening_trails: std::collections::HashMap<CharacterId, dio_core::memory::SceneTrail> =
             match user_echo.as_ref() {
                 Some(_) => known
@@ -4976,7 +4984,7 @@ where
                             let present = kernel
                                 .position(id)
                                 .ok()
-                                .map(|p| p.scene_path())
+                                .map(|p| p.hearing_path())
                                 .unwrap_or_default();
                             Some((
                                 id.clone(),
@@ -5706,7 +5714,7 @@ where
                 };
                 let present = kernel
                     .position(&target_character)
-                    .map(|p| p.scene_path())
+                    .map(|p| p.hearing_path())
                     .unwrap_or_default();
                 //  私语与心声：场景之外的那道闸跟着轨迹走（见 `dio_core::memory::privacy`）。
                 //  地图完全为空时这是一屋：窗口、总结、审计（视角高亮读的那张表）
@@ -8041,7 +8049,7 @@ where
                                 };
                                 let present = kernel
                                     .position(character)
-                                    .map(|p| p.scene_path())
+                                    .map(|p| p.hearing_path())
                                     .unwrap_or_default();
                                 let privacy = repo
                                     .load_turn_privacy(&resolved.session)

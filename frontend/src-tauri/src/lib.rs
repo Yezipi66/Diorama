@@ -803,6 +803,9 @@ pub struct SceneTreeNode {
     /// Of those characters, the ones with a long-term evaluation that has not
     /// concluded. A badge, not a claim about the story.
     pub pending_long_term: Vec<String>,
+    /// 第四级（处）是否与上层互通。只对 level 4 有意义；缺省 = 隔音（v46）。
+    #[serde(default)]
+    pub open_to_parent: bool,
 }
 
 /// The whole hierarchy, plus where the story currently is.
@@ -4046,6 +4049,7 @@ fn build_scene_tree(
             parent_id: parent_path,
             character_ids: Vec::new(),
             pending_long_term: Vec::new(),
+            open_to_parent: false,
         });
     }
 
@@ -4227,12 +4231,41 @@ async fn get_scene_tree(
         String::new()
     };
 
-    Ok(build_scene_tree(
+    let mut tree = build_scene_tree(
         &placements,
         &pending_long_term,
         &current_scene,
         &map_nodes,
-    ))
+    );
+    //  处的隔音开关（v46）：只记打开的，按名字路径，与 `node_id` 同一写法。
+    let open: std::collections::HashSet<String> = repo
+        .open_place_paths(&session)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    for node in &mut tree.nodes {
+        node.open_to_parent = node.level == 4 && open.contains(&node.node_id);
+    }
+    Ok(tree)
+}
+
+/// 设一个第四级地点（处）是否与上层互通（v46）。默认隔音：处里的人和它所在
+/// 场景里的人互相听不见；打开后并回场景。下一个回合起生效。
+#[tauri::command]
+fn set_place_open_to_parent(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    open: bool,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    let session = match session_id {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => session_for(&state)?,
+    };
+    let (repo, _cards_dir) = read_store_for(&state)?;
+    repo.set_place_open_to_parent(&session, &path, open)
+        .map_err(|e| format!("Failed to set the place's acoustics: {}", e))?;
+    Ok(if open { "已与上层互通".to_string() } else { "已隔音".to_string() })
 }
 
 /// ⭐ The roster of one session: who is in that world.
@@ -12025,6 +12058,7 @@ pub fn run() {
             edit_map_change,
             rename_map_node,
             rename_place,
+            set_place_open_to_parent,
             get_llm_lanes,
             get_lane_detail,
             summon_character,

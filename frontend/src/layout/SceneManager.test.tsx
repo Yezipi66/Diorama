@@ -10,6 +10,7 @@ import {
   moveCharacterTo,
   renamePlace,
   sendMessage,
+  setPlaceOpenToParent,
   type SessionSummaryDto,
 } from "../api";
 import type { SceneTreeDto } from "../types/SceneTreeDto";
@@ -26,6 +27,7 @@ vi.mock("../api", async (importOriginal) => {
     renamePlace: vi.fn(),
     moveCharacterTo: vi.fn(),
     sendMessage: vi.fn(),
+    setPlaceOpenToParent: vi.fn(),
   };
 });
 
@@ -98,6 +100,26 @@ beforeEach(() => {
 });
 
 describe("场景管理页", () => {
+  it("处有「与上层互通」开关，勾选即保存到选中的世界；别的层没有", async () => {
+    vi.mocked(setPlaceOpenToParent).mockResolvedValue("已与上层互通");
+    const { container } = render(<SceneManager names={{}} onClose={() => {}} />);
+    const scene = await waitFor(() => {
+      const found = container.querySelector('[data-id="城/钟楼/夜"]');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.click(scene);
+    expect(screen.queryByTestId("scene-open-to-parent")).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-id="城/钟楼/夜/顶层"]') as HTMLElement);
+    const box = screen.getByTestId("scene-open-to-parent") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(setPlaceOpenToParent).toHaveBeenCalledWith("城/钟楼/夜/顶层", true, "world_a");
+    });
+  });
+
   it("选中节点后改名，保存时提交层级、整条路径、新名字与所在世界", async () => {
     vi.mocked(renamePlace).mockResolvedValue("场景节点已改名：钟楼 → 钟楼广场（同步改写 6 行）");
     const { container } = render(<SceneManager names={{}} onClose={() => {}} />);

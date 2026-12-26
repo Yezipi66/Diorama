@@ -311,7 +311,8 @@ pub fn reconcile(
         let aligned = if state.reside.is_some() {
             here == target
         } else {
-            here.shares_scene(&target)
+            //  四级都比：玩家进了处（殿侧），追随者跟进处（所有者 2026-12-26）。
+            here.same_spot(&target)
         };
         if aligned {
             continue;

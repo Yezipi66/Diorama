@@ -1133,20 +1133,38 @@ impl SqliteCharacterMemoryRepository {
         tx: &rusqlite::Transaction<'_>,
         turn: &NewTurn,
     ) -> TranscriptResult<(String, i64, i64)> {
-        let placed: Option<(String, String, String)> = tx
+        let placed: Option<(String, String, String, String)> = tx
             .query_row(
-                "SELECT realm, zone, scene FROM character_states \
+                "SELECT realm, zone, scene, detail FROM character_states \
                  WHERE session = ?1 AND character = ?2",
                 params![turn.session.as_str(), turn.speaker.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(bk)?;
         let scene_id = match placed {
-            Some((realm, zone, scene))
+            Some((realm, zone, scene, detail))
                 if !realm.is_empty() && !zone.is_empty() && !scene.is_empty() =>
             {
-                format!("{realm}/{zone}/{scene}")
+                //  隔音的处是自己的一间屋（v46）：说话人站在那里，这句话就冻
+                //  结成四段路径，父场景里的人判定时对不上，听不见。
+                let scene3 = format!("{realm}/{zone}/{scene}");
+                let open: bool = !detail.trim().is_empty()
+                    && tx
+                        .query_row(
+                            "SELECT COUNT(*) FROM place_acoustics \
+                             WHERE session = ?1 AND path = ?2 AND open_to_parent = 1",
+                            params![turn.session.as_str(), format!("{scene3}/{}", detail.trim())],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .unwrap_or(0)
+                        > 0;
+                let open_set: std::collections::HashSet<String> = if open {
+                    std::iter::once(format!("{scene3}/{}", detail.trim())).collect()
+                } else {
+                    std::collections::HashSet::new()
+                };
+                super::hearing_path(&scene3, &detail, &open_set)
             }
             _ => String::new(),
         };

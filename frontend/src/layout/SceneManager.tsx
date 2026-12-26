@@ -9,6 +9,7 @@ import {
   listSessions,
   moveCharacterTo,
   renamePlace,
+  setPlaceOpenToParent,
   sendMessage,
   type SessionSummaryDto,
 } from "../api";
@@ -297,6 +298,21 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
 
   const save = () => {
     void commitEdits();
+  };
+
+  //  处的隔音开关：勾选即保存（不进「保存/放弃」那套暂存），存完重读一次树。
+  const toggleOpen = async (path: string, open: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await setPlaceOpenToParent(path, open, selectedId);
+      toast(open ? "已与上层互通，下一个回合起生效" : "已隔音，下一个回合起生效");
+      load(selectedId, path);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   //  能去的地方：已保存的场与处（`/move` 至少要 界:域:场）。
@@ -812,6 +828,23 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
                     />
                   </label>
                 </div>
+                {node.level === 4 ? (
+                  <label className="flex items-start gap-2.5 rounded-md border p-3">
+                    <input
+                      type="checkbox"
+                      data-testid="scene-open-to-parent"
+                      checked={node.open_to_parent === true}
+                      disabled={busy || loading}
+                      onChange={(event) => void toggleOpen(node.node_id, event.target.checked)}
+                    />
+                    <span className="grid gap-1">
+                      <span className="text-sm">与上层互通</span>
+                      <span className="text-subtle-foreground text-caption">
+                        关闭时，这里和「{node.parent_id?.split("/").pop() ?? "上层"}」互相听不见，只有同在这里的人听得到；开启后并回「{node.parent_id?.split("/").pop() ?? "上层"}」。下一个回合起生效。
+                      </span>
+                    </span>
+                  </label>
+                ) : null}
                 {node.character_ids.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2" data-testid="scene-move">
                     <span className="text-muted-foreground text-caption whitespace-nowrap" >

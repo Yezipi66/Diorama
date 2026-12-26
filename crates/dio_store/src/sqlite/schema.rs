@@ -68,7 +68,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 45;
+pub const SCHEMA_VERSION: i64 = 46;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1790,6 +1790,24 @@ fn apply_v45(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// v46 — 第四级地点（处）的隔音开关。所有者 2026-12-27：处默认与上层互相
+/// 听不见，单个地点可以打开「与上层互通」。表里只记打开的；没有一行 = 隔音。
+/// 按名字路径（`界/域/场/处`）记，与 `turns.scene_id`、`clusters.path` 同一
+/// 口径，改名时由 `rename_place` 一并级联。`id` 只为复用按路径改名的那段代码。
+fn apply_v46(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS place_acoustics (
+             id             TEXT    NOT NULL PRIMARY KEY,
+             session        TEXT    NOT NULL,
+             path           TEXT    NOT NULL,
+             open_to_parent INTEGER NOT NULL DEFAULT 0
+         ) STRICT;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_place_acoustics_path ON place_acoustics(session, path);",
+    )
+    .map_err(|e| StoreError::Migration(e.to_string()))?;
+    Ok(())
+}
+
 /// v44 — 章节（章 / 节 / 小节）、章节记忆来源、世界背景。见 `chapters.rs`。
 fn apply_v44(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(
@@ -2841,6 +2859,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v43(&tx)?;
                     apply_v44(&tx)?;
                     apply_v45(&tx)?;
+                    apply_v46(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

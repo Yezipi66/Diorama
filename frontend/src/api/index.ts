@@ -830,6 +830,22 @@ export async function renamePlace(
   });
 }
 
+/**
+ * 设一个处（第四级地点）是否与上层互通。默认隔音：处里的人和所在场景的人互相
+ * 听不见。`path` 传节点的整条 `node_id`；下一个回合起生效。
+ */
+export async function setPlaceOpenToParent(
+  path: string,
+  open: boolean,
+  sessionId?: string | null,
+): Promise<string> {
+  return invoke<string>("set_place_open_to_parent", {
+    path,
+    open,
+    sessionId: sessionId ?? undefined,
+  });
+}
+
 export async function getStoryRuler(): Promise<unknown> {
   return invoke("get_story_ruler", {});
 }

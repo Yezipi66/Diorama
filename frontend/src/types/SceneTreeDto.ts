@@ -18,6 +18,8 @@ export interface SceneTreeNodeDto {
   character_ids: string[];
   /** 其中长期评估尚未结束的角色（角标，不是剧情断言）。 */
   pending_long_term: string[];
+  /** 处（level 4）是否与上层互通；缺省 = 隔音。 */
+  open_to_parent?: boolean;
 }
 
 export interface SceneTreeDto {

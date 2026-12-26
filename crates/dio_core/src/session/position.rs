@@ -177,12 +177,58 @@ impl CharacterPosition {
     /// Two characters nobody can place do **not** share a scene: `""` equals
     /// `""`, but a place made of nothing is not a place, and "they are both
     /// nowhere" is not a fact about the world that a prompt may state.
+    ///
+    /// 第四级（处）默认隔音（所有者 2026-12-27）：同一场景里，站在不同的处、
+    /// 或一个在处一个不在，都不算同一间屋；处打开了「与上层互通」就并回它的
+    /// 场景（[`set_open_places`]）。比的是 [`Self::hearing_path`]。
     pub fn shares_scene(&self, other: &Self) -> bool {
         self.is_placed()
             && other.is_placed()
             && self.realm == other.realm
             && self.zone == other.zone
             && self.scene == other.scene
+            && self.hearing_detail() == other.hearing_detail()
+    }
+
+    /// 完全同一个位置，四级都算、不看隔音开关。追随用它：玩家进了处，追随者
+    /// 跟进处，哪怕那处与上层互通。
+    pub fn same_spot(&self, other: &Self) -> bool {
+        self.is_placed()
+            && other.is_placed()
+            && self.realm == other.realm
+            && self.zone == other.zone
+            && self.scene == other.scene
+            && self.detail_name() == other.detail_name()
+    }
+
+    /// 处的名字；空白与没有同一件事。
+    fn detail_name(&self) -> Option<&str> {
+        self.detail
+            .as_ref()
+            .map(|d| d.as_str().trim())
+            .filter(|d| !d.is_empty())
+    }
+
+    /// 听觉上的处：隔音的处是它自己，打开了「与上层互通」或没有处 = `None`。
+    fn hearing_detail(&self) -> Option<&str> {
+        let detail = self.detail_name()?;
+        let key = format!("{}/{}", self.scene_path(), detail);
+        if open_places().contains(&key) {
+            None
+        } else {
+            Some(detail)
+        }
+    }
+
+    /// 听觉上的「哪间屋」：三级路径，处隔音时再加第四段。与 `turns.scene_id`
+    /// 冻结的、`scene_trail` 读出的是同一口径，比较是一次字符串相等。
+    #[must_use]
+    pub fn hearing_path(&self) -> String {
+        let scene = self.scene_path();
+        match (scene.is_empty(), self.hearing_detail()) {
+            (false, Some(detail)) => format!("{scene}/{detail}"),
+            _ => scene,
+        }
     }
 
     pub fn shares_zone(&self, other: &Self) -> bool {
@@ -200,6 +246,29 @@ impl std::fmt::Display for CharacterPosition {
             write!(f, "/{}", d)?;
         }
         Ok(())
+    }
+}
+
+/// 打开了「与上层互通」的处，按 `界/域/场/处` 名字路径。
+///
+/// 进程级的一份：判据（[`CharacterPosition::shares_scene`]）是纯函数、到处都在
+/// 调，把开关一路穿参下去要改几十处签名。正本在存储层（`place_acoustics`），
+/// 对话循环每轮开始、桌面端读视角前各刷新一次。空 = 所有处都隔音。
+static OPEN_PLACES: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
+fn open_places() -> std::collections::HashSet<String> {
+    OPEN_PLACES
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// 换上这个世界打开了「与上层互通」的处。
+pub fn set_open_places(paths: impl IntoIterator<Item = String>) {
+    if let Ok(mut g) = OPEN_PLACES.write() {
+        *g = Some(paths.into_iter().collect());
     }
 }
 
@@ -469,5 +538,32 @@ mod tests {
             !is_audible(Some(&a), Some(&b)),
             "and so neither hears the other"
         );
+    }
+}
+
+#[cfg(test)]
+mod detail_acoustics_tests {
+    use super::*;
+
+    fn hall() -> CharacterPosition {
+        CharacterPosition::new("隔音测试界", "域", "殿")
+    }
+
+    #[test]
+    fn a_detail_is_its_own_room_unless_opened() {
+        let main = hall();
+        let side = hall().with_detail("殿侧");
+        let other = hall().with_detail("后堂");
+        assert!(!main.shares_scene(&side), "parent and detail are apart");
+        assert!(!side.shares_scene(&other), "two details are apart");
+        assert!(side.shares_scene(&hall().with_detail("殿侧")), "same detail hears");
+        assert_eq!(side.hearing_path(), "隔音测试界/域/殿/殿侧");
+
+        set_open_places(["隔音测试界/域/殿/殿侧".to_owned()]);
+        assert!(main.shares_scene(&side), "opened detail joins its scene");
+        assert_eq!(side.hearing_path(), "隔音测试界/域/殿");
+        assert!(!other.shares_scene(&side), "a closed detail stays apart");
+        assert!(!side.same_spot(&main), "following still goes into the detail");
+        set_open_places(Vec::<String>::new());
     }
 }

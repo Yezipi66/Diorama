@@ -2178,10 +2178,12 @@ impl SqliteCharacterMemoryRepository {
         session: &dio_core::session::SessionId,
         character: &dio_core::session::CharacterId,
     ) -> Result<Vec<(u64, String, bool)>, StoreError> {
+        let open: std::collections::HashSet<String> =
+            self.open_place_paths(session.as_str()).unwrap_or_default().into_iter().collect();
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT at_seq, realm, zone, scene, health FROM state_history \
+                "SELECT at_seq, realm, zone, scene, health, detail FROM state_history \
                  WHERE session = ?1 AND character = ?2 ORDER BY id ASC",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -2192,11 +2194,14 @@ impl SqliteCharacterMemoryRepository {
                 let zone: String = r.get(2)?;
                 let scene: String = r.get(3)?;
                 let health: String = r.get(4)?;
+                let detail: String = r.get(5)?;
                 let placed = if realm.is_empty() || zone.is_empty() || scene.is_empty() {
                     String::new()
                 } else {
                     format!("{realm}/{zone}/{scene}")
                 };
+                //  隔音的处是自己的一间屋（v46）。与 `turns.scene_id` 同一口径。
+                let placed = hearing_path(&placed, &detail, &open);
                 //  这一条记录的状态能不能参与对话（与写入簇时的口径同一句）：
                 //  昏迷/死亡/睡着不能。用户永远是能参与的 —— 说话的是屏幕前
                 //  的人，它的「昏迷」只是叙事。
@@ -2636,6 +2641,39 @@ impl SqliteCharacterMemoryRepository {
             out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    /// 打开了「与上层互通」的第四级地点，按名字路径（`界/域/场/处`）。
+    ///
+    /// 没列在这里的处都隔音（所有者 2026-12-27）。读不到表（极老的库）按空处理。
+    pub fn open_place_paths(&self, session: &str) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT path FROM place_acoustics WHERE session = ?1 AND open_to_parent = 1 ORDER BY path")
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session], |r| r.get::<_, String>(0))
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// 设一个第四级地点是否与上层互通。`path` 是 `界/域/场/处` 四段名字。
+    pub fn set_place_open_to_parent(&self, session: &str, path: &str, open: bool) -> Result<(), StoreError> {
+        if path.split('/').count() != 4 || path.split('/').any(|s| s.trim().is_empty()) {
+            return Err(StoreError::Sqlite("只有第四级地点（处）能设隔音".to_string()));
+        }
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO place_acoustics (id, session, path, open_to_parent) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session, path) DO UPDATE SET open_to_parent = excluded.open_to_parent",
+            params![format!("{session}\u{1}{path}"), session, path, i64::from(open)],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
     }
 
     /// 这个会话的地图是不是「完全为空」：一个有内容的存活节点都没有。
@@ -3105,6 +3143,9 @@ impl SqliteCharacterMemoryRepository {
                     new_name,
                 )?;
                 rewritten += rewrite_pending_move_paths(&tx, session, 0, &[], old_name, new_name)?;
+                rewritten += rewrite_path_column(
+                    &tx, "place_acoustics", "path", session, 0, &[], old_name, new_name,
+                )?;
                 // 界自己也在地图上：改界名要同步顶层节点，否则位置说「仙界」、
                 // 地图还叫「人界」，场景树会把角色挂到旧名字下面。
                 if map_realm_id(&tx, session, old_name)?.is_some() {
@@ -3135,6 +3176,9 @@ impl SqliteCharacterMemoryRepository {
                 )?;
                 rewritten +=
                     rewrite_pending_move_paths(&tx, session, 1, &guards, old_name, new_name)?;
+                rewritten += rewrite_path_column(
+                    &tx, "place_acoustics", "path", session, 1, &guards, old_name, new_name,
+                )?;
                 if let Some(realm_id) = map_realm_id(&tx, session, realm)? {
                     rewritten += rename_map_child(&tx, session, &realm_id, old_name, new_name)?;
                 }
@@ -3163,6 +3207,9 @@ impl SqliteCharacterMemoryRepository {
                 )?;
                 rewritten +=
                     rewrite_pending_move_paths(&tx, session, 2, &guards, old_name, new_name)?;
+                rewritten += rewrite_path_column(
+                    &tx, "place_acoustics", "path", session, 2, &guards, old_name, new_name,
+                )?;
                 //  地图上的场挂在同名域下面；域不在图上时找不到，跳过。
                 if let Some(realm_id) = map_realm_id(&tx, session, realm)? {
                     if let Some(zone_id) = map_child_id(&tx, session, &realm_id, zone)? {
@@ -3185,6 +3232,14 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, realm, zone, scene, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                //  隔音的处在 `turns.scene_id` 里是第四段（v46），开关也按路径记。
+                let guards = [(0usize, realm), (1usize, zone), (2usize, scene)];
+                rewritten += rewrite_path_column(
+                    &tx, "turns", "scene_id", session, 3, &guards, old_name, new_name,
+                )?;
+                rewritten += rewrite_path_column(
+                    &tx, "place_acoustics", "path", session, 3, &guards, old_name, new_name,
+                )?;
             }
         }
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -3785,6 +3840,28 @@ fn rename_segment(
 /// 进来；值一律走占位符。
 /// 表名与列名是调用方的常量（`turns.scene_id` / `clusters.path`），不从外部
 /// 进来；值一律走占位符。
+/// 听觉上的「哪间屋」：三级路径，处隔音时再加第四段。
+///
+/// `scene3` 为空（没落位）原样返回空；处为空或打开了「与上层互通」就是三级。
+/// `turns.scene_id` 冻结的、`scene_trail` 读出的、`CharacterPosition::hearing_path`
+/// 算出的，都是这一句。
+pub(crate) fn hearing_path(
+    scene3: &str,
+    detail: &str,
+    open: &std::collections::HashSet<String>,
+) -> String {
+    let detail = detail.trim();
+    if scene3.is_empty() || detail.is_empty() {
+        return scene3.to_owned();
+    }
+    let full = format!("{scene3}/{detail}");
+    if open.contains(&full) {
+        scene3.to_owned()
+    } else {
+        full
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // 事务 + 四个定位参数 + 两个替换值，是这条级联改写的完整输入
 fn rewrite_path_column(
     tx: &rusqlite::Transaction<'_>,
