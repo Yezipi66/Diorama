@@ -212,6 +212,7 @@ mod tests {
             cards_dir: "",
             settings,
             card_request_available: &true,
+            player: None,
         }
     }
 
@@ -301,6 +302,7 @@ mod tests {
             cards_dir: &cards_dir,
             settings: &settings,
             card_request_available: &true,
+            player: None,
         };
         let (ok, text) = execute(
             &mut c,
@@ -331,6 +333,7 @@ mod tests {
             cards_dir: &cards_dir,
             settings: &settings,
             card_request_available: &true,
+            player: None,
         };
         let (ok, text) = execute(
             &mut c,
@@ -396,6 +399,7 @@ mod tests {
             cards_dir: &cards_dir,
             settings: &settings,
             card_request_available: &true,
+            player: None,
         };
         let (ok, text) = execute(
             &mut c,
@@ -428,6 +432,7 @@ mod tests {
             cards_dir: "",
             settings: &settings,
             card_request_available: &false,
+            player: None,
         };
         let (ok, text) = execute(
             &mut c,
@@ -461,6 +466,7 @@ mod tests {
             cards_dir: &cards_dir,
             settings: &settings,
             card_request_available: &true,
+            player: None,
         };
         let (ok, text) = execute(
             &mut c,

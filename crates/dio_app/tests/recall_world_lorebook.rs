@@ -110,6 +110,8 @@ impl Fixture {
             settings: settings(),
 
             card_request_available: &false,
+
+            player: None,
     }
     }
 }

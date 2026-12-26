@@ -154,6 +154,8 @@ impl Fixture {
             settings: Self::test_settings(),
 
             card_request_available: &false,
+
+            player: None,
     }
     }
 

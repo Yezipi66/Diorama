@@ -94,6 +94,10 @@ pub struct ChatToolContext<'a> {
     /// 只读：提案出现后回合就停了，恢复时由循环把它置成 `false`；工具本身不能
     /// 把它改回来。广告与执行都看这一格，否则恢复之后同一个回合能再提一张。
     pub card_request_available: &'a bool,
+    /// 本回合的玩家（用户扮演的那个人）。角色可以把玩家当作关系对象、记忆里
+    /// 的另一方 —— 玩家不在名册里，没有这一格，两个写入工具会把玩家当成
+    /// 「不在场的人」拒掉（2026-12-26 实测：角色永远记不下玩家做过的事）。
+    pub player: Option<&'a CharacterId>,
 }
 
 /// The legal `status` strings, in the order the model is told about them.
@@ -1098,7 +1102,7 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
                 ParamSpec {
                     name: "actor_id",
                     description: "这件事里另一个角色的 ID（如 char_00000102）：用 ID 不用名字，\
-                                  因为名字会重复也会改，只有 ID 认得出是哪一个人"
+                                  因为名字会重复也会改，只有 ID 认得出是哪一个人；玩家写 player"
                         .into(),
                     required: true,
                     kind: ParamKind::String,
@@ -1122,11 +1126,11 @@ pub fn chat_tool_specs(current_user_turn: u32, unlock_at: u32) -> Vec<ToolSpec> 
         ),
         ToolSpec::with_params(
             "set_own_relationship",
-            "记录你自己对某个角色的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
+            "记录你自己对某个角色或玩家的关系（只能写你自己的感觉；用你自己的话写，对方怎么想与你无关）",
             vec![
                 ParamSpec {
                     name: "target_id",
-                    description: "你所指的另一个角色 ID（不能是你自己）".into(),
+                    description: "你所指的另一个角色 ID（不能是你自己）；玩家写 player".into(),
                     required: true,
                     kind: ParamKind::String,
                 },
@@ -2280,6 +2284,26 @@ fn set_own_evolved(
     }
 }
 
+/// 把模型写的「对方」解析成一个 id：名册里的角色、本回合的玩家，或 `player`
+/// / `玩家` 这两个别名（模型手里没有玩家的 id，历史台词前缀只有名字）。
+///
+/// 返回 `None` 表示这个人不在场。自己不在这里判 —— 两个调用方各自有更准
+/// 的拒绝理由。
+fn resolve_other(ctx: &ChatToolContext<'_>, raw: &str) -> Option<CharacterId> {
+    let t = raw.trim();
+    if let Some(player) = ctx.player {
+        let lower = t.to_ascii_lowercase();
+        if lower == "player" || lower == "user" || t == "玩家" || t == player.as_str() {
+            return Some(player.clone());
+        }
+    }
+    ctx.roster
+        .iter()
+        .find(|(id, ..)| id.as_str() == t)
+        .map(|(id, ..)| id.clone())
+}
+
+
 /// Record the observer's own relationship toward another character, as an
 /// internal action marker.
 ///
@@ -2313,9 +2337,9 @@ fn set_own_relationship(
             format!("你不能对自己建立关系（你是 {}）", ctx.self_id),
         );
     }
-    if !ctx.roster.iter().any(|(id, ..)| id.as_str() == target) {
+    let Some(target_id) = resolve_other(ctx, target) else {
         return (false, format!("这个角色不在当前场景：{target}"));
-    }
+    };
     let summary = summary.trim();
     if summary.is_empty() {
         return (
@@ -2325,7 +2349,7 @@ fn set_own_relationship(
     }
     let action = SelfRelationshipAction {
         owner: ctx.self_id.clone(),
-        target: CharacterId::new(target),
+        target: target_id,
         summary: summary.to_string(),
     };
     match self_relationship_marker(&action) {
@@ -2426,8 +2450,16 @@ fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String
             );
         }
     }
+    //  玩家写 player/玩家 时，先换成玩家真正的 id 再过闸：记忆正文里存的是
+    //  id，别名进了记忆就再也认不出是谁。
+    let mut raw = raw;
+    if raw.actor_id.trim() != ctx.self_id.as_str() {
+        if let Some(actor) = resolve_other(ctx, &raw.actor_id) {
+            raw.actor_id = actor.as_str().to_owned();
+        }
+    }
     let known = |id: &str| {
-        ctx.roster.iter().any(|(id_, ..)| id_.as_str() == id) || id.trim() == ctx.self_id.as_str()
+        resolve_other(ctx, id).is_some() || id.trim() == ctx.self_id.as_str()
     };
     match crate::self_write::audit(&raw, ctx.self_id, &known) {
         crate::self_write::AuditOutcome::Accepted(write) => (
@@ -2703,6 +2735,7 @@ mod tests {
             cards_dir: "",
             settings: test_settings(),
             card_request_available: &true,
+            player: None,
         }
     }
 
@@ -3499,5 +3532,50 @@ mod tests {
         t.recent_turns(&SessionId::new("s1"), 1)
             .map(|v| v.len())
             .unwrap_or(0)
+    }
+
+    /// 2026-12-26 实测：角色永远记不下玩家做过的事 —— 玩家不在名册里，
+    /// 两个写入工具把玩家当成「不在场的人」拒掉。玩家写 player 也行，写
+    /// 玩家真正的 id 也行；落到关系与记忆里的都是玩家的 id。
+    #[test]
+    fn the_player_can_be_a_relationship_target_and_a_memory_actor() {
+        let (repo, kernel, roster) = setup();
+        let session = SessionId::new("s1");
+        let painter = CharacterId::new("char_00000101");
+        let player = CharacterId::new("user_00000009");
+        let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
+        c.player = Some(&player);
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("set_own_relationship", json!({"target_id": "player", "summary": "愿意信他一次"})),
+        );
+        assert!(ok, "player alias accepted: {text}");
+        assert!(text.contains("user_00000009"), "stored under the player's id: {text}");
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call("set_own_relationship", json!({"target_id": "user_00000009", "summary": "尚有戒心"})),
+        );
+        assert!(ok, "player id accepted: {text}");
+
+        let (ok, text) = execute_chat_tool(
+            &mut c,
+            &call(
+                "write_own_memory",
+                json!({"actor_id": "玩家", "action": "把一根羽毛递到我手里", "outcome": "羽毛还带着体温"}),
+            ),
+        );
+        assert!(ok, "player alias accepted as actor: {text}");
+        assert!(text.contains("user_00000009"), "the body names the player by id: {text}");
+        assert!(!text.contains("玩家"), "the alias never reaches the memory: {text}");
+
+        //  没有玩家（旁观、测试夹具）时别名照旧拒绝，不编一个 id。
+        c.player = None;
+        let (ok, _) = execute_chat_tool(
+            &mut c,
+            &call("set_own_relationship", json!({"target_id": "player", "summary": "x"})),
+        );
+        assert!(!ok, "no player this turn → the alias is refused");
     }
 }

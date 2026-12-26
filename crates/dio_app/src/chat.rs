@@ -871,8 +871,30 @@ const BOND_SEGMENT_LABEL: &str = "character.companion_bond";
 /// 这一句**不点名任何工具**。工具清单本身就合法地列着所有工具名，而散文里
 /// 出现工具名是会漏进台词的 —— 角色读到的是一句话，不是一段表。指向清单
 /// 就够了：清单是它上面那段，读得到。
+///
+/// 2026-12-26 改：身份段早已注入名字、设定、身上的东西与原则（#45 之后），
+/// 状态段给了心情与关系，旧句「其余那些不在提示里」成了反方向的假话；真
+/// 实测里模型 28 句只读不写，这句把卡与状态整个讲成了要去查的东西。现在
+/// 照实说给了什么、缺什么。仍然不点名任何工具。
 const CARD_ABSENCE_NOTE: &str =
-    "你的角色卡里有你的性格、原则与关系基线；这里只给了你的名字与身份，其余那些不在提示里 —— 读卡的办法在上面的清单里。";
+    "提示里已经给了你的名字、设定、原则、此刻的心情、对别人的看法和想起来的记忆；性格与长期目标没有写在这里。要读更多、要改，办法都在上面的清单里。";
+
+/// 何时写记忆与状态：给判断标准，不列情形（所有者 2026-12-26：列出来的
+/// 情形模型会当成全部，而需要更新的情况列不完）。
+///
+/// 试验期：几种口吻用 `DIORAMA_SELF_WRITE_GUIDE`（0/1/2/3）在真实模型上比，
+/// 定稿后只留一种。
+fn self_write_guide() -> &'static str {
+    const V1: &str = "你下一次开口时，不会记得这一轮。能带过去的，只有你写进记忆和状态里的东西。所以每次说完，对照两件事：刚发生的事，以后的你会不会想知道，会就记下来；你此刻对自己、对在场某个人（包括玩家）的看法，和状态里写的还一不一样，不一样就改。都不是，就什么也不写。";
+    const V2: &str = "【记忆与状态】本轮的经过不会保留到下一轮，跨轮延续只依靠你写入的记忆与状态。每次回复后自行判断：本轮发生的事若对之后的你有用，写入记忆；你对自己或在场者（含玩家）的看法与状态记录不一致时，更新状态。两者都不满足时不写。";
+    const V3: &str = "写入规则：之后还需要知道的事 → write_own_memory；对自己或在场者（含玩家）的看法、心情与状态记录不符 → 对应的 set_own_* 工具。都不满足则不调用。";
+    match std::env::var("DIORAMA_SELF_WRITE_GUIDE").as_deref() {
+        Ok("0") => "",
+        Ok("2") => V2,
+        Ok("3") => V3,
+        _ => V1,
+    }
+}
 
 /// 问题 3：世界状态结算进行中的运行时行（`@note` 通道）。
 ///
@@ -6135,7 +6157,14 @@ where
             //  按轮次分两句还会在同一轮里自相矛盾）。
             inputs.tools = Some(Annotated::new(
                 dio_core::runtime_input::ToolInventory {
-                    text: format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n"),
+                    text: {
+                        let guide = self_write_guide();
+                        if guide.is_empty() {
+                            format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n")
+                        } else {
+                            format!("{tool_list}\n\n{reference_section}\n\n{CARD_ABSENCE_NOTE}\n\n{guide}\n")
+                        }
+                    },
                 },
                 //  这两个值必须与 `composer::static_annotation` 的 180 号行
                 //  一致 —— 表是唯一真源，带错的轴是一个硬错误，不是一个警告。
@@ -6844,6 +6873,7 @@ where
                         cards_dir: args.cards.as_str(),
                         settings,
                         card_request_available: &card_request_available,
+                        player: Some(&args.user),
                     };
                     //  One place that records "this call was answered with
                     // this text", because there are six branches below that
@@ -11169,7 +11199,7 @@ mod tests {
             segments: vec![
                 dio_core::render::RenderedSegment {
                     label: "system.handshake_protocol".into(),
-                    text: "这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的角色卡不在这段提示里，读卡的办法在下面那份工具清单里；提示里同时给出你此刻的状态和你的记忆。"
+                    text: "这是一场角色扮演对话。运行时替你保存状态与记忆，你负责演。从现在起，你就是那个人。下面给出你的设定、此刻的状态和想起来的记忆；要读更多、要记下新的，办法在下面那份工具清单里。"
                         .to_owned(),
                     speaker: None,
                 },

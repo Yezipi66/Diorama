@@ -312,7 +312,7 @@ pub const WORLD_PLAN_SYSTEM: TemplateSpec = TemplateSpec {
 pub const CHAT_HANDSHAKE: TemplateSpec = TemplateSpec {
     id: "chat_handshake",
     title: "对话开场说明",
-    builtin: r#"这是一场角色扮演对话。运行时负责状态与记忆，你只负责演。从现在起，你就是那个人。你的角色卡不在这段提示里，读卡的办法在下面那份工具清单里；提示里同时给出你此刻的状态和你的记忆。"#,
+    builtin: r#"这是一场角色扮演对话。运行时替你保存状态与记忆，你负责演。从现在起，你就是那个人。下面给出你的设定、此刻的状态和想起来的记忆；要读更多、要记下新的，办法在下面那份工具清单里。"#,
     slots: &[],
 };
 

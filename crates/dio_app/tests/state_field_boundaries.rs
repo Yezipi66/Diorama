@@ -197,6 +197,8 @@ impl Fixture {
             settings: Self::test_settings(),
 
             card_request_available: &false,
+
+            player: None,
     }
     }
 
@@ -690,6 +692,8 @@ fn a_written_emotional_state_is_invisible_to_other_characters() {
         settings: &settings,
 
         card_request_available: &false,
+
+        player: None,
     };
     let (ok, text) = execute_chat_tool(
         &mut ctx,

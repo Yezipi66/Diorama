@@ -786,9 +786,11 @@ impl SessionKernel {
     /// because neither holds a `&mut SessionKernel` for a character it does not
     /// speak as.
     ///
-    /// `target` must be a bound character: a relationship toward somebody the
-    /// session has never heard of has no referent, and storing it would defer
-    /// the error to whoever reads it next.
+    /// `target` must be a bound character or the player: a relationship toward
+    /// somebody the session has never heard of has no referent, and storing it
+    /// would defer the error to whoever reads it next. The player is never
+    /// bound (the user speaks for them, no lifecycle), yet is the person a
+    /// character most often has feelings about (2026-12-26).
     pub fn set_relationship(
         &mut self,
         owner: &CharacterId,
@@ -800,7 +802,7 @@ impl SessionKernel {
                 character: owner.clone(),
             });
         }
-        if !self.is_bound(target) {
+        if !self.is_bound(target) && !target.is_user() {
             return Err(SessionError::RelationshipTargetUnbound {
                 owner: owner.clone(),
                 target: target.clone(),

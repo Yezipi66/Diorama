@@ -363,10 +363,15 @@ fn the_current_input_appears_only_once_at_the_tail() {
     );
 
     // And it's at the tail of the user input (just before tools.available).
-    // Now tools are always injected, current_user_input is second-to-last, tools.available is last.
-    let last_idx = request.segments.len() - 1;
+    // Tools are always injected right after it; the speaker anchor (f69cba5f)
+    // rides at the very end of every reply request, after the tools.
+    let tools_idx = request
+        .segments
+        .iter()
+        .position(|s| s.label == "tools.available")
+        .expect("tools are always injected");
     assert_eq!(
-        request.segments[last_idx - 1].label,
+        request.segments[tools_idx - 1].label,
         "user.current_user_input",
         "current_user_input is not just before tools: {:?}",
         request.segments
@@ -622,10 +627,11 @@ fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_li
         input_at < tools_at,
         "the user's words come before the tool list: {labels:?}"
     );
+    //  清单之后只剩发言者锚定（f69cba5f：锚定放请求末尾顶掉接续惯性）。
     assert_eq!(
-        tools_at,
-        labels.len() - 1,
-        "the tool list is the last thing the model reads: {labels:?}"
+        &labels[tools_at + 1..],
+        &["turn.speaker_anchor"],
+        "only the speaker anchor follows the tool list: {labels:?}"
     );
 
     // ❸+❷ 工具清单的内容：并进来的小节 + 末尾那句真话。
@@ -645,14 +651,14 @@ fn the_prompt_carries_the_identity_and_the_reference_section_inside_the_tools_li
     //  ❷ 缺席声明是清单的末尾一句：它说清卡不在提示里，并且不提名任何工具。
     //  工具名要出现在清单里（那里是列名字的地方），不能出现在这句里 ——
     //  散文点了名，模型就把名字演成台词。
+    //  缺席声明之后可以跟一段「何时写记忆与状态」的判断标准（2026-12-26）。
     let absence = tools
-        .trim_end()
         .lines()
-        .last()
-        .expect("the tools list ends with the absence sentence");
+        .find(|l| l.contains("没有写在这里"))
+        .expect("the tools list carries the absence sentence");
     assert!(
-        absence.contains("角色卡") && absence.contains("不在提示里"),
-        "the tail sentence says the card is absent: {absence}"
+        absence.contains("没有写在这里") && absence.contains("清单"),
+        "the tail sentence says what is absent and where to read it: {absence}"
     );
     assert!(
         tools_named_in(absence).is_empty(),
