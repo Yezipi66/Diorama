@@ -220,10 +220,13 @@ pub const MEMORY_WINDOW: usize = 20;
 /// character are stored in the same column, and a difference here would be a
 /// difference nobody could see in the data.
 ///
-/// Returns `None` when there is nothing to read — an unwritten world, or a
-/// character that is not in the roster. A character cannot hold a view of rules
-/// it has never been shown, and inventing a prompt from an empty lorebook would
-/// have it opine about a world it was not told about.
+/// Returns `None` only when there is nothing at all to form a view from: no
+/// lorebook, no card and no memories.
+///
+/// 所有者 2026-12-26：没写设定集的世界里，角色聊多久都不会有立场，页面却写着
+/// 「约五个回合后生成」—— 角色演变是核心玩法，不能因为世界没写设定集就整块缺
+/// 席。设定集为空时照样生成，依据换成角色自己的设定和经历；提示里明说世界没写
+/// 规则，免得它替世界编规矩。
 pub fn assemble_prompt(
     repo: &dio_store::SqliteCharacterMemoryRepository,
     session: &dio_core::session::SessionId,
@@ -239,7 +242,9 @@ pub fn assemble_prompt(
     use dio_lorebook::lorebook::LorebookStore;
 
     let lorebook = repo.read_lorebook(session).ok()?;
-    if lorebook.is_empty() {
+    let scope = CharacterMemoryScope::new(session.clone(), character.clone());
+    let heads = repo.active_memory_heads_for(&scope);
+    if lorebook.is_empty() && card.is_none() && heads.as_ref().map_or(true, |h| h.is_empty()) {
         return None;
     }
 
@@ -263,6 +268,9 @@ pub fn assemble_prompt(
     // stands, and dropping all but a canon/rules pair would make the number of
     // chapters a silent limit on what a character can be said to understand.
     prompt.push_str("\n【这个世界的规则】\n");
+    if lorebook.is_empty() {
+        prompt.push_str("（这个世界还没有写下规则。按你自己的设定和经历来看待眼下的处境与身边的人，不要替世界编造规矩。）\n");
+    }
     for entry in lorebook.entries() {
         let content = entry.content.trim();
         if content.is_empty() {
@@ -283,8 +291,7 @@ pub fn assemble_prompt(
     // second query returning a different set would make the two disagree about
     // the same character.
     prompt.push_str("\n【你记得的事】\n");
-    let scope = CharacterMemoryScope::new(session.clone(), character.clone());
-    match repo.active_memory_heads_for(&scope) {
+    match heads {
         Ok(heads) if heads.is_empty() => prompt.push_str("（你还没有任何记忆）\n"),
         Ok(heads) => {
             for head in heads.iter().rev().take(MEMORY_WINDOW) {
