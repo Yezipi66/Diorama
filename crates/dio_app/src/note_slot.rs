@@ -80,7 +80,9 @@ fn parse_one(item: &str) -> Note {
     }
     if let Some(rest) = item.strip_prefix("看法") {
         let rest = rest.trim_start_matches(['·', '・', '.', ' ', '对']);
-        if let Some(c) = colon(rest) {
+        //  对方写成占位符时，冒号要在 `}}` 之后找：占位符里自己就有一个冒号。
+        let skip = if rest.starts_with("{{") { rest.find("}}").map_or(0, |e| e + 2) } else { 0 };
+        if let Some(c) = colon(&rest[skip..]).map(|c| c + skip) {
             let who = rest[..c].trim();
             let sep = rest[c..].chars().next().map_or(1, char::len_utf8);
             let summary = rest[c + sep..].trim();
