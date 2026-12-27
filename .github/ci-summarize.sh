@@ -9,7 +9,7 @@ if [ ! -s "$log" ]; then echo "没有日志（多半是装依赖那一步就失�
 echo '```'
 {
   # cargo：编译错误、失败的测试名、panic 位置和信息、每个测试二进制的结果行
-  grep -E '^Diff in |^(error(\[E[0-9]+\])?:|warning: unused)|^ +--> |^test .* FAILED$|^---- .* stdout ----$|^failures:$|test result: FAILED|^error: (test failed|could not compile|[0-9]+ targets? failed)|Running ' "$log" \
+  grep -E '^(error(\[E[0-9]+\])?:|warning: unused)|^ +--> |^test .* FAILED$|^---- .* stdout ----$|^failures:$|test result: FAILED|^error: (test failed|could not compile|[0-9]+ targets? failed)|Running ' "$log" \
     | grep -v 'warning: unused' 
   grep -E -A6 "panicked at" "$log"
   # 前端：tsc 与 vitest
