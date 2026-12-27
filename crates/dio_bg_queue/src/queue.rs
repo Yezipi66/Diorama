@@ -11,7 +11,9 @@ use crate::types::session_of;
 
 // Re-export types for backward compatibility (worker.rs + external crates
 // import via `crate::queue::`)
-pub use crate::types::{CancelOutcome, Job, JobKind, JobStatus, QueueConfig, QueueError, QueueStats};
+pub use crate::types::{
+    CancelOutcome, Job, JobKind, JobStatus, QueueConfig, QueueError, QueueStats,
+};
 
 /// The background job queue.
 pub struct Queue {
@@ -1438,10 +1440,16 @@ mod tests {
                 .unwrap();
         }
 
-        let outcome = q.cancel_unstarted_depending_on(&["T-1".to_string()]).unwrap();
+        let outcome = q
+            .cancel_unstarted_depending_on(&["T-1".to_string()])
+            .unwrap();
 
         assert_eq!(
-            outcome.cancelled.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(),
+            outcome
+                .cancelled
+                .iter()
+                .map(|j| j.id.as_str())
+                .collect::<Vec<_>>(),
             vec![queued.as_str()],
             "只有排队那条被取消"
         );
@@ -1468,7 +1476,9 @@ mod tests {
     #[test]
     fn cancelling_with_nothing_queued_is_a_no_op() {
         let (mut q, _dir) = test_queue();
-        let outcome = q.cancel_unstarted_depending_on(&["T-9".to_string()]).unwrap();
+        let outcome = q
+            .cancel_unstarted_depending_on(&["T-9".to_string()])
+            .unwrap();
         assert!(outcome.cancelled.is_empty() && outcome.kept.is_empty());
     }
 

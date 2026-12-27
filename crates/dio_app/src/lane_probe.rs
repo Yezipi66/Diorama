@@ -109,7 +109,11 @@ fn try_decision(settings: &Settings) -> Result<String, String> {
     });
     use crate::director_decider::DecisionBackend as _;
     let answers = backend.ask("连接测试", &question)?;
-    let shown: String = serde_json::Value::Object(answers).to_string().chars().take(80).collect();
+    let shown: String = serde_json::Value::Object(answers)
+        .to_string()
+        .chars()
+        .take(80)
+        .collect();
     Ok(format!("通了：决策接口回答 {shown}"))
 }
 
@@ -140,7 +144,11 @@ fn try_tts(settings: &Settings, voice: Option<&str>) -> Result<(String, Option<S
         fallback: None,
     };
     Ok((
-        format!("通了：合成了 {} KB 音频，声音 {}", audio.bytes.len() / 1024, profile.voice),
+        format!(
+            "通了：合成了 {} KB 音频，声音 {}",
+            audio.bytes.len() / 1024,
+            profile.voice
+        ),
         Some(audio.data_url()),
     ))
 }

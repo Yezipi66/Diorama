@@ -164,7 +164,11 @@ pub fn draft(model: &dyn ChatModel, turns: &[DraftTurn]) -> Result<String, Strin
 }
 
 /// 起草几句备选（灵感卡片）。至少拿到一句才算成功；模型多给的截掉、重复的去掉。
-pub fn draft_many(model: &dyn ChatModel, turns: &[DraftTurn], want: usize) -> Result<Vec<String>, String> {
+pub fn draft_many(
+    model: &dyn ChatModel,
+    turns: &[DraftTurn],
+    want: usize,
+) -> Result<Vec<String>, String> {
     let input = build_input_for(turns, want);
     let reply = model
         .reply(&ChatRequest::new(&input))
@@ -185,7 +189,11 @@ pub fn draft_many_with_settings(
 ) -> Result<Vec<String>, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_chat_model_with(&dio_llm::Role::chat(), dio_llm::ThinkingPolicy::Off, Some(settings.chat_request_options()))
+        .http_chat_model_with(
+            &dio_llm::Role::chat(),
+            dio_llm::ThinkingPolicy::Off,
+            Some(settings.chat_request_options()),
+        )
         .map_err(|e| e.to_string())?;
     draft_many(&model, turns, want)
 }
@@ -214,7 +222,11 @@ pub fn draft_with_settings(
 ) -> Result<String, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_chat_model_with(&dio_llm::Role::chat(), dio_llm::ThinkingPolicy::Off, Some(settings.chat_request_options()))
+        .http_chat_model_with(
+            &dio_llm::Role::chat(),
+            dio_llm::ThinkingPolicy::Off,
+            Some(settings.chat_request_options()),
+        )
         .map_err(|e| e.to_string())?;
     draft(&model, turns)
 }

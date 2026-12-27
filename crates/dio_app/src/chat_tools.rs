@@ -639,7 +639,10 @@ pub fn state_proposal_marker(action: &StateProposalAction) -> Option<String> {
 
 /// Parse a proposal marker back into an action. `self_id` is ignored as a
 /// target: a character cannot propose a change to its own state this way.
-pub fn parse_state_proposal_marker(text: &str, self_id: &CharacterId) -> Option<StateProposalAction> {
+pub fn parse_state_proposal_marker(
+    text: &str,
+    self_id: &CharacterId,
+) -> Option<StateProposalAction> {
     let start = text.find(STATE_PROPOSAL_MARKER_OPEN)? + STATE_PROPOSAL_MARKER_OPEN.len();
     let end = start + text[start..].rfind(STATE_PROPOSAL_MARKER_CLOSE)?;
     let body: serde_json::Value = serde_json::from_str(&text[start..end]).ok()?;
@@ -658,7 +661,13 @@ pub fn parse_state_proposal_marker(text: &str, self_id: &CharacterId) -> Option<
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    Some(StateProposalAction { target, field, before, after, reason })
+    Some(StateProposalAction {
+        target,
+        field,
+        before,
+        after,
+        reason,
+    })
 }
 
 /// A character's request to stand somewhere.
@@ -1323,12 +1332,19 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
             _ => (false, "缺少 status 或 reason 参数".into()),
         },
         "propose_character_state" => match (
-            call.arg_str("target_id"), call.arg_str("field"),
-            call.arg_str("before"), call.arg_str("after"), call.arg_str("reason"),
+            call.arg_str("target_id"),
+            call.arg_str("field"),
+            call.arg_str("before"),
+            call.arg_str("after"),
+            call.arg_str("reason"),
         ) {
-            (Some(target), Some(field), Some(before), Some(after), Some(reason)) =>
-                propose_character_state(ctx, target, field, before, after, reason),
-            _ => (false, "缺少 target_id、field、before、after 或 reason 参数".into()),
+            (Some(target), Some(field), Some(before), Some(after), Some(reason)) => {
+                propose_character_state(ctx, target, field, before, after, reason)
+            }
+            _ => (
+                false,
+                "缺少 target_id、field、before、after 或 reason 参数".into(),
+            ),
         },
         "set_own_position" => match (
             call.arg_str("realm"),
@@ -1390,7 +1406,9 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
         //  追随 / 寄宿 / 现身的自我决定。直接写库（随身关系没有 kernel 副本），
         //  只能改 `ctx.self_id` 自己，受主人的两个开关约束。
         crate::companion::SELF_TOOL_NAME => match call.arg_str("action") {
-            Some(action) => crate::companion::self_decide(ctx.repo, ctx.session, ctx.self_id, action),
+            Some(action) => {
+                crate::companion::self_decide(ctx.repo, ctx.session, ctx.self_id, action)
+            }
             None => (false, "缺少 action 参数（leave / manifest / hide）".into()),
         },
         other => (false, format!("未知工具：{other}")),
@@ -1408,10 +1426,12 @@ pub fn execute_chat_tool(ctx: &mut ChatToolContext<'_>, call: &ToolCall) -> (boo
 /// 空表的方向：没有隐身寄宿者 —— 那会让一个隐身者暂时被看见，而不是让谁凭空
 /// 消失。读失败是存储的问题，不是剧情，所以只打一行日志。
 fn companion_book(ctx: &ChatToolContext<'_>) -> dio_core::session::CompanionBook {
-    ctx.repo.all_companion_states(ctx.session).unwrap_or_else(|e| {
-        eprintln!("⚠ 读取随身关系失败：{e}");
-        Default::default()
-    })
+    ctx.repo
+        .all_companion_states(ctx.session)
+        .unwrap_or_else(|e| {
+            eprintln!("⚠ 读取随身关系失败：{e}");
+            Default::default()
+        })
 }
 
 /// 这个世界是不是一屋：地图完全为空（[`dio_core::session::scene_map`]）。
@@ -1930,13 +1950,19 @@ fn propose_character_state(
 ) -> (bool, String) {
     let target = CharacterId::new(target_id.trim());
     if target == *ctx.self_id {
-        return (false, "不能提议改变自己的状态；修改自己请用 set_own_state".into());
+        return (
+            false,
+            "不能提议改变自己的状态；修改自己请用 set_own_state".into(),
+        );
     }
     if !ctx.roster.iter().any(|(id, ..)| *id == target) {
         return (false, format!("这个角色不在当前场景：{target}"));
     }
     let Some(parsed_field) = StateProposalField::parse(field) else {
-        return (false, format!("无效字段 '{field}'；只能是 health 或 position"));
+        return (
+            false,
+            format!("无效字段 '{field}'；只能是 health 或 position"),
+        );
     };
     match parsed_field {
         StateProposalField::Health => {
@@ -1950,7 +1976,10 @@ fn propose_character_state(
                 (3..=4).contains(&parts.len()) && parts.iter().take(3).all(|p| !p.trim().is_empty())
             };
             if !valid(before) || !valid(after) {
-                return (false, "位置须写成 界/域/场 或 界/域/场/处，前三段不能为空".into());
+                return (
+                    false,
+                    "位置须写成 界/域/场 或 界/域/场/处，前三段不能为空".into(),
+                );
             }
         }
     }
@@ -2078,7 +2107,10 @@ fn set_own_position(
                 if bond.leave_by_self().is_err() {
                     return (false, "你正跟在别人身边，不能自行离开".to_string());
                 }
-                if let Err(e) = ctx.repo.save_companion_state(ctx.session, ctx.self_id, &bond) {
+                if let Err(e) = ctx
+                    .repo
+                    .save_companion_state(ctx.session, ctx.self_id, &bond)
+                {
                     return (false, format!("没能记下你的离开：{e}"));
                 }
             }
@@ -2303,7 +2335,6 @@ fn resolve_other(ctx: &ChatToolContext<'_>, raw: &str) -> Option<CharacterId> {
         .map(|(id, ..)| id.clone())
 }
 
-
 /// Record the observer's own relationship toward another character, as an
 /// internal action marker.
 ///
@@ -2458,9 +2489,7 @@ fn write_own_memory(ctx: &ChatToolContext<'_>, call: &ToolCall) -> (bool, String
             raw.actor_id = actor.as_str().to_owned();
         }
     }
-    let known = |id: &str| {
-        resolve_other(ctx, id).is_some() || id.trim() == ctx.self_id.as_str()
-    };
+    let known = |id: &str| resolve_other(ctx, id).is_some() || id.trim() == ctx.self_id.as_str();
     match crate::self_write::audit(&raw, ctx.self_id, &known) {
         crate::self_write::AuditOutcome::Accepted(write) => (
             true,
@@ -2701,8 +2730,12 @@ mod tests {
 
     fn ensure_session(repo: &SqliteCharacterMemoryRepository) {
         let mut repo = repo.clone();
-        dio_core::transcript::TranscriptStore::ensure_session(&mut repo, &SessionId::new("s1"), "世界1")
-            .unwrap();
+        dio_core::transcript::TranscriptStore::ensure_session(
+            &mut repo,
+            &SessionId::new("s1"),
+            "世界1",
+        )
+        .unwrap();
     }
 
     /// A shared default configuration for the fixture. `OnceLock` so the
@@ -2771,15 +2804,31 @@ mod tests {
         std::mem::forget(dir);
         //  只有一个没名字的占位节点：场景页上仍然一个地方都没有。
         ensure_session(&repo);
-        repo.insert_map_state("s1", dio_store::map_path::LAYER_REALM, "blank", None, " ", None, "test")
-            .unwrap();
+        repo.insert_map_state(
+            "s1",
+            dio_store::map_path::LAYER_REALM,
+            "blank",
+            None,
+            " ",
+            None,
+            "test",
+        )
+        .unwrap();
 
         let mut ids = dio_core::session::SequentialIds::new();
         let mut kernel = SessionKernel::new("s1", &mut ids);
         kernel.start().unwrap();
         let cast = [
-            ("char_00000101", "画师", CharacterPosition::new("长安", "酒馆", "大厅")),
-            ("char_00000102", "药师", CharacterPosition::new("洛阳", "客栈", "客房")),
+            (
+                "char_00000101",
+                "画师",
+                CharacterPosition::new("长安", "酒馆", "大厅"),
+            ),
+            (
+                "char_00000102",
+                "药师",
+                CharacterPosition::new("洛阳", "客栈", "客房"),
+            ),
             ("char_00000103", "学徒", CharacterPosition::new("", "", "")),
         ];
         let mut roster = Vec::new();
@@ -2890,7 +2939,8 @@ mod tests {
         let painter = CharacterId::new("char_00000101");
         let mut bond = dio_core::session::CompanionState::default();
         bond.set_follow(CharacterId::new("user_00000001"));
-        repo.save_companion_state(&session, &painter, &bond).unwrap();
+        repo.save_companion_state(&session, &painter, &bond)
+            .unwrap();
         let mut c = ctx(&repo, &kernel, &roster, &session, &painter);
         let walk = call(
             "set_own_position",
@@ -2898,18 +2948,27 @@ mod tests {
         );
         let (ok, text) = execute_chat_tool(&mut c, &walk);
         assert!(!ok, "{text}");
-        let (ok, _) = execute_chat_tool(&mut c, &call("set_own_companion", json!({"action": "leave"})));
+        let (ok, _) = execute_chat_tool(
+            &mut c,
+            &call("set_own_companion", json!({"action": "leave"})),
+        );
         assert!(!ok);
 
         bond.may_leave = true;
-        repo.save_companion_state(&session, &painter, &bond).unwrap();
+        repo.save_companion_state(&session, &painter, &bond)
+            .unwrap();
         let (ok, text) = execute_chat_tool(&mut c, &walk);
         assert!(ok, "{text}");
-        assert!(repo.load_companion_state(&session, &painter).unwrap().follow.is_none());
+        assert!(repo
+            .load_companion_state(&session, &painter)
+            .unwrap()
+            .follow
+            .is_none());
 
         let mut resident = dio_core::session::CompanionState::default();
         resident.set_residence(CharacterId::new("user_00000001"));
-        repo.save_companion_state(&session, &painter, &resident).unwrap();
+        repo.save_companion_state(&session, &painter, &resident)
+            .unwrap();
         let (ok, _) = execute_chat_tool(&mut c, &walk);
         assert!(!ok, "寄宿者不能自己走开");
     }
@@ -3211,16 +3270,19 @@ mod tests {
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("propose_character_state", json!({
-                "target_id": other.as_str(), "field": "health",
-                "before": "normal", "after": "injured", "reason": "他挡了一箭"
-            })),
+            &call(
+                "propose_character_state",
+                json!({
+                    "target_id": other.as_str(), "field": "health",
+                    "before": "normal", "after": "injured", "reason": "他挡了一箭"
+                }),
+            ),
         );
         assert!(ok, "{text}");
         assert!(text.starts_with(STATE_PROPOSAL_MARKER_OPEN), "{text}");
 
-        let action = parse_state_proposal_marker(&text, &painter)
-            .expect("proposal marker must round-trip");
+        let action =
+            parse_state_proposal_marker(&text, &painter).expect("proposal marker must round-trip");
         assert_eq!(action.target, other);
         assert_eq!(action.field, StateProposalField::Health);
         assert_eq!(action.before, "normal");
@@ -3247,19 +3309,25 @@ mod tests {
 
         let (ok, _) = execute_chat_tool(
             &mut c,
-            &call("propose_character_state", json!({
-                "target_id": painter.as_str(), "field": "health",
-                "before": "normal", "after": "injured", "reason": "自己"
-            })),
+            &call(
+                "propose_character_state",
+                json!({
+                    "target_id": painter.as_str(), "field": "health",
+                    "before": "normal", "after": "injured", "reason": "自己"
+                }),
+            ),
         );
         assert!(!ok, "self-target must be refused");
 
         let (ok, _) = execute_chat_tool(
             &mut c,
-            &call("propose_character_state", json!({
-                "target_id": other.as_str(), "field": "memory",
-                "before": "a", "after": "b", "reason": "未知字段"
-            })),
+            &call(
+                "propose_character_state",
+                json!({
+                    "target_id": other.as_str(), "field": "memory",
+                    "before": "a", "after": "b", "reason": "未知字段"
+                }),
+            ),
         );
         assert!(!ok, "unknown field must be refused");
     }
@@ -3548,14 +3616,23 @@ mod tests {
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("set_own_relationship", json!({"target_id": "player", "summary": "愿意信他一次"})),
+            &call(
+                "set_own_relationship",
+                json!({"target_id": "player", "summary": "愿意信他一次"}),
+            ),
         );
         assert!(ok, "player alias accepted: {text}");
-        assert!(text.contains("user_00000009"), "stored under the player's id: {text}");
+        assert!(
+            text.contains("user_00000009"),
+            "stored under the player's id: {text}"
+        );
 
         let (ok, text) = execute_chat_tool(
             &mut c,
-            &call("set_own_relationship", json!({"target_id": "user_00000009", "summary": "尚有戒心"})),
+            &call(
+                "set_own_relationship",
+                json!({"target_id": "user_00000009", "summary": "尚有戒心"}),
+            ),
         );
         assert!(ok, "player id accepted: {text}");
 
@@ -3567,14 +3644,23 @@ mod tests {
             ),
         );
         assert!(ok, "player alias accepted as actor: {text}");
-        assert!(text.contains("user_00000009"), "the body names the player by id: {text}");
-        assert!(!text.contains("玩家"), "the alias never reaches the memory: {text}");
+        assert!(
+            text.contains("user_00000009"),
+            "the body names the player by id: {text}"
+        );
+        assert!(
+            !text.contains("玩家"),
+            "the alias never reaches the memory: {text}"
+        );
 
         //  没有玩家（旁观、测试夹具）时别名照旧拒绝，不编一个 id。
         c.player = None;
         let (ok, _) = execute_chat_tool(
             &mut c,
-            &call("set_own_relationship", json!({"target_id": "player", "summary": "x"})),
+            &call(
+                "set_own_relationship",
+                json!({"target_id": "player", "summary": "x"}),
+            ),
         );
         assert!(!ok, "no player this turn → the alias is refused");
     }

@@ -81,7 +81,11 @@ fn parse_one(item: &str) -> Note {
     if let Some(rest) = item.strip_prefix("看法") {
         let rest = rest.trim_start_matches(['·', '・', '.', ' ', '对']);
         //  对方写成占位符时，冒号要在 `}}` 之后找：占位符里自己就有一个冒号。
-        let skip = if rest.starts_with("{{") { rest.find("}}").map_or(0, |e| e + 2) } else { 0 };
+        let skip = if rest.starts_with("{{") {
+            rest.find("}}").map_or(0, |e| e + 2)
+        } else {
+            0
+        };
         if let Some(c) = colon(&rest[skip..]).map(|c| c + skip) {
             let who = rest[..c].trim();
             let sep = rest[c..].chars().next().map_or(1, char::len_utf8);
@@ -129,7 +133,11 @@ pub fn is_near_duplicate(a: &str, b: &str) -> bool {
 fn bigrams(s: &str) -> std::collections::HashSet<(char, char)> {
     let chars: Vec<char> = s
         .chars()
-        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation() && !"，。；：、！？「」（）".contains(*c))
+        .filter(|c| {
+            !c.is_whitespace()
+                && !c.is_ascii_punctuation()
+                && !"，。；：、！？「」（）".contains(*c)
+        })
         .collect();
     chars.windows(2).map(|w| (w[0], w[1])).collect()
 }
@@ -191,7 +199,10 @@ mod tests {
             resolve_who("{{user_00000001:墨隐}}", people, Some("user_00000001")).as_deref(),
             Some("user_00000001")
         );
-        assert_eq!(resolve_who("乌列", people, None).as_deref(), Some("char_00000002"));
+        assert_eq!(
+            resolve_who("乌列", people, None).as_deref(),
+            Some("char_00000002")
+        );
         assert_eq!(
             resolve_who("玩家", people, Some("user_00000001")).as_deref(),
             Some("user_00000001")

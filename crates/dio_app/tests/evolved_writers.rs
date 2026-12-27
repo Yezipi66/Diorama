@@ -142,7 +142,7 @@ impl Fixture {
             card_request_available: &false,
 
             player: None,
-    }
+        }
     }
 }
 

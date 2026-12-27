@@ -56,7 +56,9 @@ fn to_json(v: Value) -> Json {
     match v {
         Value::Null => Json::Null,
         Value::Integer(i) => Json::from(i),
-        Value::Real(f) => serde_json::Number::from_f64(f).map(Json::Number).unwrap_or(Json::Null),
+        Value::Real(f) => serde_json::Number::from_f64(f)
+            .map(Json::Number)
+            .unwrap_or(Json::Null),
         Value::Text(s) => Json::String(s),
         Value::Blob(b) => Json::String(String::from_utf8_lossy(&b).into_owned()),
     }
@@ -110,7 +112,10 @@ pub(super) fn take(tx: &Transaction<'_>, session: &str, turn_id: &str) -> rusqli
 }
 
 /// 某条发言落库之前的快照。替换行没有自己的快照，沿「谁被它替换」往回找。
-pub(super) fn snapshot_for(tx: &Transaction<'_>, turn_id: &str) -> rusqlite::Result<Option<(String, String)>> {
+pub(super) fn snapshot_for(
+    tx: &Transaction<'_>,
+    turn_id: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
     ensure(tx)?;
     let mut current = turn_id.to_string();
     for _ in 0..64 {
@@ -140,7 +145,12 @@ pub(super) fn snapshot_for(tx: &Transaction<'_>, turn_id: &str) -> rusqlite::Res
 }
 
 /// 把这一场的状态整体换成快照里的样子，并给每个恢复的角色追加一行状态历史。
-pub(super) fn restore(tx: &Transaction<'_>, session: &str, payload: &str, reason: &str) -> rusqlite::Result<usize> {
+pub(super) fn restore(
+    tx: &Transaction<'_>,
+    session: &str,
+    payload: &str,
+    reason: &str,
+) -> rusqlite::Result<usize> {
     let snap: Json = serde_json::from_str(payload)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     for (table, key) in TABLES {
@@ -148,17 +158,35 @@ pub(super) fn restore(tx: &Transaction<'_>, session: &str, payload: &str, reason
         if cols.is_empty() {
             continue;
         }
-        tx.execute(&format!("DELETE FROM {table} WHERE {key} = ?1"), params![session])?;
-        let Some(rows) = snap.get(table).and_then(Json::as_array) else { continue };
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE {key} = ?1"),
+            params![session],
+        )?;
+        let Some(rows) = snap.get(table).and_then(Json::as_array) else {
+            continue;
+        };
         for row in rows {
             let Some(obj) = row.as_object() else { continue };
-            let present: Vec<&String> = cols.iter().filter(|c| obj.contains_key(c.as_str())).collect();
+            let present: Vec<&String> = cols
+                .iter()
+                .filter(|c| obj.contains_key(c.as_str()))
+                .collect();
             if present.is_empty() {
                 continue;
             }
-            let names = present.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
-            let marks = (1..=present.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
-            let values: Vec<Value> = present.iter().map(|c| from_json(&obj[c.as_str()])).collect();
+            let names = present
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let marks = (1..=present.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let values: Vec<Value> = present
+                .iter()
+                .map(|c| from_json(&obj[c.as_str()]))
+                .collect();
             tx.execute(
                 &format!("INSERT INTO {table} ({names}) VALUES ({marks})"),
                 rusqlite::params_from_iter(values),

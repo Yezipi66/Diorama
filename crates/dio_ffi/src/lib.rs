@@ -40,8 +40,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use dio_app::chat_session::{
-    CancelReport, ChatEvent, ChatEventStream, ChatSession, ChatSessionRequest,
-    InputError, SessionChoice,
+    CancelReport, ChatEvent, ChatEventStream, ChatSession, ChatSessionRequest, InputError,
+    SessionChoice,
 };
 use dio_app::config::Settings;
 use dio_app::host_protocol::ChatProtocol;
@@ -267,7 +267,9 @@ unsafe fn from_c<'a>(s: *const c_char) -> Result<&'a str, &'static str> {
     if s.is_null() {
         return Err("null string");
     }
-    CStr::from_ptr(s).to_str().map_err(|_| "string is not UTF-8")
+    CStr::from_ptr(s)
+        .to_str()
+        .map_err(|_| "string is not UTF-8")
 }
 
 /// 库版本（crate 版本），静态字符串，不要释放。

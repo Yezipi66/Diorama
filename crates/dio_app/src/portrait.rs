@@ -881,7 +881,6 @@ mod tests {
         assert!(body.contains(&expected), "body: {body}");
     }
 
-
     #[test]
     fn unknown_tokens_are_left_alone() {
         let mut value = json!({"text": "{{prompt}} and {{something_else}}"});
@@ -957,7 +956,12 @@ mod tests {
         let seen = crate::test_http::seen(&log);
         assert!(seen.len() >= 3);
         for request in &seen {
-            assert_eq!(request.header("authorization"), Some("Bearer tok"), "{}", request.path);
+            assert_eq!(
+                request.header("authorization"),
+                Some("Bearer tok"),
+                "{}",
+                request.path
+            );
         }
     }
 

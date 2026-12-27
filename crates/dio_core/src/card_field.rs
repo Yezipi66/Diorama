@@ -266,7 +266,9 @@ pub fn card_field_value(card: &CharacterCard, field: &str) -> Option<String> {
         "extensions.avatar_ref" => card.extensions.avatar_ref.clone(),
         "extensions.portrait_crop" => card.extensions.portrait_crop.as_ref().map(json_compact),
         "extensions.avatar_crop" => card.extensions.avatar_crop.as_ref().map(json_compact),
-        "extensions.expression_refs" => serde_json::to_string(&card.extensions.expression_refs).ok(),
+        "extensions.expression_refs" => {
+            serde_json::to_string(&card.extensions.expression_refs).ok()
+        }
         _ => None,
     }
 }
@@ -440,14 +442,16 @@ pub fn set_card_field_value(
         // 表情映射由「表情」编辑入口维护，不走通用字段表单；这里只让编辑
         // 能进入同一条角色卡版本链，并与 diff 的读取形成严格往返。
         "extensions.expression_refs" => {
-            let refs: crate::expression::EmotionImageMap = serde_json::from_str(value).map_err(|_| {
-                FieldWriteError::BadValue {
+            let refs: crate::expression::EmotionImageMap =
+                serde_json::from_str(value).map_err(|_| FieldWriteError::BadValue {
                     field: field.to_string(),
                     value: value.to_string(),
                     expected: "JSON object mapping standard expression labels to image refs",
-                }
-            })?;
-            if refs.keys().any(|label| crate::expression::StandardExpression::parse_label(label).is_none()) {
+                })?;
+            if refs
+                .keys()
+                .any(|label| crate::expression::StandardExpression::parse_label(label).is_none())
+            {
                 return Err(FieldWriteError::BadValue {
                     field: field.to_string(),
                     value: value.to_string(),

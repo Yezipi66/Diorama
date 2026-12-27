@@ -39,7 +39,6 @@ pub struct ChatConfig {
     pub world_name: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingMapChange {
     pub id: i64,
@@ -71,7 +70,6 @@ pub struct PendingStateChange {
     pub proposed_at: String,
 }
 
-
 /// The dominant hue of a character's portrait, for UI theming.
 #[derive(Debug, Clone, Serialize)]
 pub struct PortraitHue {
@@ -79,13 +77,11 @@ pub struct PortraitHue {
     pub hue: Option<u32>,
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 struct ToolCallEvent {
     turn_id: Option<String>,
     calls: Vec<dio_core::transcript::ToolCallMeta>,
 }
-
 
 /// 右下角心跳区的一条 lane：一个不直接出话的模型此刻在干什么（#71）。
 ///
@@ -1470,7 +1466,6 @@ where
     out
 }
 
-
 /// 设置里各路「启用」开关缺键时的值：开。
 fn lane_on() -> bool {
     true
@@ -1565,7 +1560,6 @@ fn chat_request(config: &ChatConfig, session: SessionChoice) -> Result<ChatSessi
 // sidecar 文件本身还在：`build-sidecar.cjs` 与 `tauri.conf.json` 的
 // `bundle.externalBin` 都没动，终端上的 `diorama` 仍然是命令行入口。
 // 打包是另一轮的事。
-
 
 // --- Commands ---
 
@@ -1803,9 +1797,25 @@ fn lane_sampling_from(get_env: &dyn Fn(&str) -> String, prefix: &str) -> LaneSam
     let p = get_env(&format!("{prefix}_TOP_P")).trim().to_owned();
     let tokens = get_env(&format!("{prefix}_MAX_TOKENS")).trim().to_owned();
     LaneSamplingDto {
-        temperature: if temp.is_empty() { None } else { temp.parse::<f32>().ok().filter(|n| n.is_finite() && (0.0..=2.0).contains(n)) },
-        top_p: if p.is_empty() { None } else { p.parse::<f32>().ok().filter(|n| n.is_finite() && (0.0..=1.0).contains(n)) },
-        max_tokens: if tokens.is_empty() { None } else { tokens.parse::<u32>().ok().filter(|n| *n > 0) },
+        temperature: if temp.is_empty() {
+            None
+        } else {
+            temp.parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite() && (0.0..=2.0).contains(n))
+        },
+        top_p: if p.is_empty() {
+            None
+        } else {
+            p.parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+        },
+        max_tokens: if tokens.is_empty() {
+            None
+        } else {
+            tokens.parse::<u32>().ok().filter(|n| *n > 0)
+        },
     }
 }
 
@@ -1917,9 +1927,18 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
 
         chat_thinking: get_env("DIORAMA_CHAT_THINKING").eq_ignore_ascii_case("on"),
         chat_streaming: get_env("DIORAMA_CHAT_STREAMING").eq_ignore_ascii_case("true"),
-        chat_temperature: get_env("DIORAMA_CHAT_TEMPERATURE").parse().ok().filter(|n: &f32| n.is_finite() && (0.0..=2.0).contains(n)),
-        chat_top_p: get_env("DIORAMA_CHAT_TOP_P").parse().ok().filter(|n: &f32| n.is_finite() && (0.0..=1.0).contains(n)),
-        chat_max_tokens: get_env("DIORAMA_CHAT_MAX_TOKENS").parse().ok().filter(|n: &u32| *n > 0),
+        chat_temperature: get_env("DIORAMA_CHAT_TEMPERATURE")
+            .parse()
+            .ok()
+            .filter(|n: &f32| n.is_finite() && (0.0..=2.0).contains(n)),
+        chat_top_p: get_env("DIORAMA_CHAT_TOP_P")
+            .parse()
+            .ok()
+            .filter(|n: &f32| n.is_finite() && (0.0..=1.0).contains(n)),
+        chat_max_tokens: get_env("DIORAMA_CHAT_MAX_TOKENS")
+            .parse()
+            .ok()
+            .filter(|n: &u32| *n > 0),
         write_sampling: lane_sampling_from(&get_env, "DIORAMA_WRITE"),
         director_sampling: lane_sampling_from(&get_env, "DIORAMA_DIRECTOR"),
         state_sampling: lane_sampling_from(&get_env, "DIORAMA_STATE"),
@@ -1933,7 +1952,9 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         reply_autogen: get_env_opt("DIORAMA_REPLY_AUTOGEN")
             .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
         // 缺键 = 用户轮；只认 `character` 这一个例外，其余一律按默认。
-        image_replay_mode: match get_env("DIORAMA_IMAGE_REPLAY_MODE").to_ascii_lowercase().as_str()
+        image_replay_mode: match get_env("DIORAMA_IMAGE_REPLAY_MODE")
+            .to_ascii_lowercase()
+            .as_str()
         {
             "character" => "character".to_string(),
             _ => "user".to_string(),
@@ -1955,9 +1976,11 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
         note_slot_enabled: get_env_opt("DIORAMA_NOTE_SLOT")
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
-        director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env("DIORAMA_DIRECTOR_API_KIND"))
-            .as_str()
-            .to_string(),
+        director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env(
+            "DIORAMA_DIRECTOR_API_KIND",
+        ))
+        .as_str()
+        .to_string(),
         director_decide_ratio: parse_f64_or(
             &get_env("DIORAMA_DIRECTOR_DECIDE_RATIO"),
             director_decide_ratio_default(),
@@ -2101,8 +2124,7 @@ fn write_env_conf(path: &std::path::Path, content: &str) -> Result<(), String> {
         file.sync_all()
             .map_err(|e| format!("Failed to sync {}: {}", tmp.display(), e))?;
     }
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("Failed to replace {}: {}", path.display(), e))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {}: {}", path.display(), e))?;
     Ok(())
 }
 
@@ -2136,53 +2158,130 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // 全量重建会把它们抹掉；合并写只碰这里列出的名字。
     let mut updates: Vec<(String, Option<String>)> = Vec::new();
     // Endpoints & models
-    collect_env_update(&mut updates, "DIORAMA_CHAT_ENDPOINT", Some(&settings.chat_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_CHAT_MODEL", Some(&settings.chat_model));
-    collect_env_update(&mut updates, "DIORAMA_WRITE_ENDPOINT", Some(&settings.write_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_WRITE_MODEL", Some(&settings.write_model));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_ENDPOINT", Some(&settings.director_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_MODEL", Some(&settings.director_model));
-    collect_env_update(&mut updates, "DIORAMA_STATE_ENDPOINT", Some(&settings.state_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_STATE_MODEL", Some(&settings.state_model));
-    collect_env_update(&mut updates, "DIORAMA_CARD_ENDPOINT", Some(&settings.card_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_CARD_MODEL", Some(&settings.card_model));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CHAT_ENDPOINT",
+        Some(&settings.chat_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CHAT_MODEL",
+        Some(&settings.chat_model),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_WRITE_ENDPOINT",
+        Some(&settings.write_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_WRITE_MODEL",
+        Some(&settings.write_model),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_ENDPOINT",
+        Some(&settings.director_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_MODEL",
+        Some(&settings.director_model),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_ENDPOINT",
+        Some(&settings.state_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_MODEL",
+        Some(&settings.state_model),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CARD_ENDPOINT",
+        Some(&settings.card_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CARD_MODEL",
+        Some(&settings.card_model),
+    );
 
     // Timeouts
-    collect_env_update(&mut updates,
-        "DIORAMA_CHAT_TIMEOUT_SECS", Some(&settings
-            .chat_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
-    collect_env_update(&mut updates,
-        "DIORAMA_WRITE_TIMEOUT_SECS", Some(&settings
-            .write_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
-    collect_env_update(&mut updates,
-        "DIORAMA_DIRECTOR_TIMEOUT_SECS", Some(&settings
-            .director_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
-    collect_env_update(&mut updates,
-        "DIORAMA_STATE_TIMEOUT_SECS", Some(&settings
-            .state_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
-    collect_env_update(&mut updates,
-        "DIORAMA_CARD_TIMEOUT_SECS", Some(&settings
-            .card_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CHAT_TIMEOUT_SECS",
+        Some(
+            &settings
+                .chat_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_WRITE_TIMEOUT_SECS",
+        Some(
+            &settings
+                .write_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_TIMEOUT_SECS",
+        Some(
+            &settings
+                .director_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_TIMEOUT_SECS",
+        Some(
+            &settings
+                .state_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CARD_TIMEOUT_SECS",
+        Some(
+            &settings
+                .card_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
 
     // Retries
-    collect_env_update(&mut updates,
-        "DIORAMA_DIRECTOR_MAX_RETRIES", Some(&settings.director_max_retries.to_string()));
-    collect_env_update(&mut updates,
-        "DIORAMA_STATE_MAX_RETRIES", Some(&settings.state_max_retries.to_string()));
-    collect_env_update(&mut updates,
-        "DIORAMA_DIRECTOR_RETRY_DELAY_MS", Some(&settings.director_retry_delay_ms.to_string()));
-    collect_env_update(&mut updates,
-        "DIORAMA_STATE_RETRY_DELAY_MS", Some(&settings.state_retry_delay_ms.to_string()));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_MAX_RETRIES",
+        Some(&settings.director_max_retries.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_MAX_RETRIES",
+        Some(&settings.state_max_retries.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_RETRY_DELAY_MS",
+        Some(&settings.director_retry_delay_ms.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_RETRY_DELAY_MS",
+        Some(&settings.state_retry_delay_ms.to_string()),
+    );
 
     // Thinking：关掉就是删键（读侧按 `on` 判定，缺键即 false）。
     if settings.chat_thinking {
@@ -2201,12 +2300,21 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     collect_env_update(
         &mut updates,
         "DIORAMA_REPLY_CANDIDATES",
-        Some(&settings.reply_candidates.min(dio_app::reply_rewrite::MAX_CANDIDATES).to_string()),
+        Some(
+            &settings
+                .reply_candidates
+                .min(dio_app::reply_rewrite::MAX_CANDIDATES)
+                .to_string(),
+        ),
     );
     collect_env_update(
         &mut updates,
         "DIORAMA_REPLY_AUTOGEN",
-        Some(if settings.reply_autogen { "true" } else { "false" }),
+        Some(if settings.reply_autogen {
+            "true"
+        } else {
+            "false"
+        }),
     );
 
     // 图片重发：两项都每次写。`user` 是默认值也要落盘 —— 从 `character` 改回来时
@@ -2228,62 +2336,170 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 
     // 角色卡生成开关与 thinking 相反：缺键是「开」，所以关掉必须写死
     // `false` —— 删键会让下一次启动又把这个调用提供给模型。
-    collect_env_update(&mut updates,
-        "DIORAMA_CARD_TOOL_ENABLED", Some(if settings.card_tool_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_STATE_ENABLED", Some(if settings.state_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_DIRECTOR_ENABLED", Some(if settings.director_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_AS_TRIGGERS_REPLY", Some(if settings.as_triggers_reply { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_NOTE_SLOT", Some(if settings.note_slot_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_API_KIND",
-        Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_DECIDE_RATIO",
-        Some(&settings.director_decide_ratio.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
-        Some(&settings.director_named_threshold.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
-        Some(&settings.director_new_char_threshold.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
-        Some(&settings.director_new_char_cooldown.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CARD_TOOL_ENABLED",
+        Some(if settings.card_tool_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_ENABLED",
+        Some(if settings.state_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_ENABLED",
+        Some(if settings.director_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_AS_TRIGGERS_REPLY",
+        Some(if settings.as_triggers_reply {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_NOTE_SLOT",
+        Some(if settings.note_slot_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_API_KIND",
+        Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_DECIDE_RATIO",
+        Some(&settings.director_decide_ratio.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
+        Some(&settings.director_named_threshold.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
+        Some(&settings.director_new_char_threshold.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
+        Some(&settings.director_new_char_cooldown.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_ENDPOINT",
+        Some(&settings.portrait_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_WORKFLOW",
+        Some(&settings.portrait_workflow),
+    );
     // 立绘一路的其余三项与其他各路一样整包回传：值由「连接与模型」写入，
     // 这里原样落回，别的分区保存时不会把它们抹掉。
-    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_MODEL", Some(&settings.portrait_model));
-    collect_env_update(&mut updates,
-        "DIORAMA_PORTRAIT_TIMEOUT_SECS", Some(&settings
-            .portrait_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
-    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_KIND", Some(&settings.portrait_kind));
-    collect_env_update(&mut updates, "DIORAMA_TTS_ENDPOINT", Some(&settings.tts_endpoint));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_MODEL",
+        Some(&settings.portrait_model),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_TIMEOUT_SECS",
+        Some(
+            &settings
+                .portrait_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_KIND",
+        Some(&settings.portrait_kind),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_TTS_ENDPOINT",
+        Some(&settings.tts_endpoint),
+    );
     collect_env_update(&mut updates, "DIORAMA_TTS_MODEL", Some(&settings.tts_model));
-    collect_env_update(&mut updates,
-        "DIORAMA_TTS_TIMEOUT_SECS", Some(&settings
-            .tts_timeout_secs
-            .map(|v| v.to_string())
-            .unwrap_or_default()));
-    collect_env_update(&mut updates, "DIORAMA_TTS_FORMAT", Some(&settings.tts_format));
-    collect_env_update(&mut updates,
-        "DIORAMA_TTS_AUTOPLAY", Some(if settings.tts_autoplay { "true" } else { "false" }));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_TTS_TIMEOUT_SECS",
+        Some(
+            &settings
+                .tts_timeout_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_TTS_FORMAT",
+        Some(&settings.tts_format),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_TTS_AUTOPLAY",
+        Some(if settings.tts_autoplay {
+            "true"
+        } else {
+            "false"
+        }),
+    );
 
     // Tool budget
-    collect_env_update(&mut updates,
-        "DIORAMA_MAX_TOOL_ITERATIONS", Some(&settings.max_tool_iterations.to_string()));
-    collect_env_update(&mut updates,
-        "DIORAMA_MAX_TOOL_CALLS", Some(&settings.max_tool_calls_per_iteration.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_HARD_CAP", Some(&settings.hard_cap.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DECAY_FACTOR", Some(&settings.decay_factor.to_string()));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_MAX_TOOL_ITERATIONS",
+        Some(&settings.max_tool_iterations.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_MAX_TOOL_CALLS",
+        Some(&settings.max_tool_calls_per_iteration.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_HARD_CAP",
+        Some(&settings.hard_cap.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DECAY_FACTOR",
+        Some(&settings.decay_factor.to_string()),
+    );
 
     // ⭐ debt-2 phase 10. Guarded rather than written blindly: the runtime
     // refuses zero, so persisting it would save a value the next launch ignores,
     // leaving the settings page showing a number nothing is running with.
     if settings.divergence_threshold > 0 {
-        collect_env_update(&mut updates,
-            "DIORAMA_DIVERGENCE_THRESHOLD", Some(&settings.divergence_threshold.to_string()));
+        collect_env_update(
+            &mut updates,
+            "DIORAMA_DIVERGENCE_THRESHOLD",
+            Some(&settings.divergence_threshold.to_string()),
+        );
     } else {
         collect_env_update(&mut updates, "DIORAMA_DIVERGENCE_THRESHOLD", None);
     }
@@ -2292,8 +2508,11 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // zero rather than running the backstop every user round.
     //  与上下文窗口相同就不写：不写才会继续跟着窗口变。
     if settings.self_write_rounds > 0 && settings.self_write_rounds != settings.history_window {
-        collect_env_update(&mut updates,
-            "DIORAMA_SELF_WRITE_ROUNDS", Some(&settings.self_write_rounds.to_string()));
+        collect_env_update(
+            &mut updates,
+            "DIORAMA_SELF_WRITE_ROUNDS",
+            Some(&settings.self_write_rounds.to_string()),
+        );
     } else {
         collect_env_update(&mut updates, "DIORAMA_SELF_WRITE_ROUNDS", None);
     }
@@ -2302,33 +2521,55 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // runtime reads back as "no wait". Guarding it would mean the user could
     // set 0, see it in the box, and have it silently replaced by 50 at the
     // next launch — the box showing a number nothing is running with.
-    collect_env_update(&mut updates,
-        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN", Some(&settings.role_anchor_unlock_turn.to_string()));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_ROLE_ANCHOR_UNLOCK_TURN",
+        Some(&settings.role_anchor_unlock_turn.to_string()),
+    );
 
     // ⭐ Written unguarded, like the unlock turn above: zero is the control arm
     // ("no history"), the runtime honours it, and the box must be able to ask
     // for it.
-    collect_env_update(&mut updates, "DIORAMA_HISTORY_WINDOW", Some(&settings.history_window.to_string()));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_HISTORY_WINDOW",
+        Some(&settings.history_window.to_string()),
+    );
 
     // ⭐ Guarded at zero, like the divergence threshold above and unlike the
     // window right above it: the runtime refuses `records_per_turn: 0`, so
     // persisting it would leave a number in the file that the next launch
     // ignores — the box showing 0 while prompts are built with 10.
     if settings.history_records_per_turn > 0 {
-        collect_env_update(&mut updates,
-            "DIORAMA_HISTORY_RECORDS_PER_TURN", Some(&settings.history_records_per_turn.to_string()));
+        collect_env_update(
+            &mut updates,
+            "DIORAMA_HISTORY_RECORDS_PER_TURN",
+            Some(&settings.history_records_per_turn.to_string()),
+        );
     } else {
         collect_env_update(&mut updates, "DIORAMA_HISTORY_RECORDS_PER_TURN", None);
     }
 
     // Reply strategy
-    collect_env_update(&mut updates, "DIORAMA_REPLY_STRATEGY", Some(&settings.reply_order));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_REPLY_STRATEGY",
+        Some(&settings.reply_order),
+    );
 
     // World name — skipped when empty, so an unnamed world leaves no key in
     // env.conf and reads back as empty rather than as `export X=""`, which
     // would make the top bar render an empty title.
-    collect_env_update(&mut updates, "DIORAMA_WORLD_NAME", Some(&settings.world_name));
-    collect_env_update(&mut updates, "DIORAMA_UNRESOLVED_NAME", Some(&settings.unresolved_name));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_WORLD_NAME",
+        Some(&settings.world_name),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_UNRESOLVED_NAME",
+        Some(&settings.unresolved_name),
+    );
 
     // 空串是关掉提示的有效值。`collect_env_update` 把空串当删键（那会读回
     // 出厂提示），所以这里直接推 `Some("")`，落盘成 export …=""。
@@ -2347,12 +2588,15 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
     // Delete-memories switch (issue #54). Written on every save, both ways:
     // unlike the world name this has a meaningful `false`, and a value that is
     // only written when true could never be turned off again.
-    collect_env_update(&mut updates,
-        "DIORAMA_DELETE_MEMORIES_WITH_SESSION", Some(if settings.delete_memories_with_session {
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DELETE_MEMORIES_WITH_SESSION",
+        Some(if settings.delete_memories_with_session {
             "true"
         } else {
             "false"
-        }));
+        }),
+    );
 
     // 读盘上原文，合并刚才收集的名字，再原子写回。
     let existing = fs::read_to_string(&env_path).unwrap_or_default();
@@ -2386,10 +2630,7 @@ impl From<&dio_app::endpoints::EndpointEntry> for EndpointCard {
             id: entry.id.clone(),
             name: entry.name.clone(),
             base_url: entry.base_url.clone(),
-            api_key: entry
-                .masked_key()
-                .map(str::to_owned)
-                .unwrap_or_default(),
+            api_key: entry.masked_key().map(str::to_owned).unwrap_or_default(),
             models: entry.models.clone(),
             kind: entry.kind.id().to_string(),
         }
@@ -2641,35 +2882,60 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
         ));
     }
     if let Some(streaming) = payload.chat_streaming {
-        updates.push(("DIORAMA_CHAT_STREAMING".to_string(), streaming.then(|| "true".to_string())));
+        updates.push((
+            "DIORAMA_CHAT_STREAMING".to_string(),
+            streaming.then(|| "true".to_string()),
+        ));
     }
     // 双 Option 区分「没提交」(None) 与「提交了 null」(Some(None)=清空)。
     if let Some(value) = payload.chat_temperature {
-        updates.push(("DIORAMA_CHAT_TEMPERATURE".to_string(), value.map(|n| n.to_string())));
+        updates.push((
+            "DIORAMA_CHAT_TEMPERATURE".to_string(),
+            value.map(|n| n.to_string()),
+        ));
     }
     if let Some(value) = payload.chat_top_p {
-        updates.push(("DIORAMA_CHAT_TOP_P".to_string(), value.map(|n| n.to_string())));
+        updates.push((
+            "DIORAMA_CHAT_TOP_P".to_string(),
+            value.map(|n| n.to_string()),
+        ));
     }
     if let Some(value) = payload.chat_max_tokens {
-        updates.push(("DIORAMA_CHAT_MAX_TOKENS".to_string(), value.map(|n| n.to_string())));
+        updates.push((
+            "DIORAMA_CHAT_MAX_TOKENS".to_string(),
+            value.map(|n| n.to_string()),
+        ));
     }
     // 每条文字通道的采样参数：提交了整组才写；组内 null = 清空该键。
-    let lane_updates: Vec<(&str, &Option<LaneSamplingDto>)> = payload.lanes.iter().filter_map(|lane| {
-        // Lane::parse 给 Option：解析不了的路（立绘等）直接跳过，不报错。
-        let role = match dio_app::endpoints::Lane::parse(&lane.lane) {
-            Some(dio_app::endpoints::Lane::Write) => "DIORAMA_WRITE",
-            Some(dio_app::endpoints::Lane::Director) => "DIORAMA_DIRECTOR",
-            Some(dio_app::endpoints::Lane::State) => "DIORAMA_STATE",
-            Some(dio_app::endpoints::Lane::Card) => "DIORAMA_CARD",
-            _ => return None,
-        };
-        Some((role, &lane.sampling))
-    }).collect();
+    let lane_updates: Vec<(&str, &Option<LaneSamplingDto>)> = payload
+        .lanes
+        .iter()
+        .filter_map(|lane| {
+            // Lane::parse 给 Option：解析不了的路（立绘等）直接跳过，不报错。
+            let role = match dio_app::endpoints::Lane::parse(&lane.lane) {
+                Some(dio_app::endpoints::Lane::Write) => "DIORAMA_WRITE",
+                Some(dio_app::endpoints::Lane::Director) => "DIORAMA_DIRECTOR",
+                Some(dio_app::endpoints::Lane::State) => "DIORAMA_STATE",
+                Some(dio_app::endpoints::Lane::Card) => "DIORAMA_CARD",
+                _ => return None,
+            };
+            Some((role, &lane.sampling))
+        })
+        .collect();
     for (prefix, sampling) in lane_updates {
         let Some(sampling) = sampling else { continue };
-        updates.push((format!("{prefix}_TEMPERATURE"), sampling.temperature.map(|n| n.to_string())));
-        updates.push((format!("{prefix}_TOP_P"), sampling.top_p.map(|n| n.to_string())));
-        updates.push((format!("{prefix}_MAX_TOKENS"), sampling.max_tokens.map(|n| n.to_string())));
+        updates.push((
+            format!("{prefix}_TEMPERATURE"),
+            sampling.temperature.map(|n| n.to_string()),
+        ));
+        updates.push((
+            format!("{prefix}_TOP_P"),
+            sampling.top_p.map(|n| n.to_string()),
+        ));
+        updates.push((
+            format!("{prefix}_MAX_TOKENS"),
+            sampling.max_tokens.map(|n| n.to_string()),
+        ));
     }
     if let Some(thinking) = payload.card_thinking {
         updates.push((
@@ -2696,7 +2962,6 @@ fn save_llm_routing(payload: RoutingPayload) -> Result<(), String> {
     }
     save_keys(&keys)
 }
-
 
 fn prompt_issue_dtos(
     spec: &dio_app::prompt_templates::TemplateSpec,
@@ -3311,7 +3576,6 @@ fn close_chat_for_exit(state: &AppState) {
     }
 }
 
-
 /// Build the hierarchy from stored placements. Pure: no I/O, no globals.
 ///
 /// ⭐ Every node is derived. A character at `realm/zone/scene/detail` creates
@@ -3586,12 +3850,7 @@ async fn get_scene_tree(
         String::new()
     };
 
-    let mut tree = build_scene_tree(
-        &placements,
-        &pending_long_term,
-        &current_scene,
-        &map_nodes,
-    );
+    let mut tree = build_scene_tree(&placements, &pending_long_term, &current_scene, &map_nodes);
     //  处的隔音开关（v46）：只记打开的，按名字路径，与 `node_id` 同一写法。
     let open: std::collections::HashSet<String> = repo
         .open_place_paths(&session)
@@ -3620,7 +3879,11 @@ fn set_place_open_to_parent(
     let (repo, _cards_dir) = read_store_for(&state)?;
     repo.set_place_open_to_parent(&session, &path, open)
         .map_err(|e| format!("Failed to set the place's acoustics: {}", e))?;
-    Ok(if open { "已与上层互通".to_string() } else { "已隔音".to_string() })
+    Ok(if open {
+        "已与上层互通".to_string()
+    } else {
+        "已隔音".to_string()
+    })
 }
 
 /// ⭐ The roster of one session: who is in that world.
@@ -5550,7 +5813,10 @@ async fn open_file_dialog(app: tauri::AppHandle) -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("角色包 / 外部角色卡", &["char", "charx", "json", "png", "apng"])
+        .add_filter(
+            "角色包 / 外部角色卡",
+            &["char", "charx", "json", "png", "apng"],
+        )
         .pick_file(move |path| {
             let _ = tx.send(path);
         });
@@ -6433,8 +6699,9 @@ fn approve_state_change(
     edited_after: Option<String>,
 ) -> Result<String, String> {
     let cmd = match edited_after {
-        Some(value) if !value.trim().is_empty() =>
-            format!("/state approve {} {}", change_id, value.trim()),
+        Some(value) if !value.trim().is_empty() => {
+            format!("/state approve {} {}", change_id, value.trim())
+        }
         _ => format!("/state approve {}", change_id),
     };
     send_line_to_current(&state, &cmd)?;
@@ -6778,14 +7045,20 @@ async fn get_character_expression(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
     // 指定情绪图 → neutral 图 → 普通头像，三级回退；都没有就是空串。
-    let image_ref: String = match dio_core::expression::emotional_state_image_ref(&emotion, &expression_refs) {
-        Some(reference) => reference.to_string(),
-        None => match avatar_ref {
+    let image_ref: String =
+        match dio_core::expression::emotional_state_image_ref(&emotion, &expression_refs) {
             Some(reference) => reference.to_string(),
-            None => return Ok(String::new()),
-        },
-    };
-    let mime = match Path::new(&image_ref).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            None => match avatar_ref {
+                Some(reference) => reference.to_string(),
+                None => return Ok(String::new()),
+            },
+        };
+    let mime = match Path::new(&image_ref)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
@@ -6808,7 +7081,12 @@ fn get_character_expressions(
     let card = load_library_card(&cards_dir, &character_id)?;
     let mut images = std::collections::BTreeMap::new();
     for (label, image_ref) in &card.extensions.expression_refs {
-        let mime = match Path::new(image_ref).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        let mime = match Path::new(image_ref)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
             Some("jpg") | Some("jpeg") => "image/jpeg",
             Some("webp") => "image/webp",
             Some("gif") => "image/gif",
@@ -6847,17 +7125,31 @@ fn save_character_expressions(
         let Some(standard) = dio_core::expression::StandardExpression::parse_label(&label) else {
             return Err(format!("未知标准情绪：{label}"));
         };
-        if data_url.is_empty() { continue; }
+        if data_url.is_empty() {
+            continue;
+        }
         let (extension, bytes) = decode_data_url(&data_url)
             .ok_or_else(|| format!("表情图片无法解码（应为 base64 图片 data URL）：{label}"))?;
-        let name = format!("{character_id}_expression_{}.{}", standard.as_str(), extension);
-        fs::write(std::path::Path::new(&cards_dir).join(&name), bytes).map_err(|e| format!("无法保存表情图片：{e}"))?;
+        let name = format!(
+            "{character_id}_expression_{}.{}",
+            standard.as_str(),
+            extension
+        );
+        fs::write(std::path::Path::new(&cards_dir).join(&name), bytes)
+            .map_err(|e| format!("无法保存表情图片：{e}"))?;
         refs.insert(standard.as_str().to_string(), name);
     }
     let value = serde_json::to_string(&refs).map_err(|e| e.to_string())?;
-    let recorded_at = dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
-    dio_app::card_apply::apply_manual_edit(&repo, &dio_core::session::CharacterId::new(character_id), "extensions.expression_refs", &value, recorded_at)
-        .map_err(|e| format!("保存表情映射被拒绝：{e}"))?;
+    let recorded_at =
+        dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    dio_app::card_apply::apply_manual_edit(
+        &repo,
+        &dio_core::session::CharacterId::new(character_id),
+        "extensions.expression_refs",
+        &value,
+        recorded_at,
+    )
+    .map_err(|e| format!("保存表情映射被拒绝：{e}"))?;
     Ok(())
 }
 
@@ -6953,7 +7245,10 @@ struct TtsSegmentDto {
 fn tts_segments(text: String) -> Vec<TtsSegmentDto> {
     dio_tts::segments(&text)
         .into_iter()
-        .map(|s| TtsSegmentDto { text: s.text, cue: s.cue })
+        .map(|s| TtsSegmentDto {
+            text: s.text,
+            cue: s.cue,
+        })
         .collect()
 }
 
@@ -7000,11 +7295,15 @@ async fn tts_speak(
             _ => String::new(),
         },
     };
-    let emotion = dio_core::expression::parse_emotional_state(&raw_emotion).as_str().to_string();
+    let emotion = dio_core::expression::parse_emotional_state(&raw_emotion)
+        .as_str()
+        .to_string();
     blocking_call(call_id, move || {
         let settings = dio_app::config::Settings::from_files();
         let lane = dio_app::tts_lane::TtsLane::from_settings(&settings)
-            .ok_or_else(|| "语音一路还没有接：在设置的「连接与模型」里给语音选一个端点。".to_string())?
+            .ok_or_else(|| {
+                "语音一路还没有接：在设置的「连接与模型」里给语音选一个端点。".to_string()
+            })?
             .with_standard_key();
         let cue = cue.unwrap_or_default();
         let audio = match profile {
@@ -7026,7 +7325,9 @@ async fn tts_speak(
             None => {
                 let stored = dio_app::tts_lane::load_voice(&cards_dir, &character_id)?
                     .filter(dio_tts::VoiceProfile::is_set)
-                    .ok_or_else(|| "这个角色还没有配声音：在角色页的「语音」里设置。".to_string())?;
+                    .ok_or_else(|| {
+                        "这个角色还没有配声音：在角色页的「语音」里设置。".to_string()
+                    })?;
                 let cache = dio_core::paths::cache_dir().ok();
                 lane.speak_as(&stored, &text, &cue, Some(&emotion), cache.as_deref())?
             }
@@ -7516,7 +7817,10 @@ fn import_world_book_into_session(
             content,
             keys,
         );
-        lore_entry.enabled = entry.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        lore_entry.enabled = entry
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         lore_entries.push(lore_entry);
     }
     if lore_entries.is_empty() {
@@ -7541,7 +7845,8 @@ fn import_world_book_into_session(
         title: format!("{character_name} 携带的世界书"),
         entries: lore_entries,
     });
-    let recorded_at = dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
+    let recorded_at =
+        dio_store::sqlite::SqliteCharacterMemoryRepository::card_revision_now_millis();
     repo.write_lorebook(&session_id, &lore, "外部角色卡导入的世界书", recorded_at)
         .map_err(|e| format!("cannot write the world book: {e}"))?;
     Ok(lore.chapters.last().map(|c| c.entries.len()).unwrap_or(0))
@@ -7587,9 +7892,10 @@ fn add_character_to_session_inner(
             // 前端按这两个码出中文；不要在这里拼句子（会原样显示给用户）。
             return Ok("already".to_string());
         }
-        config
-            .characters
-            .push(dio_app::chat::format_character_spec(&character_id, position));
+        config.characters.push(dio_app::chat::format_character_spec(
+            &character_id,
+            position,
+        ));
 
         // ⭐ 先入册，再重启（Hark #13 / 清单第 4 项）。
         //
@@ -8186,11 +8492,8 @@ fn turns_to_outputs(
     turns: Vec<dio_core::transcript::TurnRecord>,
 ) -> Vec<ChatOutput> {
     // 一次查完所有附件：逐条查会把「读历史」变成 N 次往返。
-    let turn_ids: Vec<dio_core::transcript::TurnId> =
-        turns.iter().map(|t| t.id.clone()).collect();
-    let mut attachments = repo
-        .attachments_for_turns(&turn_ids)
-        .unwrap_or_default();
+    let turn_ids: Vec<dio_core::transcript::TurnId> = turns.iter().map(|t| t.id.clone()).collect();
+    let mut attachments = repo.attachments_for_turns(&turn_ids).unwrap_or_default();
 
     turns
         .into_iter()
@@ -8345,7 +8648,8 @@ async fn reply_candidates(
     }
 
     let name_of = |id: &str| character_name(&cards_dir, id);
-    let context = dio_app::reply_rewrite::context_for(&repo, &turn_id, speaker.as_deref(), &name_of)?;
+    let context =
+        dio_app::reply_rewrite::context_for(&repo, &turn_id, speaker.as_deref(), &name_of)?;
     blocking_call(call_id, move || {
         dio_app::reply_rewrite::generate_with_settings(&settings, &context, want)
     })
@@ -8479,7 +8783,10 @@ fn version_positions(
     let map = repo
         .version_positions(&dio_core::session::SessionId::new(session))
         .map_err(|e| format!("读取版本失败：{e}"))?;
-    Ok(map.into_iter().map(|(id, (index, total))| (id, index, total)).collect())
+    Ok(map
+        .into_iter()
+        .map(|(id, (index, total))| (id, index, total))
+        .collect())
 }
 
 /// 切到一句话的另一个版本（落库：下一次发送读到的就是这一版）。
@@ -8510,7 +8817,10 @@ fn world_store_for(
 }
 
 /// 一组 id 的名字表（占位符要名字）。读不到卡的不放进去。
-fn cast_names_for(cards_dir: &std::path::Path, ids: &[dio_core::session::CharacterId]) -> dio_core::placeholder::CastNames {
+fn cast_names_for(
+    cards_dir: &std::path::Path,
+    ids: &[dio_core::session::CharacterId],
+) -> dio_core::placeholder::CastNames {
     dio_core::placeholder::CastNames::of(
         ids.iter()
             .filter_map(|id| character_name(cards_dir, id.as_str()).map(|n| (id.clone(), n))),
@@ -8557,7 +8867,10 @@ fn level_of(level: i64) -> Result<dio_store::ChapterLevel, String> {
 
 /// 一个世界的全部章节（树序），带出场角色。
 #[tauri::command]
-fn list_chapters(state: tauri::State<'_, AppState>, session_id: String) -> Result<Vec<ChapterDto>, String> {
+fn list_chapters(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<ChapterDto>, String> {
     let (repo, _cards) = world_store_for(&state)?;
     let session = dio_core::session::SessionId::new(session_id);
     let chapters = repo.list_chapters(&session).map_err(|e| e.to_string())?;
@@ -8597,8 +8910,10 @@ fn create_chapter(
     turn_ids: Vec<String>,
 ) -> Result<String, String> {
     let (mut repo, _cards) = world_store_for(&state)?;
-    let turns: Vec<dio_core::transcript::TurnId> =
-        turn_ids.into_iter().map(dio_core::transcript::TurnId::new).collect();
+    let turns: Vec<dio_core::transcript::TurnId> = turn_ids
+        .into_iter()
+        .map(dio_core::transcript::TurnId::new)
+        .collect();
     repo.create_chapter(
         &dio_core::session::SessionId::new(session_id),
         level_of(level)?,
@@ -8610,9 +8925,14 @@ fn create_chapter(
 }
 
 #[tauri::command]
-fn rename_chapter(state: tauri::State<'_, AppState>, chapter_id: String, title: String) -> Result<(), String> {
+fn rename_chapter(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    title: String,
+) -> Result<(), String> {
     let (mut repo, _cards) = world_store_for(&state)?;
-    repo.rename_chapter(&chapter_id, &title).map_err(|e| e.to_string())
+    repo.rename_chapter(&chapter_id, &title)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -8622,9 +8942,12 @@ fn set_chapter_turns(
     turn_ids: Vec<String>,
 ) -> Result<(), String> {
     let (mut repo, _cards) = world_store_for(&state)?;
-    let turns: Vec<dio_core::transcript::TurnId> =
-        turn_ids.into_iter().map(dio_core::transcript::TurnId::new).collect();
-    repo.set_chapter_turns(&chapter_id, &turns).map_err(|e| e.to_string())
+    let turns: Vec<dio_core::transcript::TurnId> = turn_ids
+        .into_iter()
+        .map(dio_core::transcript::TurnId::new)
+        .collect();
+    repo.set_chapter_turns(&chapter_id, &turns)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -8635,7 +8958,10 @@ fn delete_chapter(state: tauri::State<'_, AppState>, chapter_id: String) -> Resu
 
 /// 一章现在的原文。
 #[tauri::command]
-fn chapter_lines(state: tauri::State<'_, AppState>, chapter_id: String) -> Result<Vec<ChapterLineDto>, String> {
+fn chapter_lines(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+) -> Result<Vec<ChapterLineDto>, String> {
     let (repo, cards) = world_store_for(&state)?;
     Ok(repo
         .chapter_lines(&chapter_id)
@@ -8668,10 +8994,14 @@ fn character_chapter_lines(
 
 /// AI 预填摘要（不保存；界面进入编辑页，用户确认后再调 `save_chapter_summary`）。
 #[tauri::command]
-async fn draft_chapter_summary(state: tauri::State<'_, AppState>, chapter_id: String) -> Result<String, String> {
+async fn draft_chapter_summary(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+) -> Result<String, String> {
     let (repo, cards) = world_store_for(&state)?;
     let lines = repo.chapter_lines(&chapter_id).map_err(|e| e.to_string())?;
-    let speakers: Vec<dio_core::session::CharacterId> = lines.iter().map(|l| l.speaker.clone()).collect();
+    let speakers: Vec<dio_core::session::CharacterId> =
+        lines.iter().map(|l| l.speaker.clone()).collect();
     let names = cast_names_for(&cards, &speakers);
     let (title, children) = chapter_title_and_children(&repo, &chapter_id)?;
     let settings = chat_settings();
@@ -8712,9 +9042,14 @@ fn chapter_session(
 }
 
 #[tauri::command]
-fn save_chapter_summary(state: tauri::State<'_, AppState>, chapter_id: String, summary: String) -> Result<(), String> {
+fn save_chapter_summary(
+    state: tauri::State<'_, AppState>,
+    chapter_id: String,
+    summary: String,
+) -> Result<(), String> {
     let (mut repo, _cards) = world_store_for(&state)?;
-    repo.save_chapter_summary(&chapter_id, &summary).map_err(|e| e.to_string())
+    repo.save_chapter_summary(&chapter_id, &summary)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -8745,11 +9080,18 @@ async fn draft_unified_memories(
     let cast = repo.chapter_cast(&chapter_id).map_err(|e| e.to_string())?;
     let names = cast_names_for(&cards, &cast);
     let existing = repo
-        .chapter_memory_links(&session, Some(&chapter_id), None, Some(dio_store::ChapterMemoryMode::Unified))
+        .chapter_memory_links(
+            &session,
+            Some(&chapter_id),
+            None,
+            Some(dio_store::ChapterMemoryMode::Unified),
+        )
         .map_err(|e| e.to_string())?;
     let settings = chat_settings();
-    let ids: Vec<dio_core::session::CharacterId> =
-        character_ids.into_iter().map(dio_core::session::CharacterId::new).collect();
+    let ids: Vec<dio_core::session::CharacterId> = character_ids
+        .into_iter()
+        .map(dio_core::session::CharacterId::new)
+        .collect();
     let display: Vec<(String, Option<String>, bool)> = ids
         .iter()
         .map(|id| {
@@ -8763,7 +9105,9 @@ async fn draft_unified_memories(
     let bodies = tauri::async_runtime::spawn_blocking(move || {
         dio_app::chapter_book::with_write_chat(&settings, |model| {
             ids.iter()
-                .map(|who| dio_app::chapter_book::draft_unified_memory(model, who, &cast, &lines, &names))
+                .map(|who| {
+                    dio_app::chapter_book::draft_unified_memory(model, who, &cast, &lines, &names)
+                })
                 .collect::<Result<Vec<_>, _>>()
         })
     })
@@ -8772,12 +9116,14 @@ async fn draft_unified_memories(
     Ok(display
         .into_iter()
         .zip(bodies)
-        .map(|((character_id, name, updates_existing), body)| UnifiedDraftDto {
-            character_id,
-            name,
-            body,
-            updates_existing,
-        })
+        .map(
+            |((character_id, name, updates_existing), body)| UnifiedDraftDto {
+                character_id,
+                name,
+                body,
+                updates_existing,
+            },
+        )
         .collect())
 }
 
@@ -8817,11 +9163,20 @@ fn save_unified_memories(
         )?;
         out.push(ChapterWriteDto {
             character_id: item.character_id,
-            created: if updated { vec![] } else { vec![id.as_str().to_owned()] },
-            updated: if updated { vec![id.as_str().to_owned()] } else { vec![] },
+            created: if updated {
+                vec![]
+            } else {
+                vec![id.as_str().to_owned()]
+            },
+            updated: if updated {
+                vec![id.as_str().to_owned()]
+            } else {
+                vec![]
+            },
         });
     }
-    repo.mark_chapter_memory_written(&chapter_id).map_err(|e| e.to_string())?;
+    repo.mark_chapter_memory_written(&chapter_id)
+        .map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -8857,12 +9212,19 @@ async fn draft_chapter_each(
     let db = repo.database_path().to_path_buf();
     drop(repo);
     tauri::async_runtime::spawn_blocking(move || {
-        let repo = dio_store::SqliteCharacterMemoryRepository::open(&db).map_err(|e| e.to_string())?;
+        let repo =
+            dio_store::SqliteCharacterMemoryRepository::open(&db).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for raw in character_ids {
             let who = dio_core::session::CharacterId::new(raw.clone());
             let drafts = dio_app::chapter_book::draft_each_with_settings(
-                &settings, &repo, &session, &chapter_id, &who, None, &names,
+                &settings,
+                &repo,
+                &session,
+                &chapter_id,
+                &who,
+                None,
+                &names,
             )?;
             out.push(EachDraftDto {
                 name: character_name(&cards, &raw),
@@ -8907,9 +9269,16 @@ fn save_chapter_each(
         let entry = dio_app::chapter_book::EachItem {
             body: item.body,
             target: item.target_memory_id.map(dio_core::memory::MemoryId::new),
-            cites: item.cite_turn_ids.into_iter().map(dio_core::transcript::TurnId::new).collect(),
+            cites: item
+                .cite_turn_ids
+                .into_iter()
+                .map(dio_core::transcript::TurnId::new)
+                .collect(),
         };
-        match by_character.iter_mut().find(|(c, _)| *c == item.character_id) {
+        match by_character
+            .iter_mut()
+            .find(|(c, _)| *c == item.character_id)
+        {
             Some((_, list)) => list.push(entry),
             None => by_character.push((item.character_id, vec![entry])),
         }
@@ -8917,14 +9286,24 @@ fn save_chapter_each(
     let mut out = Vec::new();
     for (raw, list) in by_character {
         let who = dio_core::session::CharacterId::new(raw.clone());
-        let result = dio_app::chapter_book::save_each(&mut repo, &session, &chapter_id, &who, &list)?;
+        let result =
+            dio_app::chapter_book::save_each(&mut repo, &session, &chapter_id, &who, &list)?;
         out.push(ChapterWriteDto {
             character_id: raw,
-            created: result.created.iter().map(|m| m.as_str().to_owned()).collect(),
-            updated: result.updated.iter().map(|m| m.as_str().to_owned()).collect(),
+            created: result
+                .created
+                .iter()
+                .map(|m| m.as_str().to_owned())
+                .collect(),
+            updated: result
+                .updated
+                .iter()
+                .map(|m| m.as_str().to_owned())
+                .collect(),
         });
     }
-    repo.mark_chapter_memory_written(&chapter_id).map_err(|e| e.to_string())?;
+    repo.mark_chapter_memory_written(&chapter_id)
+        .map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -8947,7 +9326,12 @@ fn chapter_memory_sources(
     let (repo, _cards) = world_store_for(&state)?;
     let who = character_id.map(dio_core::session::CharacterId::new);
     Ok(repo
-        .chapter_memory_links(&dio_core::session::SessionId::new(session_id), None, who.as_ref(), None)
+        .chapter_memory_links(
+            &dio_core::session::SessionId::new(session_id),
+            None,
+            who.as_ref(),
+            None,
+        )
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|l| ChapterMemorySourceDto {
@@ -8981,7 +9365,9 @@ fn delete_unified_memories(
         .map(|l| l.memory)
         .collect();
     if let Some(stray) = memory_ids.iter().find(|id| !unified.contains(*id)) {
-        return Err(format!("记忆 {stray} 不是统一写入的记忆，批量操作只对统一记忆开放"));
+        return Err(format!(
+            "记忆 {stray} 不是统一写入的记忆，批量操作只对统一记忆开放"
+        ));
     }
     for id in &memory_ids {
         repo.soft_delete_memory(&MemoryId::new(id.clone()))
@@ -8992,7 +9378,10 @@ fn delete_unified_memories(
 
 /// 世界背景（聊天背景），data URL；没设为空串。
 #[tauri::command]
-fn get_world_background(state: tauri::State<'_, AppState>, session_id: String) -> Result<String, String> {
+fn get_world_background(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<String, String> {
     let (repo, _cards) = world_store_for(&state)?;
     repo.world_background(&dio_core::session::SessionId::new(session_id))
         .map_err(|e| e.to_string())
@@ -9088,7 +9477,6 @@ fn read_attachment_data_url(
 /// Regenerate a turn: mark it as superseded so the next round regenerates.
 #[tauri::command]
 fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(), String> {
-
     let config_guard = state.config.lock().unwrap();
     let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
@@ -9380,7 +9768,10 @@ async fn update_character_position(
     //  「处」以前被前端传过来、这里却没收，静默丢掉了。
     let mut position =
         dio_core::session::CharacterPosition::new(realm.clone(), zone.clone(), scene.clone());
-    if let Some(detail) = detail.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
+    if let Some(detail) = detail
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+    {
         position = position.with_detail(detail);
     }
     let session_id = dio_core::session::SessionId::new(session_for(&state)?);
@@ -9445,7 +9836,8 @@ fn move_character_in_store(
         .map_err(|e| format!("Failed to update position: {}", e))?;
     if let Ok(Some((health, _))) = repo.load_character_state(session_id, character) {
         let at_seq = repo.latest_turn_seq(session_id).unwrap_or(0);
-        let _ = repo.append_state_history_at(session_id, character, health, position, reason, at_seq);
+        let _ =
+            repo.append_state_history_at(session_id, character, health, position, reason, at_seq);
     }
     let _ = repo.note_state_change(session_id);
     //  挪的是玩家：追随者 / 寄宿者跟上。聊天进程下一轮开口前也会再对齐一次，
@@ -9987,7 +10379,11 @@ async fn fill_card_draft(
     let (repo, _default_cards) = read_store_for(&state)?;
     let tool = dio_app::card_gen_tools::SqliteCardGenTool::new(repo, &cards_dir);
     let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
-    let edits = if intent.is_some() || importance.is_some() || name_hint.is_some() || species_hint.is_some() {
+    let edits = if intent.is_some()
+        || importance.is_some()
+        || name_hint.is_some()
+        || species_hint.is_some()
+    {
         let importance = match importance {
             Some(raw) => Some(
                 serde_json::from_value::<dio_core::card_gen::Importance>(
@@ -10072,9 +10468,7 @@ fn list_card_proposals(
     session_id: Option<String>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
-    let session = session_id
-        .as_deref()
-        .map(dio_core::session::SessionId::new);
+    let session = session_id.as_deref().map(dio_core::session::SessionId::new);
     dio_app::card_gate::list_for_session(&pending, session.as_ref())
         .map_err(|e| e.to_string())?
         .iter()
@@ -10089,9 +10483,7 @@ fn list_card_drafts(
     session_id: Option<String>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let pending = dio_app::card_pending::PendingStore::new(&cards_dir);
-    let session = session_id
-        .as_deref()
-        .map(dio_core::session::SessionId::new);
+    let session = session_id.as_deref().map(dio_core::session::SessionId::new);
     dio_app::card_gate::list_drafts_for_session(&pending, session.as_ref())
         .map_err(|e| e.to_string())?
         .iter()
@@ -10168,7 +10560,7 @@ fn approve_staged_proposal(
         dio_app::cards::IdNamespace::Cast,
         &edits,
     )
-        .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?;
     Ok(id.as_str().to_string())
 }
 
@@ -10422,8 +10814,7 @@ fn semantic_model_urls(source: Option<&str>) -> Vec<(&'static str, String)> {
         })
         .collect()
 }
-const ORT_RELEASE_BASE: &str =
-    "https://github.com/microsoft/onnxruntime/releases/download/v1.21.0";
+const ORT_RELEASE_BASE: &str = "https://github.com/microsoft/onnxruntime/releases/download/v1.21.0";
 const SEMANTIC_PROGRESS_EVENT: &str = "semantic-model-progress";
 
 const ERR_CACHE: &str = "缓存目录暂不可用，操作未开始。";
@@ -10501,7 +10892,9 @@ fn missing_model_files(dir: &Path) -> Vec<String> {
 }
 
 fn model_installed(dir: &Path) -> bool {
-    REQUIRED_MODEL_FILES.iter().all(|name| dir.join(name).is_file())
+    REQUIRED_MODEL_FILES
+        .iter()
+        .all(|name| dir.join(name).is_file())
 }
 
 fn model_bytes(dir: &Path) -> u64 {
@@ -10650,7 +11043,12 @@ impl RuntimeAsset {
 /// 版本锁 1.21.x：本地验证过 `libonnxruntime.so.1.21.0` 满足 ort 的 API 17。
 /// 拿不准的官方资产不猜 URL，返回可直接展示的中文说明。
 fn runtime_asset(variant: &str, source: Option<&str>) -> Result<RuntimeAsset, String> {
-    runtime_asset_for(std::env::consts::OS, std::env::consts::ARCH, variant, source)
+    runtime_asset_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        variant,
+        source,
+    )
 }
 
 /// 安卓的运行时取自 Maven 上 `onnxruntime-android` 的 AAR（就是个 zip），
@@ -10848,14 +11246,20 @@ fn download_file(
     response
         .copy_to(&mut writer)
         .map_err(|_| ERR_NETWORK.to_string())?;
-    writer.file.sync_all().map_err(|_| ERR_INSTALL.to_string())?;
+    writer
+        .file
+        .sync_all()
+        .map_err(|_| ERR_INSTALL.to_string())?;
     let written = writer.downloaded - base;
     writer.finish();
     Ok(written)
 }
 
 fn tar_field(field: &[u8]) -> String {
-    let end = field.iter().position(|byte| *byte == 0).unwrap_or(field.len());
+    let end = field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len());
     String::from_utf8_lossy(&field[..end]).into_owned()
 }
 
@@ -10919,7 +11323,9 @@ fn extract_dylib_from_zip(
     let file = fs::File::open(archive).map_err(|_| ERR_EXTRACT.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|_| ERR_EXTRACT.to_string())?;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|_| ERR_EXTRACT.to_string())?;
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|_| ERR_EXTRACT.to_string())?;
         let hit = match entry_path {
             Some(path) => entry.name() == path,
             None => entry.name().rsplit('/').next() == Some(wanted),
@@ -11158,12 +11564,16 @@ mod semantic_model_tests {
     #[test]
     fn android_runtime_is_the_abi_entry_of_the_maven_aar() {
         let arm = runtime_asset_for("android", "aarch64", "cpu", None).unwrap();
-        assert!(arm.url.starts_with("https://repo1.maven.org/maven2/com/microsoft/onnxruntime/"));
+        assert!(arm
+            .url
+            .starts_with("https://repo1.maven.org/maven2/com/microsoft/onnxruntime/"));
         assert!(arm.url.ends_with("onnxruntime-android-1.21.0.aar"));
         assert_eq!(arm.entry, Some("jni/arm64-v8a/libonnxruntime.so"));
         assert_eq!(arm.dylib_name, "libonnxruntime.so");
         let mirror = runtime_asset_for("android", "aarch64", "cpu", Some("hf-mirror")).unwrap();
-        assert!(mirror.url.starts_with("https://maven.aliyun.com/repository/public/"));
+        assert!(mirror
+            .url
+            .starts_with("https://maven.aliyun.com/repository/public/"));
         assert!(runtime_asset_for("android", "riscv64", "cpu", None).is_err());
     }
 
@@ -11172,11 +11582,17 @@ mod semantic_model_tests {
         let urls = semantic_model_urls(None);
         let names: Vec<&str> = urls.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, REQUIRED_MODEL_FILES.to_vec());
-        assert!(urls[0].1.starts_with("https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/"));
+        assert!(urls[0]
+            .1
+            .starts_with("https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/"));
         assert!(urls[0].1.ends_with("/onnx/model.onnx"));
-        assert!(urls.iter().all(|(_, url)| url.contains(SEMANTIC_MODEL_REVISION)));
+        assert!(urls
+            .iter()
+            .all(|(_, url)| url.contains(SEMANTIC_MODEL_REVISION)));
         let mirror = semantic_model_urls(Some("hf-mirror"));
-        assert!(mirror.iter().all(|(_, url)| url.starts_with("https://hf-mirror.com/")));
+        assert!(mirror
+            .iter()
+            .all(|(_, url)| url.starts_with("https://hf-mirror.com/")));
     }
 
     #[test]
@@ -11894,7 +12310,10 @@ mod chat_protocol_tests {
     fn phase_lines_parse_and_flush_the_pending_reply() {
         let mut protocol = ChatProtocol::new();
         let resolve = |_: &str| None;
-        let effects = protocol.push_line("@phase char_002 female retry 2/3 1500 限流（HTTP 429）", &resolve);
+        let effects = protocol.push_line(
+            "@phase char_002 female retry 2/3 1500 限流（HTTP 429）",
+            &resolve,
+        );
         assert_eq!(effects.len(), 1);
         match &effects[0] {
             ChatLineEffect::Phase(e) => {
@@ -12002,7 +12421,12 @@ mod chat_protocol_tests {
         let mut protocol = ChatProtocol::new();
         let effects = feed(
             &mut protocol,
-            &["> @cmd move", "→ user_00000002 移动成功", "→ char_001 跟到了 天堂/天界大门/安检处", "@busy 0"],
+            &[
+                "> @cmd move",
+                "→ user_00000002 移动成功",
+                "→ char_001 跟到了 天堂/天界大门/安检处",
+                "@busy 0",
+            ],
         );
         let notes: Vec<&str> = effects
             .iter()
@@ -12011,11 +12435,22 @@ mod chat_protocol_tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(notes, ["→ user_00000002 移动成功", "→ char_001 跟到了 天堂/天界大门/安检处"]);
+        assert_eq!(
+            notes,
+            [
+                "→ user_00000002 移动成功",
+                "→ char_001 跟到了 天堂/天界大门/安检处"
+            ]
+        );
         assert!(replies(&effects).is_empty());
         //  回合结束后裸文字行回到老规矩（续行 / 世界状态缓冲），不再是通知。
         let after = feed(&mut protocol, &["随便一行"]);
-        assert!(!after.iter().any(|e| matches!(e, ChatLineEffect::RuntimeNote(_))), "{after:?}");
+        assert!(
+            !after
+                .iter()
+                .any(|e| matches!(e, ChatLineEffect::RuntimeNote(_))),
+            "{after:?}"
+        );
     }
 
     #[test]
@@ -13479,8 +13914,14 @@ mod settings_secret_tests {
             ),
             ("DIORAMA_CHAT_TIMEOUT_SECS".into(), "77".into()),
             ("DIORAMA_CARD_TOOL_ENABLED".into(), "false".into()),
-            ("DIORAMA_PORTRAIT_ENDPOINT".into(), "http://127.0.0.1:8188".into()),
-            ("DIORAMA_PORTRAIT_WORKFLOW".into(), "/workflows/portrait.json".into()),
+            (
+                "DIORAMA_PORTRAIT_ENDPOINT".into(),
+                "http://127.0.0.1:8188".into(),
+            ),
+            (
+                "DIORAMA_PORTRAIT_WORKFLOW".into(),
+                "/workflows/portrait.json".into(),
+            ),
             ("DIORAMA_MAX_TOOL_ITERATIONS".into(), "9".into()),
             ("DIORAMA_DIRECTOR_MAX_RETRIES".into(), "7".into()),
             ("DIORAMA_MAX_TOOL_CALLS".into(), "6".into()),
@@ -13535,7 +13976,10 @@ mod settings_secret_tests {
                 ..KeysToml::default()
             },
             vec![
-                ("DIORAMA_PORTRAIT_ENDPOINT".into(), "http://127.0.0.1:7860".into()),
+                (
+                    "DIORAMA_PORTRAIT_ENDPOINT".into(),
+                    "http://127.0.0.1:7860".into(),
+                ),
                 ("DIORAMA_PORTRAIT_KIND".into(), "sdwebui".into()),
                 ("DIORAMA_PORTRAIT_MODEL".into(), "anything-v5".into()),
                 ("DIORAMA_PORTRAIT_TIMEOUT_SECS".into(), "240".into()),
@@ -13798,7 +14242,10 @@ mod settings_secret_tests {
     #[test]
     fn empty_no_reply_notice_is_a_choice_not_a_missing_key() {
         let absent = settings_from(KeysToml::default(), vec![]);
-        assert_eq!(absent.no_reply_notice, dio_app::config::DEFAULT_NO_REPLY_NOTICE);
+        assert_eq!(
+            absent.no_reply_notice,
+            dio_app::config::DEFAULT_NO_REPLY_NOTICE
+        );
 
         let blank = settings_from(
             KeysToml::default(),

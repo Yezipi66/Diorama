@@ -32,7 +32,12 @@ fn repo() -> (SqliteCharacterMemoryRepository, tempfile::TempDir) {
     )
 }
 
-fn say(repo: &mut SqliteCharacterMemoryRepository, who: &str, kind: SourceType, body: &str) -> String {
+fn say(
+    repo: &mut SqliteCharacterMemoryRepository,
+    who: &str,
+    kind: SourceType,
+    body: &str,
+) -> String {
     repo.append_turn(
         NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body).expect("a turn"),
     )
@@ -79,11 +84,17 @@ fn replacing_a_line_changes_only_its_text() {
     // 位置与坐标一个都不能动。
     assert_eq!(after.seq, before.seq, "同一句话的位置");
     assert_eq!(after.user_round, before.user_round, "第几轮不变");
-    assert_eq!(after.actor_round, before.actor_round, "这个角色的第几条不变");
+    assert_eq!(
+        after.actor_round, before.actor_round,
+        "这个角色的第几条不变"
+    );
     assert_eq!(after.scene_id, before.scene_id, "说在哪不变");
     assert_eq!(after.speaker, before.speaker, "谁说的不变");
     assert_eq!(after.kind, before.kind, "是不是台词不变");
-    assert!(!after.scene_id.is_empty(), "这条用例得真带场景，否则上面那句是空的");
+    assert!(
+        !after.scene_id.is_empty(),
+        "这条用例得真带场景，否则上面那句是空的"
+    );
 }
 
 #[test]
@@ -114,13 +125,16 @@ fn the_round_number_does_not_move_when_a_line_is_replaced() {
     // 两个回合，替换第二回合的一句。
     a_round(&mut r);
     let (_user, reply) = a_round(&mut r);
-    let before = r.current_round_index(&SessionId::new(SESSION)).expect("round");
+    let before = r
+        .current_round_index(&SessionId::new(SESSION))
+        .expect("round");
 
     r.replace_turn_text_in_place("我没事，真的。", &TurnId::new(reply.clone()))
         .expect("replace");
 
     assert_eq!(
-        r.current_round_index(&SessionId::new(SESSION)).expect("round"),
+        r.current_round_index(&SessionId::new(SESSION))
+            .expect("round"),
         before,
         "换一句台词不是又说了一轮"
     );
@@ -148,7 +162,8 @@ fn an_empty_replacement_is_refused() {
     let (mut r, _dir) = repo();
     let (_user, reply) = a_round(&mut r);
     assert!(
-        r.replace_turn_text_in_place("   ", &TurnId::new(reply)).is_err(),
+        r.replace_turn_text_in_place("   ", &TurnId::new(reply))
+            .is_err(),
         "空白不是一句台词"
     );
 }

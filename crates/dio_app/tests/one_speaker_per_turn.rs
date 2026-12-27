@@ -128,7 +128,10 @@ struct FirstCandidate {
 
 impl FirstCandidate {
     fn new(seen: Seen) -> Self {
-        FirstCandidate { seen, order: Mutex::new(Vec::new()) }
+        FirstCandidate {
+            seen,
+            order: Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -153,8 +156,14 @@ impl DirectorLlm for FirstCandidate {
     }
 
     fn set_turn_order(&self, order: &[(CharacterId, String)], owns_turn: bool) {
-        *self.order.lock().unwrap() =
-            if owns_turn { order.iter().map(|(id, _)| id.as_str().to_string()).collect() } else { Vec::new() };
+        *self.order.lock().unwrap() = if owns_turn {
+            order
+                .iter()
+                .map(|(id, _)| id.as_str().to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
     }
 }
 
@@ -257,7 +266,9 @@ fn play(
     session: &str,
     economy: bool,
 ) -> String {
-    play_with_model(f, &PlainChat, director, strategy, healths, script, session, economy)
+    play_with_model(
+        f, &PlainChat, director, strategy, healths, script, session, economy,
+    )
 }
 
 /// `economy = true` 打开 director 省话模式（每轮只有第一次选人问 LLM）。
@@ -270,7 +281,9 @@ fn play_economy(
     session: &str,
     economy: bool,
 ) -> String {
-    play_with_model(f, &PlainChat, director, strategy, healths, script, session, economy)
+    play_with_model(
+        f, &PlainChat, director, strategy, healths, script, session, economy,
+    )
 }
 
 fn play_with_model<M: dio_llm::ChatModel>(
@@ -581,7 +594,10 @@ fn a_character_speaks_at_most_once_per_user_turn() {
         0,
         "无效答复之后不再轮转塞人：\n{out}"
     );
-    assert!(out.contains("@lane director ok 玩家"), "无效答复交回玩家：\n{out}");
+    assert!(
+        out.contains("@lane director ok 玩家"),
+        "无效答复交回玩家：\n{out}"
+    );
     assert!(!out.contains("降级 round-robin"), "不再降级轮转：\n{out}");
     assert!(!out.contains("retrying"), "无效答复不重试：\n{out}");
 
@@ -623,10 +639,22 @@ fn the_next_question_does_not_offer_the_one_who_spoke() {
     //  它交回玩家：一共问四次。
     assert_eq!(seen.len(), 4, "三次点人 + 一次交回玩家：{seen:?}");
     assert_eq!(seen[0].len(), 3, "第一轮三个候选都在：{seen:?}");
-    assert!(!seen[1].contains(&f.a), "刚说完的人不在下一次候选里：{seen:?}");
-    assert!(seen[2].contains(&f.a), "隔一位之后可以再被点（A→B→A）：{seen:?}");
-    assert!(!seen[2].contains(&f.b), "刚说完的人不在下一次候选里：{seen:?}");
-    assert!(out.contains("@lane director ok 玩家"), "人人说过之后交回玩家：\n{out}");
+    assert!(
+        !seen[1].contains(&f.a),
+        "刚说完的人不在下一次候选里：{seen:?}"
+    );
+    assert!(
+        seen[2].contains(&f.a),
+        "隔一位之后可以再被点（A→B→A）：{seen:?}"
+    );
+    assert!(
+        !seen[2].contains(&f.b),
+        "刚说完的人不在下一次候选里：{seen:?}"
+    );
+    assert!(
+        out.contains("@lane director ok 玩家"),
+        "人人说过之后交回玩家：\n{out}"
+    );
 
     assert_eq!(speakers(&out, &f.ids()), vec![1, 1, 1], "{out}");
 }
@@ -657,7 +685,9 @@ fn a_dropped_reply_does_not_consume_the_characters_turn() {
     let out = play_with_model(
         &f,
         &model,
-        Some(Box::new(FirstCandidate::new(Arc::new(Mutex::new(Vec::new()))))),
+        Some(Box::new(FirstCandidate::new(Arc::new(Mutex::new(
+            Vec::new(),
+        ))))),
         ReplyStrategy::Natural,
         healths,
         "这是哪？\n/quit\n",
@@ -732,11 +762,7 @@ fn director_economy_mode_asks_the_llm_once_per_turn() {
         "默认路径由导演掌握话筒：三次点人 + 一次交回玩家：{seen:?}",
         seen = seen_off.lock().unwrap()
     );
-    assert_eq!(
-        speakers(&out_off, &f.ids()),
-        vec![1, 1, 1],
-        "{out_off}"
-    );
+    assert_eq!(speakers(&out_off, &f.ids()), vec![1, 1, 1], "{out_off}");
 }
 
 fn single_candidate_settings(card_tool: bool) -> dio_app::Settings {

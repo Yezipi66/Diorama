@@ -28,14 +28,14 @@
 //! 拆不齐怎么办：少给几条，不补。补出来的第 N 条会是模型没说过的话，而用户以为
 //! 那是模型给的选项。
 
+use dio_core::memory::SourceType;
 use dio_core::render::{RenderedInput, RenderedSegment};
 use dio_core::session::SessionId;
-use dio_core::memory::SourceType;
 use dio_core::transcript::{TranscriptStore, TurnId};
 use dio_llm::{ChatModel, ChatRequest};
 use dio_store::SqliteCharacterMemoryRepository;
 
-use crate::draft_reply::{DraftTurn, clean_line};
+use crate::draft_reply::{clean_line, DraftTurn};
 
 /// 生成候选时看多少条历史。
 ///
@@ -138,7 +138,10 @@ pub fn edit_line_as(
     let old = repo
         .turn(&id)
         .map_err(|e| format!("cannot read the line to edit: {e}"))?;
-    if !matches!(old.kind, SourceType::CharacterMessage | SourceType::UserMessage) {
+    if !matches!(
+        old.kind,
+        SourceType::CharacterMessage | SourceType::UserMessage
+    ) {
         return Err("只有用户和角色的发言可以编辑".to_string());
     }
     if !old.superseded_by.is_empty() {
@@ -212,8 +215,9 @@ pub fn switch_version(
     if outgoing == target_id {
         return Ok(ReplaceReport::default());
     }
-    let outcome = crate::chat::cancel_unstarted_jobs(repo, &turn.session, &[outgoing.as_str().to_string()])
-        .map_err(|why| format!("已切换，但后台任务没能取消：{why}"))?;
+    let outcome =
+        crate::chat::cancel_unstarted_jobs(repo, &turn.session, &[outgoing.as_str().to_string()])
+            .map_err(|why| format!("已切换，但后台任务没能取消：{why}"))?;
     Ok(ReplaceReport {
         cancelled: outcome.cancelled.len(),
         kept: outcome.kept.len(),
@@ -235,7 +239,12 @@ pub fn build_input(ctx: &ReplyContext, want: usize) -> RenderedInput {
     if transcript.is_empty() {
         transcript.push_str("（这段对话还没有更早的内容。）\n");
     }
-    if let Some(line) = ctx.user_line.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+    if let Some(line) = ctx
+        .user_line
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
         transcript.push_str("玩家：");
         transcript.push_str(line);
         transcript.push('\n');
@@ -347,7 +356,11 @@ pub fn generate_with_settings(
 ) -> Result<Vec<String>, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_chat_model_with(&dio_llm::Role::chat(), dio_llm::ThinkingPolicy::Off, Some(settings.chat_request_options()))
+        .http_chat_model_with(
+            &dio_llm::Role::chat(),
+            dio_llm::ThinkingPolicy::Off,
+            Some(settings.chat_request_options()),
+        )
         .map_err(|e| e.to_string())?;
     generate(&model, ctx, want)
 }
@@ -363,7 +376,11 @@ pub fn generate_with_settings(
 }
 
 /// 生成候选。模型失败原样上报；`want` 为 0 时不请求。
-pub fn generate(model: &dyn ChatModel, ctx: &ReplyContext, want: usize) -> Result<Vec<String>, String> {
+pub fn generate(
+    model: &dyn ChatModel,
+    ctx: &ReplyContext,
+    want: usize,
+) -> Result<Vec<String>, String> {
     if want == 0 {
         return Ok(Vec::new());
     }
@@ -448,10 +465,7 @@ pub fn context_for(
             speaker: if t.speaker.is_user() {
                 None
             } else {
-                Some(
-                    name_of(t.speaker.as_str())
-                        .unwrap_or_else(|| t.speaker.as_str().to_string()),
-                )
+                Some(name_of(t.speaker.as_str()).unwrap_or_else(|| t.speaker.as_str().to_string()))
             },
             text: t.body.clone(),
         })
@@ -461,7 +475,11 @@ pub fn context_for(
     }
     let history = heard;
 
-    let user_line = history.iter().rev().find(|t| t.speaker.is_none()).map(|t| t.text.clone());
+    let user_line = history
+        .iter()
+        .rev()
+        .find(|t| t.speaker.is_none())
+        .map(|t| t.text.clone());
 
     // 要换掉的那句也是上下文：换了说话人，它就成了「别人说过的话」，新说话人
     // 当时听不到就不能给 —— 否则模型照着原句去接，台词里会冒出他不该知道的事。
@@ -512,8 +530,14 @@ mod tests {
         ReplyContext {
             speaker: "苏晚".into(),
             history: vec![
-                DraftTurn { speaker: None, text: "你怎么样了？".into() },
-                DraftTurn { speaker: Some("苏晚".into()), text: "我没事。".into() },
+                DraftTurn {
+                    speaker: None,
+                    text: "你怎么样了？".into(),
+                },
+                DraftTurn {
+                    speaker: Some("苏晚".into()),
+                    text: "我没事。".into(),
+                },
             ],
             user_line: Some("你怎么样了？".into()),
             current: "我没事。".into(),
@@ -549,7 +573,9 @@ mod tests {
 
     #[test]
     fn the_candidate_count_never_exceeds_the_cap() {
-        let many = (0..20).map(|n| format!("第 {n} 句。\n")).collect::<String>();
+        let many = (0..20)
+            .map(|n| format!("第 {n} 句。\n"))
+            .collect::<String>();
         let got = parse_candidates(&many, 99);
         assert_eq!(got.len(), MAX_CANDIDATES);
     }

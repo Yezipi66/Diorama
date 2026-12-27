@@ -23,14 +23,30 @@ fn a_change_clears_and_a_quiet_round_bumps() {
     let repo = open(&dir.path().join("story.db"));
     let world = SessionId::new("S-WORLD");
 
-    assert_eq!(repo.quiet_rounds(&world).unwrap(), 0, "absent row reads as zero");
+    assert_eq!(
+        repo.quiet_rounds(&world).unwrap(),
+        0,
+        "absent row reads as zero"
+    );
     assert_eq!(repo.bump_quiet_rounds(&world).unwrap(), 1);
     assert_eq!(repo.bump_quiet_rounds(&world).unwrap(), 2);
-    assert_eq!(repo.quiet_rounds(&world).unwrap(), 2, "reading does not advance");
+    assert_eq!(
+        repo.quiet_rounds(&world).unwrap(),
+        2,
+        "reading does not advance"
+    );
 
     repo.note_state_change(&world).unwrap();
-    assert_eq!(repo.quiet_rounds(&world).unwrap(), 0, "a state change clears");
-    assert_eq!(repo.bump_quiet_rounds(&world).unwrap(), 1, "counting restarts at one");
+    assert_eq!(
+        repo.quiet_rounds(&world).unwrap(),
+        0,
+        "a state change clears"
+    );
+    assert_eq!(
+        repo.bump_quiet_rounds(&world).unwrap(),
+        1,
+        "counting restarts at one"
+    );
 }
 
 #[test]
@@ -68,7 +84,9 @@ fn the_new_table_is_part_of_the_current_schema() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir.path().join("story.db"));
     let conn = rusqlite::Connection::open(dir.path().join("story.db")).unwrap();
-    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
     let n: i64 = conn
         .query_row(

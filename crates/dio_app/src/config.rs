@@ -140,10 +140,12 @@ pub const ENV_CARD_MAX_TOKENS: &str = "DIORAMA_CARD_MAX_TOKENS";
 
 /// 采样设置解析：留空/非法一律 `None`（不发字段），范围按服务端惯例约束。
 fn parse_temperature(raw: Option<String>) -> Option<f32> {
-    raw.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
+    raw.and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
 }
 fn parse_top_p(raw: Option<String>) -> Option<f32> {
-    raw.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+    raw.and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 fn parse_max_tokens(raw: Option<String>) -> Option<u32> {
     raw.and_then(|v| v.parse::<u32>().ok()).filter(|v| *v > 0)
@@ -1213,7 +1215,9 @@ impl Settings {
             // 不设上限：更早的发言已经被窗口裁掉，再写一个上限等于把窗口大小
             // 抄一份到图片设置里，两份迟早对不上（owner 明确过）。
             image_replay_mode: var(ENV_IMAGE_REPLAY_MODE)
-                .map_or(ImageReplayMode::UserRounds, |v| ImageReplayMode::from_str(&v)),
+                .map_or(ImageReplayMode::UserRounds, |v| {
+                    ImageReplayMode::from_str(&v)
+                }),
             image_replay_rounds: var(ENV_IMAGE_REPLAY_ROUNDS)
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(DEFAULT_IMAGE_REPLAY_ROUNDS),
@@ -1223,7 +1227,8 @@ impl Settings {
             card_tool_enabled: var(ENV_CARD_TOOL_ENABLED)
                 .map_or(true, |v| v.eq_ignore_ascii_case("true")),
             // 缺键与写错都按「开」：一个打错的词不该悄悄关掉一整路模型。
-            state_enabled: var(ENV_STATE_ENABLED).map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            state_enabled: var(ENV_STATE_ENABLED)
+                .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_enabled: var(ENV_DIRECTOR_ENABLED)
                 .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
@@ -1303,7 +1308,8 @@ impl Settings {
                 .map(|f| f.trim().to_ascii_lowercase())
                 .filter(|f| !f.is_empty())
                 .unwrap_or(d.tts_format.clone()),
-            tts_autoplay: var(ENV_TTS_AUTOPLAY).map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+            tts_autoplay: var(ENV_TTS_AUTOPLAY)
+                .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a
@@ -2063,7 +2069,10 @@ mod tests {
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| (*v).to_owned())
         });
-        assert_eq!(s.portrait_endpoint.as_deref(), Some("http://127.0.0.1:7860"));
+        assert_eq!(
+            s.portrait_endpoint.as_deref(),
+            Some("http://127.0.0.1:7860")
+        );
         assert_eq!(s.portrait_kind, EndpointKind::SdWebUi);
         assert_eq!(s.portrait_model.as_deref(), Some("anything-v5"));
         assert_eq!(s.portrait_timeout, Some(Duration::from_secs(240)));
@@ -2078,9 +2087,8 @@ mod tests {
         assert_eq!(legacy.portrait_kind, EndpointKind::ComfyUi);
         assert_eq!(legacy.portrait_model, None);
         assert_eq!(legacy.portrait_timeout, None);
-        let typo = Settings::from_lookup(&|name| {
-            (name == ENV_PORTRAIT_KIND).then(|| "comfy".to_owned())
-        });
+        let typo =
+            Settings::from_lookup(&|name| (name == ENV_PORTRAIT_KIND).then(|| "comfy".to_owned()));
         assert_eq!(typo.portrait_kind, EndpointKind::ComfyUi);
     }
 
@@ -2232,9 +2240,18 @@ mod tests {
             (ENV_DECAY_FACTOR, "DIORAMA_DECAY_FACTOR"),
             (ENV_DIRECTOR_API_KIND, "DIORAMA_DIRECTOR_API_KIND"),
             (ENV_DIRECTOR_DECIDE_RATIO, "DIORAMA_DIRECTOR_DECIDE_RATIO"),
-            (ENV_DIRECTOR_NAMED_THRESHOLD, "DIORAMA_DIRECTOR_NAMED_THRESHOLD"),
-            (ENV_DIRECTOR_NEW_CHAR_THRESHOLD, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD"),
-            (ENV_DIRECTOR_NEW_CHAR_COOLDOWN, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN"),
+            (
+                ENV_DIRECTOR_NAMED_THRESHOLD,
+                "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
+            ),
+            (
+                ENV_DIRECTOR_NEW_CHAR_THRESHOLD,
+                "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
+            ),
+            (
+                ENV_DIRECTOR_NEW_CHAR_COOLDOWN,
+                "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
+            ),
             (
                 ENV_SEMANTIC_RECALL_THRESHOLD,
                 "DIORAMA_SEMANTIC_RECALL_THRESHOLD",
@@ -2478,13 +2495,13 @@ export DIORAMA_CARD_TOOL_ENABLED=\"on\"
         let existing = "export DIORAMA_CHAT_MODEL=\"old\"\nexport DIORAMA_WORLD_NAME=\"keep\"\n";
         let updates = vec![
             ("DIORAMA_CHAT_MODEL".to_owned(), None),
-            (
-                "DIORAMA_HISTORY_WINDOW".to_owned(),
-                Some("25".to_owned()),
-            ),
+            ("DIORAMA_HISTORY_WINDOW".to_owned(), Some("25".to_owned())),
         ];
         let merged = EnvConf::merge(existing, &updates);
-        assert!(!merged.contains("DIORAMA_CHAT_MODEL"), "None removes the key");
+        assert!(
+            !merged.contains("DIORAMA_CHAT_MODEL"),
+            "None removes the key"
+        );
         assert!(
             merged.contains("export DIORAMA_WORLD_NAME=\"keep\""),
             "untouched key survives"
@@ -2653,7 +2670,13 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
     fn lane_switches_default_on_and_only_an_exact_false_turns_them_off() {
         let base = Settings::default();
         assert!(base.state_enabled && base.director_enabled);
-        for (raw, want) in [("false", false), ("FALSE", false), (" false ", false), ("true", true), ("off", true)] {
+        for (raw, want) in [
+            ("false", false),
+            ("FALSE", false),
+            (" false ", false),
+            ("true", true),
+            ("off", true),
+        ] {
             let s = Settings::from_lookup(&|name: &str| {
                 (name == ENV_STATE_ENABLED || name == ENV_DIRECTOR_ENABLED).then(|| raw.to_owned())
             });

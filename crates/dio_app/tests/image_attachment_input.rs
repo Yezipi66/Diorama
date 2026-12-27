@@ -11,8 +11,8 @@
 use std::path::PathBuf;
 
 use dio_app::cards::{create_card_in, IdNamespace};
-use dio_app::config::Settings;
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
+use dio_app::config::Settings;
 use dio_core::session::SessionId;
 use dio_core::transcript::TranscriptStore;
 use dio_store::SqliteCharacterMemoryRepository;
@@ -123,10 +123,7 @@ fn an_attach_line_is_not_an_utterance() {
     let f = fixture();
     play(&f, &format!("{}\n/quit\n", attach_line("images/a.png")));
 
-    assert!(
-        user_turns(&f).is_empty(),
-        "贴图声明不能自己变成一句发言"
-    );
+    assert!(user_turns(&f).is_empty(), "贴图声明不能自己变成一句发言");
 }
 
 #[test]

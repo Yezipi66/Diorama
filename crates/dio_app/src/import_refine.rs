@@ -155,8 +155,8 @@ pub fn parse_refinement(raw: &str) -> Result<RefinedFields, String> {
     if end < start {
         return Err("JSON 对象不完整".to_string());
     }
-    let value: Value = serde_json::from_str(&text[start..=end])
-        .map_err(|e| format!("JSON 解析失败：{e}"))?;
+    let value: Value =
+        serde_json::from_str(&text[start..=end]).map_err(|e| format!("JSON 解析失败：{e}"))?;
     let object = value.as_object().ok_or("顶层必须是 JSON 对象")?;
     let string_of = |key: &str| -> String {
         object
@@ -478,10 +478,7 @@ mod tests {
                 segment.text.chars().count() <= SEGMENT_CHAR_BUDGET,
                 "每段不得超过预算"
             );
-            assert!(
-                segment.text.ends_with('九'),
-                "切块应停在整行边界"
-            );
+            assert!(segment.text.ends_with('九'), "切块应停在整行边界");
         }
     }
 
@@ -526,7 +523,11 @@ mod tests {
         let (fields, attempts) = refine(&model, &dto("设定", "沉静")).unwrap();
         assert_eq!(attempts, vec![3, 1]);
         assert!(fields.core_identity.contains("身份"));
-        assert_eq!(fields.core_personality.len(), 3, "两段合并去重后取上限内条目");
+        assert_eq!(
+            fields.core_personality.len(),
+            3,
+            "两段合并去重后取上限内条目"
+        );
     }
 
     #[test]

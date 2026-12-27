@@ -15,8 +15,8 @@
 
 use dio_core::card_gen::Importance;
 use dio_core::character_card::CharacterCard;
-use dio_core::session::CharacterId;
 use dio_core::render::{RenderedInput, RenderedSegment};
+use dio_core::session::CharacterId;
 use dio_llm::{ChatModel, ChatRequest};
 use serde_json::Value;
 
@@ -97,7 +97,10 @@ pub const WORLD_BRIEF_MAX_CHARS: usize = 4000;
 /// 向导生成的世界一视同仁。`scene` 是「界 › 区 › 场景：描述」一行，
 /// 一屋世界或玩家没有站位时为 `None`。两样都没有时返回空串。
 #[must_use]
-pub fn render_world(lore: Option<&dio_lorebook::lorebook::Lorebook>, scene: Option<&str>) -> String {
+pub fn render_world(
+    lore: Option<&dio_lorebook::lorebook::Lorebook>,
+    scene: Option<&str>,
+) -> String {
     let mut out = String::new();
     if let Some(lore) = lore {
         let mut body = String::new();
@@ -177,8 +180,8 @@ pub fn parse_verdict(text: &str) -> Result<CastVerdict, String> {
     if end < start {
         return Err("选角回答里没有 JSON".into());
     }
-    let value: Value =
-        serde_json::from_str(&text[start..=end]).map_err(|e| format!("选角回答不是合法 JSON：{e}"))?;
+    let value: Value = serde_json::from_str(&text[start..=end])
+        .map_err(|e| format!("选角回答不是合法 JSON：{e}"))?;
     let field = |name: &str| {
         value
             .get(name)
@@ -249,7 +252,9 @@ mod tests {
              \"name_hint\":\"阿福\",\"species_hint\":\"人类\",\"importance\":\"one_shot\"}\n```",
         )
         .unwrap();
-        let CastVerdict::New(brief) = v else { panic!("应为新建") };
+        let CastVerdict::New(brief) = v else {
+            panic!("应为新建")
+        };
         assert!(brief.intent.contains("店小二"));
         assert!(brief.intent.contains("玩家喊人上菜"));
         assert_eq!(brief.name_hint.as_deref(), Some("阿福"));
@@ -262,16 +267,24 @@ mod tests {
             parse_verdict("{\"verdict\":\"existing\",\"who\":\"乔峰\"}").unwrap(),
             CastVerdict::Existing("乔峰".into())
         );
-        assert_eq!(parse_verdict("好的：{\"verdict\":\"none\"}").unwrap(), CastVerdict::NotNeeded);
+        assert_eq!(
+            parse_verdict("好的：{\"verdict\":\"none\"}").unwrap(),
+            CastVerdict::NotNeeded
+        );
     }
 
     #[test]
     fn an_unknown_importance_falls_back_to_minor_and_garbage_is_an_error() {
-        let v = parse_verdict("{\"verdict\":\"new\",\"identity\":\"门房\",\"importance\":\"huge\"}").unwrap();
+        let v =
+            parse_verdict("{\"verdict\":\"new\",\"identity\":\"门房\",\"importance\":\"huge\"}")
+                .unwrap();
         let CastVerdict::New(brief) = v else { panic!() };
         assert_eq!(brief.importance, Importance::Minor);
         assert!(parse_verdict("没有 JSON").is_err());
-        assert!(parse_verdict("{\"verdict\":\"new\"}").is_err(), "缺 identity 不算数");
+        assert!(
+            parse_verdict("{\"verdict\":\"new\"}").is_err(),
+            "缺 identity 不算数"
+        );
     }
 
     #[test]
@@ -292,10 +305,29 @@ mod tests {
         };
         let lore = Lorebook {
             chapters: vec![
-                Chapter { id: "c1".into(), title: "地区与地理".into(), entries: vec![entry("e1", "锈带", "底层城区", true)] },
-                Chapter { id: "c2".into(), title: "世界观".into(), entries: vec![entry("e2", "基调", "霓虹、潮湿", true), entry("e3", "旧案", "作废", false)] },
-                Chapter { id: "c3".into(), title: "空章".into(), entries: vec![entry("e4", "空", "  ", true)] },
-                Chapter { id: "c4".into(), title: String::new(), entries: vec![entry("e5", "", "终年下雨", true)] },
+                Chapter {
+                    id: "c1".into(),
+                    title: "地区与地理".into(),
+                    entries: vec![entry("e1", "锈带", "底层城区", true)],
+                },
+                Chapter {
+                    id: "c2".into(),
+                    title: "世界观".into(),
+                    entries: vec![
+                        entry("e2", "基调", "霓虹、潮湿", true),
+                        entry("e3", "旧案", "作废", false),
+                    ],
+                },
+                Chapter {
+                    id: "c3".into(),
+                    title: "空章".into(),
+                    entries: vec![entry("e4", "空", "  ", true)],
+                },
+                Chapter {
+                    id: "c4".into(),
+                    title: String::new(),
+                    entries: vec![entry("e5", "", "终年下雨", true)],
+                },
             ],
         };
         let text = render_world(Some(&lore), Some("新九龙 › 锈带 › 面档后厨：油烟"));
@@ -315,8 +347,20 @@ mod tests {
                 id: "c1".into(),
                 title: "总览".into(),
                 entries: vec![
-                    LoreEntry { id: "e1".into(), name: "甲".into(), content: long, keys: Vec::new(), enabled: true },
-                    LoreEntry { id: "e2".into(), name: "乙".into(), content: "尾巴".into(), keys: Vec::new(), enabled: true },
+                    LoreEntry {
+                        id: "e1".into(),
+                        name: "甲".into(),
+                        content: long,
+                        keys: Vec::new(),
+                        enabled: true,
+                    },
+                    LoreEntry {
+                        id: "e2".into(),
+                        name: "乙".into(),
+                        content: "尾巴".into(),
+                        keys: Vec::new(),
+                        enabled: true,
+                    },
                 ],
             }],
         };
@@ -324,5 +368,4 @@ mod tests {
         assert!(!text.contains("尾巴"));
         assert!(text.ends_with("（设定集较长，以下从略）\n"), "{text}");
     }
-
 }

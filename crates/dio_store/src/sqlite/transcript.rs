@@ -228,7 +228,6 @@ impl TranscriptStore for SqliteCharacterMemoryRepository {
         Ok(id)
     }
 
-
     fn ensure_session(&mut self, session: &SessionId, title: &str) -> TranscriptResult<()> {
         let conn = self.conn().map_err(bk)?;
         // `created_at` 只在行不存在时写入；`title` 每次都更新（用户可能改名）。
@@ -658,7 +657,17 @@ impl SqliteCharacterMemoryRepository {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(bk)?;
 
-        type OldRow = (i64, String, String, String, String, String, i64, i64, String);
+        type OldRow = (
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            String,
+        );
         let (
             old_seq,
             superseded_by,
@@ -705,7 +714,9 @@ impl SqliteCharacterMemoryRepository {
         let speaker_changed = new_speaker.is_some_and(|c| c.as_str() != speaker);
         let turn = NewTurn::new(
             SessionId::new(session),
-            new_speaker.cloned().unwrap_or_else(|| CharacterId::new(speaker)),
+            new_speaker
+                .cloned()
+                .unwrap_or_else(|| CharacterId::new(speaker)),
             kind,
             new_text,
         )
@@ -936,7 +947,16 @@ impl SqliteCharacterMemoryRepository {
         //  它属于哪一段。**在同一个事务里解析**：簇的边界与这条消息要么一起
         //  落库，要么一起不落 —— 否则会出现「有消息、没归属」的行。
         let cluster_id = Self::resolve_cluster(tx, &turn.session, seq, &scene_id)?;
-        Self::insert_turn_with(tx, turn, id, seq, &scene_id, user_round, actor_round, &cluster_id)
+        Self::insert_turn_with(
+            tx,
+            turn,
+            id,
+            seq,
+            &scene_id,
+            user_round,
+            actor_round,
+            &cluster_id,
+        )
     }
 
     /// [`Self::insert_turn`] 的后半截：坐标由调用方给。
@@ -1215,12 +1235,17 @@ impl SqliteCharacterMemoryRepository {
                 |row| row.get(0),
             )
             .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn { turn: turn.clone() },
+                rusqlite::Error::QueryReturnedNoRows => {
+                    TranscriptError::UnknownTurn { turn: turn.clone() }
+                }
                 other => bk(other),
             })?;
         let rows = session_version_rows(&conn, &session, true)?;
         let groups = version_groups(&rows);
-        let Some(group) = groups.into_iter().find(|g| g.iter().any(|r| r.id == turn.as_str())) else {
+        let Some(group) = groups
+            .into_iter()
+            .find(|g| g.iter().any(|r| r.id == turn.as_str()))
+        else {
             return Ok(Vec::new());
         };
         Ok(group
@@ -1237,7 +1262,10 @@ impl SqliteCharacterMemoryRepository {
     ///
     /// 界面据此在消息上画「‹ 2/3 ›」；只有一个版本的行不在表里。第几版从 1 数起，
     /// 按写入先后。
-    pub fn version_positions(&self, session: &SessionId) -> TranscriptResult<HashMap<String, (usize, usize)>> {
+    pub fn version_positions(
+        &self,
+        session: &SessionId,
+    ) -> TranscriptResult<HashMap<String, (usize, usize)>> {
         let conn = self.conn().map_err(bk)?;
         let rows = session_version_rows(&conn, session.as_str(), true)?;
         let mut out = HashMap::new();
@@ -1275,12 +1303,18 @@ impl SqliteCharacterMemoryRepository {
     ///
     /// 返回 `Ok(false)` 表示没有快照（快照机制上线前的发言）—— 状态保持不变。
     /// 删除一段连续到末尾的消息时由 `dio_app` 调用；见 `state_snapshots`。
-    pub fn restore_state_before_turn(&mut self, turn: &TurnId, reason: &str) -> TranscriptResult<bool> {
+    pub fn restore_state_before_turn(
+        &mut self,
+        turn: &TurnId,
+        reason: &str,
+    ) -> TranscriptResult<bool> {
         let mut conn = self.conn().map_err(bk)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(bk)?;
-        let Some((session, payload)) = super::state_snapshots::snapshot_for(&tx, turn.as_str()).map_err(bk)? else {
+        let Some((session, payload)) =
+            super::state_snapshots::snapshot_for(&tx, turn.as_str()).map_err(bk)?
+        else {
             return Ok(false);
         };
         super::state_snapshots::restore(&tx, &session, &payload, reason).map_err(bk)?;
@@ -1300,7 +1334,9 @@ impl SqliteCharacterMemoryRepository {
                 |row| row.get(0),
             )
             .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn { turn: target.clone() },
+                rusqlite::Error::QueryReturnedNoRows => TranscriptError::UnknownTurn {
+                    turn: target.clone(),
+                },
                 other => bk(other),
             })?;
         let rows = session_version_rows(&tx, &session, true)?;
@@ -1311,14 +1347,21 @@ impl SqliteCharacterMemoryRepository {
         let chosen = group
             .iter()
             .find(|r| r.id == target.as_str())
-            .ok_or_else(|| TranscriptError::UnknownTurn { turn: target.clone() })?;
+            .ok_or_else(|| TranscriptError::UnknownTurn {
+                turn: target.clone(),
+            })?;
         if chosen.superseded_by.is_empty() {
             return Ok(target.clone());
         }
         let current = group
             .iter()
             .find(|r| r.superseded_by.is_empty())
-            .ok_or_else(|| bk(format!("turn {} has no current version to switch from", target.as_str())))?;
+            .ok_or_else(|| {
+                bk(format!(
+                    "turn {} has no current version to switch from",
+                    target.as_str()
+                ))
+            })?;
 
         //  1. 现行版本让出位置：先挪到一个新号上（`seq` 全库唯一，不能直接对调）。
         let (_, parked) = ids::next_turn(&tx, &self.prefix).map_err(bk)?;
@@ -1356,7 +1399,6 @@ impl SqliteCharacterMemoryRepository {
     }
 }
 
-
 /// 一句话的一个版本（见 [`SqliteCharacterMemoryRepository::turn_versions`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnVersion {
@@ -1387,7 +1429,9 @@ pub(super) fn session_version_rows(
 ) -> TranscriptResult<Vec<VersionRow>> {
     if !edits_only {
         let mut stmt = conn
-            .prepare("SELECT id, body, seq, superseded_by FROM turns WHERE session = ?1 ORDER BY rowid")
+            .prepare(
+                "SELECT id, body, seq, superseded_by FROM turns WHERE session = ?1 ORDER BY rowid",
+            )
             .map_err(bk)?;
         let rows = stmt
             .query_map(params![session], |row| {
@@ -1434,7 +1478,11 @@ pub(super) fn session_version_rows(
 ///
 /// `superseded_by` 不是本故事里某一行 id 的（撤回标记），不连。
 pub(super) fn version_groups(rows: &[VersionRow]) -> Vec<Vec<VersionRow>> {
-    let index: HashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+    let index: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.as_str(), i))
+        .collect();
     let mut parent: Vec<usize> = (0..rows.len()).collect();
     fn find(parent: &mut [usize], mut x: usize) -> usize {
         while parent[x] != x {
@@ -1461,5 +1509,8 @@ pub(super) fn version_groups(rows: &[VersionRow]) -> Vec<Vec<VersionRow>> {
         });
         entry.push(row.clone());
     }
-    order.into_iter().filter_map(|root| groups.remove(&root)).collect()
+    order
+        .into_iter()
+        .filter_map(|root| groups.remove(&root))
+        .collect()
 }

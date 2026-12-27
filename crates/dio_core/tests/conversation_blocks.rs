@@ -245,9 +245,7 @@ fn one_column_in_time_order_with_the_speaker_on_every_line() {
 
     let labels = labels(&r);
     assert!(
-        labels
-            .iter()
-            .any(|l| l == "conversation.recent_context[0]"),
+        labels.iter().any(|l| l == "conversation.recent_context[0]"),
         "the window is one time-ordered column: {labels:?}"
     );
     assert!(
@@ -494,15 +492,9 @@ fn a_change_of_room_writes_the_two_paths() {
     assert_eq!(
         column(&r),
         vec![
-            said(
-                TurnSpeaker::Character { id: ghost() },
-                "我在岸边说的。"
-            ),
+            said(TurnSpeaker::Character { id: ghost() }, "我在岸边说的。"),
             broke("--- 场景由 冥界/渡口/岸边 切换至 冥界/渡口/石阶"),
-            said(
-                TurnSpeaker::Character { id: ghost() },
-                "我在石阶说的。"
-            ),
+            said(TurnSpeaker::Character { id: ghost() }, "我在石阶说的。"),
         ]
     );
 }
@@ -536,14 +528,8 @@ fn the_same_cluster_carries_no_boundary_line() {
     assert_eq!(
         column(&r),
         vec![
-            said(
-                TurnSpeaker::Character { id: ghost() },
-                "我在石阶说的。"
-            ),
-            said(
-                TurnSpeaker::Character { id: ghost() },
-                "还是石阶。"
-            ),
+            said(TurnSpeaker::Character { id: ghost() }, "我在石阶说的。"),
+            said(TurnSpeaker::Character { id: ghost() }, "还是石阶。"),
         ],
         "nothing changed, so no boundary splits the two lines"
     );
@@ -594,10 +580,7 @@ fn a_change_of_cast_writes_that_the_people_changed_without_naming_them() {
         vec![
             said(TurnSpeaker::Character { id: ghost() }, "你先说。"),
             broke("--- 在场的人变了，场景未变"),
-            said(
-                TurnSpeaker::Character { id: minstrel() },
-                "我在这儿听着。"
-            ),
+            said(TurnSpeaker::Character { id: minstrel() }, "我在这儿听着。"),
         ]
     );
 }
@@ -736,10 +719,7 @@ fn four_lines_and_two_boundaries_keep_their_order_and_speakers() {
         column(&r),
         vec![
             said(TurnSpeaker::User { id: user() }, "船什么时候来"),
-            said(
-                TurnSpeaker::Character { id: minstrel() },
-                "今夜不来"
-            ),
+            said(TurnSpeaker::Character { id: minstrel() }, "今夜不来"),
             broke("--- 在场的人变了，场景未变"),
             said(TurnSpeaker::User { id: user() }, "那我出去看看"),
             broke("--- 场景由 冥界/渡口/石阶 切换至 冥界/渡口/岸边"),
@@ -767,10 +747,7 @@ fn an_unknown_opening_reason_never_inserts_a_boundary_line() {
         column(&r),
         vec![
             said(TurnSpeaker::User { id: user() }, "第一句"),
-            said(
-                TurnSpeaker::Character { id: minstrel() },
-                "第二句"
-            ),
+            said(TurnSpeaker::Character { id: minstrel() }, "第二句"),
         ],
         "empty is unknown, and unknown is silent"
     );

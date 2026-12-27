@@ -120,10 +120,7 @@ impl SqliteCharacterMemoryRepository {
     }
 
     /// 一条发言的全部附件，按 `ordinal` 升序。
-    pub fn attachments_for_turn(
-        &self,
-        turn: &TurnId,
-    ) -> Result<Vec<TurnAttachment>, StoreError> {
+    pub fn attachments_for_turn(&self, turn: &TurnId) -> Result<Vec<TurnAttachment>, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
@@ -270,7 +267,9 @@ mod tests {
         let without = a_turn(&mut r, "不带图");
         r.attach_to_turn(&with, &[image("a.png")]).expect("attach");
 
-        let map = r.attachments_for_turns(&[with.clone(), without.clone()]).expect("batch");
+        let map = r
+            .attachments_for_turns(&[with.clone(), without.clone()])
+            .expect("batch");
         assert_eq!(map.len(), 1, "没有附件的发言不出现");
         assert_eq!(map.get(with.as_str()).map(Vec::len), Some(1));
         assert_eq!(map.get(without.as_str()), None);

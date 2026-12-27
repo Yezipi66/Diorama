@@ -10,7 +10,12 @@ fn session() -> SessionId {
     SessionId::new("s1")
 }
 
-fn push(repo: &mut SqliteCharacterMemoryRepository, who: &str, kind: SourceType, body: &str) -> TurnId {
+fn push(
+    repo: &mut SqliteCharacterMemoryRepository,
+    who: &str,
+    kind: SourceType,
+    body: &str,
+) -> TurnId {
     repo.append_turn(NewTurn::new(session(), CharacterId::new(who), kind, body).unwrap())
         .unwrap()
 }
@@ -25,9 +30,24 @@ fn open() -> (tempfile::TempDir, SqliteCharacterMemoryRepository) {
 fn story(repo: &mut SqliteCharacterMemoryRepository) {
     push(repo, "char_0000000a", SourceType::Narration, "开场");
     for round in 1..=5 {
-        push(repo, "user_00000001", SourceType::UserMessage, &format!("问{round}"));
-        push(repo, "char_0000000a", SourceType::CharacterMessage, &format!("甲答{round}"));
-        push(repo, "char_0000000b", SourceType::CharacterMessage, &format!("乙答{round}"));
+        push(
+            repo,
+            "user_00000001",
+            SourceType::UserMessage,
+            &format!("问{round}"),
+        );
+        push(
+            repo,
+            "char_0000000a",
+            SourceType::CharacterMessage,
+            &format!("甲答{round}"),
+        );
+        push(
+            repo,
+            "char_0000000b",
+            SourceType::CharacterMessage,
+            &format!("乙答{round}"),
+        );
     }
 }
 
@@ -40,7 +60,10 @@ fn the_newest_page_starts_at_a_user_line_and_runs_to_the_end() {
     let (_dir, mut repo) = open();
     story(&mut repo);
     let page = repo.history_page(&session(), None, 2).unwrap();
-    assert_eq!(bodies(&page), vec!["问4", "甲答4", "乙答4", "问5", "甲答5", "乙答5"]);
+    assert_eq!(
+        bodies(&page),
+        vec!["问4", "甲答4", "乙答4", "问5", "甲答5", "乙答5"]
+    );
     assert!(page.has_more);
 }
 
@@ -51,9 +74,14 @@ fn an_older_page_stops_right_before_the_cursor_and_reaches_the_opening() {
     let newest = repo.history_page(&session(), None, 2).unwrap();
     let cursor = newest.turns[0].seq;
     let older = repo.history_page(&session(), Some(cursor), 2).unwrap();
-    assert_eq!(bodies(&older), vec!["问2", "甲答2", "乙答2", "问3", "甲答3", "乙答3"]);
+    assert_eq!(
+        bodies(&older),
+        vec!["问2", "甲答2", "乙答2", "问3", "甲答3", "乙答3"]
+    );
     assert!(older.has_more);
-    let oldest = repo.history_page(&session(), Some(older.turns[0].seq), 2).unwrap();
+    let oldest = repo
+        .history_page(&session(), Some(older.turns[0].seq), 2)
+        .unwrap();
     assert_eq!(bodies(&oldest), vec!["开场", "问1", "甲答1", "乙答1"]);
     assert!(!oldest.has_more, "开场白已在本页，再往前没有了");
 }
@@ -74,8 +102,13 @@ fn replaced_lines_do_not_count_as_rounds_or_show_up() {
     let latest = repo.recent_turns(&session(), 3).unwrap();
     let user_line = latest[0].id.clone();
     repo.replace_turn_in_place(
-        NewTurn::new(session(), CharacterId::new("user_00000001"), SourceType::UserMessage, "问5（改）")
-            .unwrap(),
+        NewTurn::new(
+            session(),
+            CharacterId::new("user_00000001"),
+            SourceType::UserMessage,
+            "问5（改）",
+        )
+        .unwrap(),
         &user_line,
     )
     .unwrap();

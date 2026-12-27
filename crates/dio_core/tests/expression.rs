@@ -15,7 +15,10 @@ fn all_28_standard_labels_parse_and_have_chinese_names() {
         .zip(STANDARD_EXPRESSION_LABELS)
     {
         assert_eq!(expression.as_str(), expected_label);
-        assert_eq!(StandardExpression::parse_label(expected_label), Some(expression));
+        assert_eq!(
+            StandardExpression::parse_label(expected_label),
+            Some(expression)
+        );
         assert_eq!(parse_emotional_state(expected_label), expression);
         assert!(!expression.chinese_name().is_empty());
     }
@@ -133,7 +136,10 @@ fn community_aliases_parse_to_their_canonical_labels() {
         );
     }
     // 标准名仍然精确优先：别名不改变原有解析。
-    assert_eq!(StandardExpression::parse_label("Joy"), Some(StandardExpression::Joy));
+    assert_eq!(
+        StandardExpression::parse_label("Joy"),
+        Some(StandardExpression::Joy)
+    );
     // 语义漂移或无关系的词不收：解析失败由调用方决定（导入丢弃、管理页手指定）。
     assert_eq!(StandardExpression::parse_label("surprising"), None);
     assert_eq!(StandardExpression::parse_label("joyful"), None);

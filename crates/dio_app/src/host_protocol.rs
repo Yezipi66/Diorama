@@ -525,8 +525,7 @@ impl ChatProtocol {
         // emitting a record that names a job that does not exist. The queue is
         // durable — a dropped line costs a poll, not a lost outcome.
         if let Some(rest) = line.strip_prefix("@bg-job ") {
-            if let Ok(event) =
-                serde_json::from_str::<crate::bg_jobs::BgJobOutcomeDto>(rest.trim())
+            if let Ok(event) = serde_json::from_str::<crate::bg_jobs::BgJobOutcomeDto>(rest.trim())
             {
                 effects.push(ChatLineEffect::BgJob(event));
             }
@@ -591,7 +590,6 @@ impl ChatProtocol {
             .collect()
     }
 }
-
 
 /// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
 ///

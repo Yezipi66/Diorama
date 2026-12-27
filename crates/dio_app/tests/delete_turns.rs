@@ -16,14 +16,24 @@ const CHAR_A: &str = "char_00000001";
 fn repo() -> (SqliteCharacterMemoryRepository, tempfile::TempDir) {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("memory.db");
-    (SqliteCharacterMemoryRepository::open(&path).expect("store"), dir)
+    (
+        SqliteCharacterMemoryRepository::open(&path).expect("store"),
+        dir,
+    )
 }
 
-fn say(repo: &mut SqliteCharacterMemoryRepository, who: &str, kind: SourceType, body: &str) -> String {
-    repo.append_turn(NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body).expect("a turn"))
-        .expect("append")
-        .as_str()
-        .to_owned()
+fn say(
+    repo: &mut SqliteCharacterMemoryRepository,
+    who: &str,
+    kind: SourceType,
+    body: &str,
+) -> String {
+    repo.append_turn(
+        NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body).expect("a turn"),
+    )
+    .expect("append")
+    .as_str()
+    .to_owned()
 }
 
 fn health(repo: &SqliteCharacterMemoryRepository) -> HealthStatus {
@@ -36,8 +46,13 @@ fn health(repo: &SqliteCharacterMemoryRepository) -> HealthStatus {
 }
 
 fn set_health(repo: &SqliteCharacterMemoryRepository, h: HealthStatus) {
-    repo.save_character_state(&SessionId::new(SESSION), &CharacterId::new(CHAR_A), None, Some(h))
-        .expect("save state");
+    repo.save_character_state(
+        &SessionId::new(SESSION),
+        &CharacterId::new(CHAR_A),
+        None,
+        Some(h),
+    )
+    .expect("save state");
 }
 
 fn bodies(repo: &SqliteCharacterMemoryRepository) -> Vec<String> {
@@ -102,7 +117,10 @@ fn an_edited_line_rolls_back_through_its_original_snapshot() {
     let ids = two_rounds(&mut r);
     //  手改最后一句：新行没有自己的快照，沿版本链找旧行的。
     let edited = r
-        .edit_turn_text_in_place("我好像受伤了。", &dio_core::transcript::TurnId::new(ids[3].clone()))
+        .edit_turn_text_in_place(
+            "我好像受伤了。",
+            &dio_core::transcript::TurnId::new(ids[3].clone()),
+        )
         .expect("edit");
     let report = delete_turns(&mut r, &[edited.as_str().to_owned()]).expect("delete");
     assert!(report.tail && report.state_restored);

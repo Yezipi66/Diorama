@@ -430,7 +430,11 @@ pub fn plan_world_with_settings<T: WorldPlanTool>(
         .build_hub()
         .map_err(|e| WorldPlanError::Llm(format!("cannot build the model hub: {e}")))?;
     let model = hub
-        .http_chat_model_with(&dio_llm::Role::card(), settings.card_thinking_policy(), Some(settings.card_sampling.request_options()))
+        .http_chat_model_with(
+            &dio_llm::Role::card(),
+            settings.card_thinking_policy(),
+            Some(settings.card_sampling.request_options()),
+        )
         .map_err(|e| match e {
             dio_llm::HubError::UnknownRole(_) => WorldPlanError::Llm(
                 "card role not configured: set DIORAMA_CARD_ENDPOINT and DIORAMA_CARD_MODEL"
@@ -454,7 +458,11 @@ pub fn render_answers(request: &WorldPlanRequest) -> String {
         out.push_str(&format!(
             "\n### 第 {} 轮追问（之前向作者提的问题与作者的回答{}）\n",
             i + 1,
-            if skipped { "；作者整轮跳过，没有回答" } else { "" }
+            if skipped {
+                "；作者整轮跳过，没有回答"
+            } else {
+                ""
+            }
         ));
         for qa in round {
             push_qa(&mut out, qa);
@@ -606,8 +614,9 @@ fn tool_definitions(may_follow_up: bool) -> Vec<ToolDefinition> {
     if may_follow_up {
         tools.push(ToolDefinition {
             name: FOLLOW_UP_TOOL.to_owned(),
-            description: "向作者追问（终局动作，本次就此结束）。提出简短问题，只问会明显改变方案的。"
-                .to_owned(),
+            description:
+                "向作者追问（终局动作，本次就此结束）。提出简短问题，只问会明显改变方案的。"
+                    .to_owned(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {"questions": {"type": "array", "items": {"type": "string"}}},
@@ -849,7 +858,10 @@ pub fn parse_plan(args: &Map<String, Value>, library: &[LibraryCard]) -> Result<
             continue;
         }
         let title = chapter.title.trim().to_owned();
-        if let Some(same) = lore.iter_mut().find(|c: &&mut PlanChapter| c.title == title) {
+        if let Some(same) = lore
+            .iter_mut()
+            .find(|c: &&mut PlanChapter| c.title == title)
+        {
             // 同名章合并：模型偶尔把一章拆成两段交上来。
             let room = MAX_ENTRIES_PER_CHAPTER.saturating_sub(same.entries.len());
             same.entries.extend(entries.into_iter().take(room));
@@ -1570,7 +1582,9 @@ mod tests {
             {"title": "世界总纲", "entries": [{"name": "雾", "content": "终年起雾"}]},
             {"title": "势力与组织", "entries": [{"name": "渔帮", "content": "码头的渔民"}]}
         ]);
-        let Value::Object(args) = raw else { unreachable!() };
+        let Value::Object(args) = raw else {
+            unreachable!()
+        };
         let plan = parse_plan(&args, &library()).unwrap();
         let titles: Vec<&str> = plan.lore.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["世界总纲", "势力与组织", "自创章"]);
@@ -1585,7 +1599,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn follow_up_rounds_default_clamp_and_gate() {
         let mut r = request(&[], true);
@@ -1593,9 +1606,16 @@ mod tests {
         r.max_follow_up_rounds = Some(0);
         assert_eq!(r.follow_up_rounds(), 1);
         r.max_follow_up_rounds = Some(12);
-        assert_eq!(r.follow_up_rounds(), 12, "no ceiling: the author's budget decides");
+        assert_eq!(
+            r.follow_up_rounds(),
+            12,
+            "no ceiling: the author's budget decides"
+        );
         r.max_follow_up_rounds = Some(3);
-        let round = vec![QuestionAnswer { question: "基调".into(), answer: "轻松".into() }];
+        let round = vec![QuestionAnswer {
+            question: "基调".into(),
+            answer: "轻松".into(),
+        }];
         r.follow_ups = vec![round.clone(), round.clone()];
         assert!(r.may_follow_up(), "2 of 3 used");
         r.follow_ups.push(round);
@@ -1607,25 +1627,44 @@ mod tests {
         let mut r = request(&[("想要怎样的世界", "海边小镇")], true);
         r.max_follow_up_rounds = Some(3);
         r.follow_ups = vec![
-            vec![QuestionAnswer { question: "偏好的基调".into(), answer: "轻松".into() }],
-            vec![QuestionAnswer { question: "有没有魔法".into(), answer: "".into() }],
+            vec![QuestionAnswer {
+                question: "偏好的基调".into(),
+                answer: "轻松".into(),
+            }],
+            vec![QuestionAnswer {
+                question: "有没有魔法".into(),
+                answer: "".into(),
+            }],
         ];
         let p = system_prompt(&r);
         assert!(p.contains("海边小镇"), "{p}");
-        assert!(p.contains("第 1 轮追问（之前向作者提的问题与作者的回答）"), "{p}");
+        assert!(
+            p.contains("第 1 轮追问（之前向作者提的问题与作者的回答）"),
+            "{p}"
+        );
         assert!(p.contains("偏好的基调\n  轻松"), "{p}");
-        assert!(p.contains("第 2 轮追问（之前向作者提的问题与作者的回答；作者整轮跳过"), "{p}");
-        assert!(p.contains("最多 3 次，已问 2 次，这是第 3 次机会（含本次还剩 1 次）"), "{p}");
+        assert!(
+            p.contains("第 2 轮追问（之前向作者提的问题与作者的回答；作者整轮跳过"),
+            "{p}"
+        );
+        assert!(
+            p.contains("最多 3 次，已问 2 次，这是第 3 次机会（含本次还剩 1 次）"),
+            "{p}"
+        );
         assert!(p.contains("问过的问题不要重复问"), "{p}");
         assert!(!p.contains("{%"), "unfilled slot: {p}");
 
-        r.follow_ups.push(vec![QuestionAnswer { question: "主角几岁".into(), answer: "十七".into() }]);
+        r.follow_ups.push(vec![QuestionAnswer {
+            question: "主角几岁".into(),
+            answer: "十七".into(),
+        }]);
         let p = system_prompt(&r);
         assert!(p.contains("追问次数已用完（3/3）"), "{p}");
-        assert!(!tool_definitions(r.may_follow_up()).iter().any(|t| t.name == FOLLOW_UP_TOOL));
+        assert!(!tool_definitions(r.may_follow_up())
+            .iter()
+            .any(|t| t.name == FOLLOW_UP_TOOL));
 
         r.allow_follow_up = false;
         assert!(system_prompt(&r).contains("作者选择不再追问"));
     }
-
 }

@@ -135,12 +135,7 @@ fn probe_rp_thresholds() {
             let mut ranked: Vec<(usize, f32)> = doc_vecs
                 .iter()
                 .enumerate()
-                .map(|(di, dv)| {
-                    (
-                        di,
-                        cosine(&qv, dv).expect("cosine").value(),
-                    )
-                })
+                .map(|(di, dv)| (di, cosine(&qv, dv).expect("cosine").value()))
                 .collect();
             ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
             println!(
@@ -154,16 +149,8 @@ fn probe_rp_thresholds() {
         }
     }
 
-    let positives: Vec<f32> = observations
-        .iter()
-        .filter(|o| o.2)
-        .map(|o| o.3)
-        .collect();
-    let negatives: Vec<f32> = observations
-        .iter()
-        .filter(|o| !o.2)
-        .map(|o| o.3)
-        .collect();
+    let positives: Vec<f32> = observations.iter().filter(|o| o.2).map(|o| o.3).collect();
+    let negatives: Vec<f32> = observations.iter().filter(|o| !o.2).map(|o| o.3).collect();
 
     println!(
         "SUMMARY positives={} negatives={} pos_min={:.4} pos_max={:.4} neg_min={:.4} neg_max={:.4}",
@@ -178,8 +165,13 @@ fn probe_rp_thresholds() {
     // Sweep both raw cosine and squared cosine, so the owner's "squaring
     // widens the separation" claim is measured rather than assumed.
     for squared in [false, true] {
-        println!("SWEEP transform={}", if squared { "squared" } else { "raw" });
-        for threshold in [0.30f32, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75] {
+        println!(
+            "SWEEP transform={}",
+            if squared { "squared" } else { "raw" }
+        );
+        for threshold in [
+            0.30f32, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75,
+        ] {
             let admitted_pos = positives
                 .iter()
                 .filter(|s| {

@@ -35,7 +35,11 @@ impl ChatModel for ScriptedModel {
     }
     fn reply(&self, _request: &ChatRequest<'_>) -> Result<ChatReply, ChatModelError> {
         let mut queue = self.replies.lock().unwrap();
-        let text = if queue.is_empty() { String::new() } else { queue.remove(0) };
+        let text = if queue.is_empty() {
+            String::new()
+        } else {
+            queue.remove(0)
+        };
         Ok(ChatReply::new(text))
     }
 }
@@ -92,10 +96,7 @@ fn refinement_overwrites_the_staged_card_and_keeps_the_import_source() {
     let cards: PathBuf = dir.path().to_path_buf();
     let proposal = staged_proposal(&cards);
 
-    let model = ScriptedModel::new(vec![
-        refinement("茶铺守灯人，玩家的旧识。"),
-        refinement(""),
-    ]);
+    let model = ScriptedModel::new(vec![refinement("茶铺守灯人，玩家的旧识。"), refinement("")]);
     let (refined, attempts) =
         dio_app::import_refine::refine_import(&model, &cards, &proposal.proposal_id, "玩家")
             .unwrap();
@@ -106,9 +107,15 @@ fn refinement_overwrites_the_staged_card_and_keeps_the_import_source() {
     let reread = pending.read(&proposal.proposal_id).unwrap();
     let core = &refined.card["core"];
     assert_eq!(core["core_identity"], "茶铺守灯人，玩家的旧识。");
-    assert_eq!(core["core_personality"], serde_json::json!(["沉静", "惜字如金"]));
+    assert_eq!(
+        core["core_personality"],
+        serde_json::json!(["沉静", "惜字如金"])
+    );
     assert_eq!(core["role_anchors"], serde_json::json!(["茶铺守灯人"]));
-    assert_eq!(reread.card["core"]["core_identity"], "茶铺守灯人，玩家的旧识。");
+    assert_eq!(
+        reread.card["core"]["core_identity"],
+        "茶铺守灯人，玩家的旧识。"
+    );
     // 源卡原样保留，机械回退与再导出都靠它。
     assert_eq!(
         reread.card["extensions"]["import_source_card"]["data"]["description"],
@@ -124,20 +131,19 @@ fn a_failed_refinement_leaves_the_staged_card_untouched() {
     let mechanical_identity = proposal.card["core"]["core_identity"].clone();
 
     let model = ScriptedModel::new(vec!["垃圾输出".to_string(); 3]);
-    let error = dio_app::import_refine::refine_import(
-        &model,
-        &cards,
-        &proposal.proposal_id,
-        "玩家",
-    )
-    .unwrap_err();
+    let error =
+        dio_app::import_refine::refine_import(&model, &cards, &proposal.proposal_id, "玩家")
+            .unwrap_err();
     assert!(error.contains("未得到合法 JSON"), "{error}");
 
     // 盘上的卡与精修前一致：机械结果没有被半成品覆盖。
     let pending = PendingStore::new(&cards);
     let reread = pending.read(&proposal.proposal_id).unwrap();
     assert_eq!(reread.card["core"]["core_identity"], mechanical_identity);
-    assert!(reread.card["core"]["core_personality"].as_array().unwrap().is_empty());
+    assert!(reread.card["core"]["core_personality"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -145,6 +151,9 @@ fn dto_from_raw_json_rebuilds_the_fields_the_mechanical_stage_saw() {
     let dto = dto_from(source_json());
     assert_eq!(dto.name, "苏晚");
     assert!(dto.description.contains("山间茶铺的守灯人"));
-    assert!(dto.description.contains("玩家"), "宏必须按机械阶段同一套规则替换");
+    assert!(
+        dto.description.contains("玩家"),
+        "宏必须按机械阶段同一套规则替换"
+    );
     assert_eq!(dto.personality, "沉静、惜字如金");
 }

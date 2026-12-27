@@ -556,14 +556,20 @@ mod detail_acoustics_tests {
         let other = hall().with_detail("后堂");
         assert!(!main.shares_scene(&side), "parent and detail are apart");
         assert!(!side.shares_scene(&other), "two details are apart");
-        assert!(side.shares_scene(&hall().with_detail("殿侧")), "same detail hears");
+        assert!(
+            side.shares_scene(&hall().with_detail("殿侧")),
+            "same detail hears"
+        );
         assert_eq!(side.hearing_path(), "隔音测试界/域/殿/殿侧");
 
         set_open_places(["隔音测试界/域/殿/殿侧".to_owned()]);
         assert!(main.shares_scene(&side), "opened detail joins its scene");
         assert_eq!(side.hearing_path(), "隔音测试界/域/殿");
         assert!(!other.shares_scene(&side), "a closed detail stays apart");
-        assert!(!side.same_spot(&main), "following still goes into the detail");
+        assert!(
+            !side.same_spot(&main),
+            "following still goes into the detail"
+        );
         set_open_places(Vec::<String>::new());
     }
 }

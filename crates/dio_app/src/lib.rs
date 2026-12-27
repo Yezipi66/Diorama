@@ -56,20 +56,20 @@ use std::fmt;
 
 use dio_core::session::CharacterId;
 
+/// Noticing a Ctrl-C that arrives while a reply is in flight, where the line
+/// editor cannot see it. Always present; it does nothing in a build with no
+/// terminal, which is the behaviour that existed before it.
+pub mod base64;
 pub mod bg_jobs;
-pub mod note_slot;
-pub mod lane_probe;
-pub mod host_protocol;
-pub mod chapter_book;
-pub mod memory_merge;
 pub mod card_apply;
+pub mod card_gate;
 pub mod card_gen;
 pub mod card_gen_handler;
 pub mod card_gen_tool;
 pub mod card_gen_tools;
-pub mod card_gate;
 pub mod card_pending;
 pub mod cards;
+pub mod chapter_book;
 /// `.char`: one character as one file. An export/import format, deliberately
 /// *not* a second storage layout — the cast on disk and the SQLite version chain
 /// remain the editing source, and this is the path a character takes to somebody
@@ -95,33 +95,32 @@ pub mod divergence;
 /// only caller of `dio_llm`'s endpoint probe, which by its own contract runs when
 /// a human asks and never on its own.
 pub mod doctor;
-pub mod drain;
 /// 「帮我回复」：让对话模型替玩家写一句，填进输入框（不写库、不进对话循环）。
 pub mod draft_reply;
+pub mod drain;
 pub mod dump;
 pub mod dump_chat;
 /// The endpoint registry: one record per gateway, editable in the settings
 /// page, projected onto the five lanes `env.conf` actually carries.
 pub mod endpoints;
 pub mod extract;
-/// Noticing a Ctrl-C that arrives while a reply is in flight, where the line
-/// editor cannot see it. Always present; it does nothing in a build with no
-/// terminal, which is the behaviour that existed before it.
-pub mod base64;
+pub mod host_protocol;
 /// 图片输入：这次请求带哪些图、怎么读成可发送的样子。
 pub mod image_input;
 pub mod import_refine;
 pub mod instance_edit;
 pub mod interrupt;
-pub mod round_cancel;
 pub mod judge;
+pub mod lane_probe;
 pub mod long_term;
 pub mod lore;
 pub mod lore_ui;
 pub mod lorebook_inject;
 pub mod map_moves;
 pub mod memory;
+pub mod memory_merge;
 pub mod multi_char;
+pub mod note_slot;
 /// Who is looking, passed rather than inferred. Nothing reads differently today
 /// — the default is the backend's own view — but the question is now answerable,
 /// which is what a second reader needs and what this process could not do.
@@ -130,10 +129,6 @@ pub mod portrait;
 pub mod portrait_lane;
 pub mod portrait_openai;
 pub mod portrait_sdwebui;
-/// 语音一路：角色音色、OpenAI 兼容 `/audio/speech`、音频缓存。
-pub mod tts_lane;
-#[cfg(test)]
-mod test_http;
 pub mod prompt_templates;
 /// 「重写这条回复」：生成几句候选，挑一句替换（只换文案，不动轮次）。
 pub mod reply_rewrite;
@@ -146,13 +141,18 @@ pub mod role_world_inject;
 pub mod role_world_job;
 pub mod role_world_prompt;
 pub mod role_world_tool;
+pub mod round_cancel;
 pub mod self_write;
 pub mod self_write_counter;
 pub mod session;
 pub mod state_llm;
 pub mod state_llm_http;
 pub mod store;
+#[cfg(test)]
+mod test_http;
 pub mod tool_call;
+/// 语音一路：角色音色、OpenAI 兼容 `/audio/speech`、音频缓存。
+pub mod tts_lane;
 pub mod unanswered;
 pub mod voice;
 pub mod world_activity;

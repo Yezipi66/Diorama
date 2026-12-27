@@ -26,8 +26,8 @@ use dio_core::session::position::HealthStatus;
 use dio_core::session::CharacterId;
 use serde_json::{json, Map, Value};
 
-use crate::director_llm::{CardGenSubmitter, DirectorError, DirectorLlm};
 use crate::director_cast::{CastVerdict, CastWriter};
+use crate::director_llm::{CardGenSubmitter, DirectorError, DirectorLlm};
 use crate::prompt_templates::{
     template, DIRECTOR_DECIDE_ADDRESSEE, DIRECTOR_DECIDE_IMPORTANCE,
     DIRECTOR_DECIDE_IMPORTANCE_OPTIONS, DIRECTOR_DECIDE_NAMED, DIRECTOR_DECIDE_NEW_CHAR,
@@ -130,16 +130,27 @@ impl<B: DecisionBackend> DeciderDirector<B> {
     }
 
     fn state(&self, candidates: &[Candidate], recent_turns: &[String], user_input: &str) -> String {
-        let bystanders = self.bystanders.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let bystanders = self
+            .bystanders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let bystanders: Vec<Candidate> = bystanders
             .into_iter()
             .filter(|(id, ..)| !candidates.iter().any(|(cid, ..)| cid == id))
             .collect();
         let mut state = render_state(candidates, &bystanders, recent_turns, user_input);
-        let order = self.turn_order.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let order = self
+            .turn_order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if !order.is_empty() {
             let names: Vec<String> = order.iter().map(|(_, name)| name.clone()).collect();
-            state.push_str(&format!("\n本回合已发言（按顺序）：{}\n", names.join(" → ")));
+            state.push_str(&format!(
+                "\n本回合已发言（按顺序）：{}\n",
+                names.join(" → ")
+            ));
         }
         state
     }
@@ -162,10 +173,17 @@ impl<B: DecisionBackend> DeciderDirector<B> {
         let state = self.state(candidates, recent_turns, user_input);
         let ask_new = allow_new_char && card_gen.is_some() && self.cooled_down();
 
-        let can_yield = !self.turn_order.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        let can_yield = !self
+            .turn_order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
         let mut questions = Map::new();
         if candidates.len() > 1 || can_yield {
-            questions.insert("next_speaker".into(), next_speaker_question(candidates, can_yield));
+            questions.insert(
+                "next_speaker".into(),
+                next_speaker_question(candidates, can_yield),
+            );
         }
         if ask_new {
             questions.insert(
@@ -215,7 +233,11 @@ impl<B: DecisionBackend> DeciderDirector<B> {
         if can_yield && player_leads(&probabilities) {
             return Err(DirectorError::PlayerTurn);
         }
-        Ok(pick_next(candidates, &probabilities, self.tuning.decide_ratio))
+        Ok(pick_next(
+            candidates,
+            &probabilities,
+            self.tuning.decide_ratio,
+        ))
     }
 
     /// 判定要新人之后：选角层写清来者是谁；选角层认出旧识或否决时不建草稿。
@@ -227,7 +249,11 @@ impl<B: DecisionBackend> DeciderDirector<B> {
         user_input: &str,
     ) -> Option<crate::director_cast::CastBrief> {
         if let Some(cast) = &self.cast {
-            let offstage = self.offstage.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let offstage = self
+                .offstage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let world = self.world.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let context = format!(
                 "{}{}{}",
@@ -299,8 +325,11 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
     }
 
     fn set_turn_order(&self, order: &[(CharacterId, String)], owns_turn: bool) {
-        *self.turn_order.lock().unwrap_or_else(|e| e.into_inner()) =
-            if owns_turn { order.to_vec() } else { Vec::new() };
+        *self.turn_order.lock().unwrap_or_else(|e| e.into_inner()) = if owns_turn {
+            order.to_vec()
+        } else {
+            Vec::new()
+        };
     }
 
     fn begin_turn(&self) {
@@ -347,7 +376,10 @@ impl<B: DecisionBackend> DirectorLlm for DeciderDirector<B> {
         }
         let mut criteria = Map::new();
         for (id, card, _, _) in candidates {
-            criteria.insert(id.as_str().to_owned(), Value::String(card.core.name.clone()));
+            criteria.insert(
+                id.as_str().to_owned(),
+                Value::String(card.core.name.clone()),
+            );
         }
         criteria.insert(NOBODY.into(), Value::String("泛指众人，或无法确定".into()));
         let question = json!({
@@ -438,7 +470,10 @@ pub const PLAYER_CHOICE: &str = "player";
 fn next_speaker_question(candidates: &[Candidate], can_yield: bool) -> Value {
     let mut criteria = Map::new();
     for (id, card, _, _) in candidates {
-        criteria.insert(id.as_str().to_owned(), Value::String(card.core.name.clone()));
+        criteria.insert(
+            id.as_str().to_owned(),
+            Value::String(card.core.name.clone()),
+        );
     }
     if can_yield {
         criteria.insert(
@@ -455,8 +490,15 @@ fn next_speaker_question(candidates: &[Candidate], can_yield: bool) -> Value {
 
 /// 「玩家」一项概率最高（并列也算）：交回话筒。
 fn player_leads(probabilities: &[(String, f64)]) -> bool {
-    let player = probabilities.iter().find(|(c, _)| c == PLAYER_CHOICE).map(|(_, p)| *p).unwrap_or(0.0);
-    player > 0.0 && probabilities.iter().all(|(c, p)| c == PLAYER_CHOICE || *p <= player + 1e-9)
+    let player = probabilities
+        .iter()
+        .find(|(c, _)| c == PLAYER_CHOICE)
+        .map(|(_, p)| *p)
+        .unwrap_or(0.0);
+    player > 0.0
+        && probabilities
+            .iter()
+            .all(|(c, p)| c == PLAYER_CHOICE || *p <= player + 1e-9)
 }
 
 /// 是非题的「是」概率。`refusal` 或缺字段 = 没答。
@@ -487,7 +529,11 @@ fn choice_probabilities(answers: &Map<String, Value>, name: &str) -> Option<Vec<
 /// 第一名 ≥ 第二名 × `ratio` 时直接采纳；否则「概率 ≥ 第一名 / ratio」的人
 /// 构成一个近似平局的集合，在里面挑本会话发言最少的（同票取概率高者）。
 /// 模型给的码不在候选里时忽略；全都对不上时取发言最少的候选。
-pub fn pick_next(candidates: &[Candidate], probabilities: &[(String, f64)], ratio: f64) -> CharacterId {
+pub fn pick_next(
+    candidates: &[Candidate],
+    probabilities: &[(String, f64)],
+    ratio: f64,
+) -> CharacterId {
     let mut ranked: Vec<(&Candidate, f64)> = candidates
         .iter()
         .map(|c| {
@@ -500,7 +546,11 @@ pub fn pick_next(candidates: &[Candidate], probabilities: &[(String, f64)], rati
         })
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let ratio = if ratio.is_finite() && ratio >= 1.0 { ratio } else { 1.0 };
+    let ratio = if ratio.is_finite() && ratio >= 1.0 {
+        ratio
+    } else {
+        1.0
+    };
     let top = ranked[0].1;
     if top <= 0.0 {
         return candidates
@@ -576,7 +626,9 @@ fn importance_criteria() -> Map<String, Value> {
                 continue;
             };
             let key = key.trim();
-            if matches!(key, "one_shot" | "minor" | "major" | "protagonist") && !desc.trim().is_empty() {
+            if matches!(key, "one_shot" | "minor" | "major" | "protagonist")
+                && !desc.trim().is_empty()
+            {
                 out.insert(key.to_owned(), Value::String(desc.trim().to_owned()));
             }
         }
@@ -619,7 +671,10 @@ pub fn decisions_url(base_url: &str) -> String {
     if base.ends_with("/decisions") {
         return base.to_owned();
     }
-    if let Some(root) = base.find("openrouter.ai").map(|i| &base[..i + "openrouter.ai".len()]) {
+    if let Some(root) = base
+        .find("openrouter.ai")
+        .map(|i| &base[..i + "openrouter.ai".len()])
+    {
         return format!("{root}/api/v1/decisions");
     }
     format!("{base}/decisions")
@@ -665,9 +720,13 @@ impl DecisionBackend for HttpDecisionBackend {
         if let Some(auth) = &self.auth {
             request = request.header(reqwest::header::AUTHORIZATION, auth.clone());
         }
-        let response = request.send().map_err(|e| format!("决策接口请求失败：{e}"))?;
+        let response = request
+            .send()
+            .map_err(|e| format!("决策接口请求失败：{e}"))?;
         let status = response.status();
-        let text = response.text().map_err(|e| format!("决策接口响应读取失败：{e}"))?;
+        let text = response
+            .text()
+            .map_err(|e| format!("决策接口响应读取失败：{e}"))?;
         if !status.is_success() {
             let snippet: String = text.chars().take(300).collect();
             return Err(format!("决策接口 HTTP {}：{snippet}", status.as_u16()));
@@ -719,14 +778,20 @@ mod tests {
     }
 
     fn probs(pairs: &[(u32, f64)]) -> Vec<(String, f64)> {
-        pairs.iter().map(|(n, p)| (format!("char_{n:08}"), *p)).collect()
+        pairs
+            .iter()
+            .map(|(n, p)| (format!("char_{n:08}"), *p))
+            .collect()
     }
 
     #[test]
     fn two_people_are_not_forced_to_alternate() {
         // 2 人时 0.6 对 0.4 = 1.5 倍，直接采纳第一名（哪怕它说得更多）。
         let c = vec![cand(1, "药师", 9), cand(2, "渔翁", 0)];
-        assert_eq!(pick_next(&c, &probs(&[(1, 0.6), (2, 0.4)]), 1.5).as_str(), "char_00000001");
+        assert_eq!(
+            pick_next(&c, &probs(&[(1, 0.6), (2, 0.4)]), 1.5).as_str(),
+            "char_00000001"
+        );
     }
 
     #[test]
@@ -740,7 +805,9 @@ mod tests {
     #[test]
     fn a_hundred_people_with_a_clear_leader() {
         let c: Vec<Candidate> = (1..=100).map(|n| cand(n, &format!("人{n}"), 0)).collect();
-        let mut p: Vec<(String, f64)> = (1..=100).map(|n| (format!("char_{n:08}"), 0.0095)).collect();
+        let mut p: Vec<(String, f64)> = (1..=100)
+            .map(|n| (format!("char_{n:08}"), 0.0095))
+            .collect();
         p[41].1 = 0.05;
         assert_eq!(pick_next(&c, &p, 1.5).as_str(), "char_00000042");
     }
@@ -772,7 +839,12 @@ mod tests {
         let got = names_in_order(&c, "钱老板，魏卿刚才说的李四海你认得吗？李四也在。");
         assert_eq!(
             got.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
-            ["char_00000002", "char_00000001", "char_00000004", "char_00000003"]
+            [
+                "char_00000002",
+                "char_00000001",
+                "char_00000004",
+                "char_00000003"
+            ]
         );
     }
 
@@ -788,10 +860,17 @@ mod tests {
 
     #[test]
     fn player_leads_only_when_its_probability_is_the_highest() {
-        let p = |v: &[(&str, f64)]| v.iter().map(|(c, x)| (c.to_string(), *x)).collect::<Vec<_>>();
+        let p = |v: &[(&str, f64)]| {
+            v.iter()
+                .map(|(c, x)| (c.to_string(), *x))
+                .collect::<Vec<_>>()
+        };
         assert!(player_leads(&p(&[("player", 0.6), ("char_00000001", 0.4)])));
         assert!(player_leads(&p(&[("player", 0.5), ("char_00000001", 0.5)])));
-        assert!(!player_leads(&p(&[("player", 0.3), ("char_00000001", 0.7)])));
+        assert!(!player_leads(&p(&[
+            ("player", 0.3),
+            ("char_00000001", 0.7)
+        ])));
         assert!(!player_leads(&p(&[("char_00000001", 1.0)])));
     }
 
@@ -800,7 +879,10 @@ mod tests {
         let mut c = with_profile(cand(1, "小周", 3), "测试工程师", &["周工"]);
         c.1.core.core_identity = "其实是竞争对手派来的卧底".into();
         let state = render_state(&[c], &[], &[], "测试呢？");
-        assert!(state.contains("- char_00000001 小周（测试工程师；称呼：周工；健康："), "{state}");
+        assert!(
+            state.contains("- char_00000001 小周（测试工程师；称呼：周工；健康："),
+            "{state}"
+        );
         assert!(!state.contains("卧底"), "{state}");
     }
 
@@ -809,16 +891,28 @@ mod tests {
         let mut down = with_profile(cand(2, "包不同", 4), "慕容家臣", &["包三哥"]);
         down.2 = HealthStatus::Unconscious;
         let state = render_state(&[cand(1, "风波恶", 1)], &[down], &[], "包不同醒了没有？");
-        assert!(state.contains("包不同（慕容家臣；称呼：包三哥；健康："), "{state}");
+        assert!(
+            state.contains("包不同（慕容家臣；称呼：包三哥；健康："),
+            "{state}"
+        );
         assert!(state.contains("，无法接话，本会话已发言 4 次"), "{state}");
         assert!(!state.contains("风波恶（健康：正常，无法接话"), "{state}");
     }
 
     #[test]
     fn openrouter_and_perplexity_urls() {
-        assert_eq!(decisions_url("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/decisions");
-        assert_eq!(decisions_url("https://api.perplexity.ai/v1/"), "https://api.perplexity.ai/v1/decisions");
-        assert_eq!(decisions_url("http://x/y/decisions"), "http://x/y/decisions");
+        assert_eq!(
+            decisions_url("https://openrouter.ai/api/v1"),
+            "https://openrouter.ai/api/v1/decisions"
+        );
+        assert_eq!(
+            decisions_url("https://api.perplexity.ai/v1/"),
+            "https://api.perplexity.ai/v1/decisions"
+        );
+        assert_eq!(
+            decisions_url("http://x/y/decisions"),
+            "http://x/y/decisions"
+        );
     }
 
     /// 按题名回放固定答案，并记下每次收到的题名。
@@ -841,8 +935,14 @@ mod tests {
 
     fn director(answers: Value) -> (DeciderDirector<Scripted>, Arc<Mutex<Vec<Vec<String>>>>) {
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let backend = Scripted { answers, asked: asked.clone() };
-        (DeciderDirector::new(backend, DeciderTuning::default()), asked)
+        let backend = Scripted {
+            answers,
+            asked: asked.clone(),
+        };
+        (
+            DeciderDirector::new(backend, DeciderTuning::default()),
+            asked,
+        )
     }
 
     #[test]
@@ -879,7 +979,10 @@ mod tests {
                 "probabilities": {"char_00000001": 0.1, "char_00000002": 0.85, "none": 0.05}}
         }));
         let got = d.addressed(&c, &["渔翁: 今天鱼多。".into()], "你昨天打的鱼呢？");
-        assert_eq!(got.iter().map(|id| id.as_str()).collect::<Vec<_>>(), ["char_00000002"]);
+        assert_eq!(
+            got.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+            ["char_00000002"]
+        );
     }
 
     #[test]
@@ -913,7 +1016,12 @@ mod tests {
             position: None,
         };
         d.decide(&c, &[], "走吧", Some(submitter)).unwrap();
-        assert!(!asked.lock().unwrap().last().unwrap().contains(&"need_new_character".to_string()));
+        assert!(!asked
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(&"need_new_character".to_string()));
     }
 
     /// 真实 HTTP 形状：只发 model/state/questions 三个顶层字段，带 Bearer，读 answers。
@@ -934,7 +1042,11 @@ mod tests {
                 if let Some(head_end) = text.find("\r\n\r\n") {
                     let len = text[..head_end]
                         .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
                         .unwrap_or(0);
                     if got.len() >= head_end + 4 + len {
                         break;
@@ -942,7 +1054,13 @@ mod tests {
                 }
             }
             let body = r#"{"answers":{"q":{"type":"noul","noul":0.9}}}"#;
-            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}", body.len(), body).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
             String::from_utf8_lossy(&got).to_string()
         });
         let key = dio_llm::hub::SecretKey::new("tok");
@@ -953,11 +1071,15 @@ mod tests {
             std::time::Duration::from_secs(5),
         )
         .unwrap();
-        let answers = backend.ask("s", &json!({"q": {"type": "noul", "instructions": "?"}})).unwrap();
+        let answers = backend
+            .ask("s", &json!({"q": {"type": "noul", "instructions": "?"}}))
+            .unwrap();
         assert_eq!(noul_of(&answers, "q"), Some(0.9));
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /v1/decisions "));
-        assert!(request.to_ascii_lowercase().contains("authorization: bearer tok"));
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok"));
         let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
         keys.sort();
@@ -970,6 +1092,9 @@ mod tests {
         let (d, _) = director(json!({
             "next_speaker": {"type": "choice", "refusal": "no"},
         }));
-        assert!(matches!(d.decide(&c, &[], "嗯", None), Err(DirectorError::InvalidResponse(_))));
+        assert!(matches!(
+            d.decide(&c, &[], "嗯", None),
+            Err(DirectorError::InvalidResponse(_))
+        ));
     }
 }

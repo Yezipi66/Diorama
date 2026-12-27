@@ -47,9 +47,12 @@ pub fn build_for(
 ) -> SpeechRequest {
     let reading = profile.reading_for(cue, emotion);
     let mut body: Map<String, Value> = reading.extra.clone();
-    let model = reading
-        .model
-        .or_else(|| lane_model.map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned));
+    let model = reading.model.or_else(|| {
+        lane_model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+    });
     match model {
         Some(m) => {
             body.insert("model".into(), Value::String(m));
@@ -67,7 +70,11 @@ pub fn build_for(
     if let Some(i) = reading.instructions {
         body.insert("instructions".into(), Value::String(i));
     }
-    SpeechRequest { body: Value::Object(body), tone: reading.tone, emotion: reading.emotion }
+    SpeechRequest {
+        body: Value::Object(body),
+        tone: reading.tone,
+        emotion: reading.emotion,
+    }
 }
 
 /// 缓存键：接口地址加请求体的 sha256（十六进制）。
@@ -105,14 +112,21 @@ mod tests {
 
     #[test]
     fn no_model_anywhere_sends_no_model() {
-        let p = VoiceProfile { voice: "米迦勒".into(), ..Default::default() };
+        let p = VoiceProfile {
+            voice: "米迦勒".into(),
+            ..Default::default()
+        };
         let r = build(&p, "是。", "", None, "wav");
         assert!(r.body.get("model").is_none());
     }
 
     #[test]
     fn profile_model_overrides_the_lane() {
-        let p = VoiceProfile { voice: "alloy".into(), model: Some("gpt-4o-mini-tts".into()), ..Default::default() };
+        let p = VoiceProfile {
+            voice: "alloy".into(),
+            model: Some("gpt-4o-mini-tts".into()),
+            ..Default::default()
+        };
         let r = build(&p, "嗯。", "", Some("tts-1"), "mp3");
         assert_eq!(r.body["model"], json!("gpt-4o-mini-tts"));
     }
