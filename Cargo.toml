@@ -15,6 +15,7 @@ members = [
     "crates/dio_cli",
     "crates/dio_bg_queue",
     "crates/dio_bg_worker",
+    "crates/dio_ffi",
 ]
 
 [workspace.package]
