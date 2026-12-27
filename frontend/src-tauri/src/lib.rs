@@ -999,6 +999,12 @@ pub struct AppSettings {
     /// 角色回复末尾的「【记】」一栏是否开启（缺键 = 开）。
     #[serde(default = "lane_on")]
     pub note_slot_enabled: bool,
+    /// 删除发言时撤回它带来的变化（缺键 = 开）。
+    #[serde(default = "lane_on")]
+    pub retract_on_delete: bool,
+    /// 撤回时位置也一并撤回（缺键 = 开；只在上一项开着时起作用）。
+    #[serde(default = "lane_on")]
+    pub retract_positions: bool,
     /// 导演接口：`chat`（对话模型）或 `decision`（决策模型）。缺键 = `chat`。
     #[serde(default = "director_api_kind_default")]
     pub director_api_kind: String,
@@ -1204,6 +1210,8 @@ impl Default for AppSettings {
             director_enabled: true,
             as_triggers_reply: false,
             note_slot_enabled: true,
+            retract_on_delete: true,
+            retract_positions: true,
             director_api_kind: director_api_kind_default(),
             director_decide_ratio: director_decide_ratio_default(),
             director_named_threshold: director_named_threshold_default(),
@@ -2180,6 +2188,10 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
         note_slot_enabled: get_env_opt("DIORAMA_NOTE_SLOT")
             .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+        retract_on_delete: !get_env_opt("DIORAMA_RETRACT_ON_DELETE")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("false")),
+        retract_positions: !get_env_opt("DIORAMA_RETRACT_POSITIONS")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("false")),
         director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env("DIORAMA_DIRECTOR_API_KIND"))
             .as_str()
             .to_string(),
@@ -2453,28 +2465,104 @@ fn save_settings(settings: AppSettings) -> Result<(), String> {
 
     // 角色卡生成开关与 thinking 相反：缺键是「开」，所以关掉必须写死
     // `false` —— 删键会让下一次启动又把这个调用提供给模型。
-    collect_env_update(&mut updates,
-        "DIORAMA_CARD_TOOL_ENABLED", Some(if settings.card_tool_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_STATE_ENABLED", Some(if settings.state_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_DIRECTOR_ENABLED", Some(if settings.director_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_AS_TRIGGERS_REPLY", Some(if settings.as_triggers_reply { "true" } else { "false" }));
-    collect_env_update(&mut updates,
-        "DIORAMA_NOTE_SLOT", Some(if settings.note_slot_enabled { "true" } else { "false" }));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_API_KIND",
-        Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_DECIDE_RATIO",
-        Some(&settings.director_decide_ratio.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
-        Some(&settings.director_named_threshold.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
-        Some(&settings.director_new_char_threshold.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
-        Some(&settings.director_new_char_cooldown.to_string()));
-    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_ENDPOINT", Some(&settings.portrait_endpoint));
-    collect_env_update(&mut updates, "DIORAMA_PORTRAIT_WORKFLOW", Some(&settings.portrait_workflow));
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_CARD_TOOL_ENABLED",
+        Some(if settings.card_tool_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_STATE_ENABLED",
+        Some(if settings.state_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_ENABLED",
+        Some(if settings.director_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_AS_TRIGGERS_REPLY",
+        Some(if settings.as_triggers_reply {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_NOTE_SLOT",
+        Some(if settings.note_slot_enabled {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_RETRACT_ON_DELETE",
+        Some(if settings.retract_on_delete {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_RETRACT_POSITIONS",
+        Some(if settings.retract_positions {
+            "true"
+        } else {
+            "false"
+        }),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_API_KIND",
+        Some(dio_app::config::DirectorApiKind::parse(&settings.director_api_kind).as_str()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_DECIDE_RATIO",
+        Some(&settings.director_decide_ratio.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
+        Some(&settings.director_named_threshold.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
+        Some(&settings.director_new_char_threshold.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
+        Some(&settings.director_new_char_cooldown.to_string()),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_ENDPOINT",
+        Some(&settings.portrait_endpoint),
+    );
+    collect_env_update(
+        &mut updates,
+        "DIORAMA_PORTRAIT_WORKFLOW",
+        Some(&settings.portrait_workflow),
+    );
     // 立绘一路的其余三项与其他各路一样整包回传：值由「连接与模型」写入，
     // 这里原样落回，别的分区保存时不会把它们抹掉。
     collect_env_update(&mut updates, "DIORAMA_PORTRAIT_MODEL", Some(&settings.portrait_model));
@@ -9069,10 +9157,18 @@ struct DeleteTurnsDto {
     deleted: usize,
     tail: bool,
     state_restored: bool,
+    retracted: usize,
+    unjournaled: bool,
+    retract_enabled: bool,
     deferred_cleared: bool,
 }
 
-/// 多选「删除」：连续到末尾的删除回滚状态快照，跳跃式只删消息。
+/// 删除 / 重生成时撤不撤状态：读 `env.conf`（与设置页同一份），缺键按开。
+fn retract_on_delete_setting() -> dio_app::chat::RetractOnDelete {
+    dio_app::chat::RetractOnDelete::from_entries(dio_app::config::EnvConf::load().entries())
+}
+
+/// 多选「删除」：按流水账撤回这些发言带来的变化（高级设置可关），旧发言退回快照。
 #[tauri::command]
 fn delete_turns(
     state: tauri::State<'_, AppState>,
@@ -9084,11 +9180,15 @@ fn delete_turns(
     for id in &turn_ids {
         dio_app::reply_rewrite::assert_in_session(&repo, id, &session)?;
     }
-    let report = dio_app::chat::delete_turns(&mut repo, &turn_ids)?;
+    let retract = retract_on_delete_setting();
+    let report = dio_app::chat::delete_turns_with(&mut repo, &turn_ids, retract)?;
     Ok(DeleteTurnsDto {
         deleted: report.deleted,
         tail: report.tail,
         state_restored: report.state_restored,
+        retracted: report.retracted,
+        unjournaled: report.unjournaled,
+        retract_enabled: retract.enabled,
         deferred_cleared: report.deferred_cleared,
     })
 }
@@ -9752,7 +9852,7 @@ fn regenerate_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result
     let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {e}"))?;
-    dio_app::chat::regenerate_turn(&mut repo, &turn_id)
+    dio_app::chat::regenerate_turn_with(&mut repo, &turn_id, retract_on_delete_setting())
         .map_err(|e| format!("Failed to regenerate turn: {e}"))
 }
 
@@ -9778,7 +9878,7 @@ fn delete_turn(state: tauri::State<'_, AppState>, turn_id: String) -> Result<(),
     let config = config_guard.as_ref().ok_or(NO_ACTIVE_SESSION)?;
     let mut repo = dio_store::sqlite::SqliteCharacterMemoryRepository::open(&config.store)
         .map_err(|e| format!("Failed to open store: {e}"))?;
-    dio_app::chat::delete_turn(&mut repo, &turn_id)
+    dio_app::chat::delete_turn_with(&mut repo, &turn_id, retract_on_delete_setting())
         .map_err(|e| format!("Failed to delete turn: {e}"))
 }
 

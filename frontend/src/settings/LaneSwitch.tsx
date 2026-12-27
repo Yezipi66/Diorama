@@ -17,9 +17,18 @@ export function LaneSwitch({
   onSaved,
   label,
   defaultOn = true,
+  disabled = false,
+  effect = "下次开始对话起生效。",
 }: {
   settings: AppSettingsDto;
-  field: "state_enabled" | "director_enabled" | "as_triggers_reply" | "tts_autoplay" | "note_slot_enabled";
+  field:
+    | "state_enabled"
+    | "director_enabled"
+    | "as_triggers_reply"
+    | "tts_autoplay"
+    | "note_slot_enabled"
+    | "retract_on_delete"
+    | "retract_positions";
   title: string;
   description: string;
   onSaved: () => void;
@@ -27,6 +36,10 @@ export function LaneSwitch({
   label?: string;
   /** 缺键时算开还是关；一路模型的启用开关缺键为开。 */
   defaultOn?: boolean;
+  /** 不可用（例如上一级开关关着）。 */
+  disabled?: boolean;
+  /** 保存成功提示的后半句；缺省为「下次开始对话起生效。」 */
+  effect?: string;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,10 +52,10 @@ export function LaneSwitch({
       await saveSettings({ ...settings, [field]: next });
       toast.success(
         label
-          ? `${next ? "已开启" : "已关闭"}「${label}」。下次开始对话起生效。`
+          ? `${next ? "已开启" : "已关闭"}「${label}」。${effect}`
           : next
-            ? `已启用${title}。下次开始对话起生效。`
-            : `已停用${title}。下次开始对话起生效。`,
+            ? `已启用${title}。${effect}`
+            : `已停用${title}。${effect}`,
       );
       onSaved();
     } catch (e) {
@@ -54,13 +67,20 @@ export function LaneSwitch({
 
   return (
     <div className="grid gap-1.5">
-      <label className="flex items-start gap-2.5 rounded-md border p-3">
+      <label
+        className={
+          disabled
+            ? "flex items-start gap-2.5 rounded-md border p-3 opacity-60"
+            : "flex items-start gap-2.5 rounded-md border p-3"
+        }
+        aria-disabled={disabled || undefined}
+      >
         <input
           type="checkbox"
           data-testid={`field-${field.replace(/_/g, "-")}`}
           className="mt-0.5 size-4 shrink-0"
           checked={checked}
-          disabled={saving}
+          disabled={saving || disabled}
           onChange={(event) => void toggle(event.target.checked)}
         />
         <span className="min-w-0">

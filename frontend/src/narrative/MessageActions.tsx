@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ListChecks, Pencil, Square, Volume2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, ListChecks, Pencil, Square, Undo2, Volume2 } from "lucide-react";
 
 /**
  * 长按一条消息之后的东西：菜单、版本切换、多选勾。
@@ -89,6 +89,8 @@ export interface MessageMenuProps {
   /** 编辑：手改文字，角色的话还能让模型重写（同一个面板，作者 2026-12-12）。 */
   onEdit: () => void;
   onSelect: () => void;
+  /** 撤回到此句：删除其后的全部发言（二次确认）；没有就不显示（其后没有发言、或正在生成）。 */
+  onRewind?: () => void;
   /** 朗读这一句；没有就不显示这一项（语音一路没接、或不是角色台词）。 */
   onSpeak?: () => void;
   /** 这一句正在读：菜单项变成「停止朗读」。 */
@@ -103,6 +105,7 @@ export function MessageMenu({
   onCopy,
   onEdit,
   onSelect,
+  onRewind,
   onSpeak,
   speaking = false,
   onClose,
@@ -119,7 +122,7 @@ export function MessageMenu({
   }, [onClose]);
 
   const width = 168;
-  const height = (onSpeak ? 4 : 3) * 44 + 8;
+  const height = (3 + (onSpeak ? 1 : 0) + (onRewind ? 1 : 0)) * 44 + 8;
   const left = Math.max(8, Math.min(point.x, window.innerWidth - width - 8));
   const top = Math.max(8, Math.min(point.y, window.innerHeight - height - 8));
 
@@ -160,6 +163,7 @@ export function MessageMenu({
         {item("复制", <Copy className="h-4 w-4" />, onCopy)}
         {item("编辑", <Pencil className="h-4 w-4" />, onEdit, !canEdit)}
         {item("多选", <ListChecks className="h-4 w-4" />, onSelect)}
+        {onRewind ? item("撤回到此句", <Undo2 className="h-4 w-4" />, onRewind) : null}
         {onSpeak
           ? item(
               speaking ? "停止朗读" : "朗读",

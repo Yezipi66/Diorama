@@ -577,8 +577,14 @@ export interface DeleteTurnsReportDto {
   deleted: number;
   /** 删除区段连续到最后一条、中间没有跳过。 */
   tail: boolean;
-  /** 状态回到了删除区段第一条之前的快照。 */
+  /** 角色状态因为删除变了（按记录撤回，或旧发言退回快照）。 */
   state_restored: boolean;
+  /** 按记录重算后真的变了的项数。 */
+  retracted?: number;
+  /** 所删发言没有变化记录（撤回功能启用之前的旧发言，或本来就没改过状态）。 */
+  unjournaled?: boolean;
+  /** 删除时撤回是否开着。 */
+  retract_enabled?: boolean;
   /** 撤掉了这一轮重跑留下的待定稿结算。 */
   deferred_cleared: boolean;
 }
@@ -1343,6 +1349,10 @@ export interface AppSettingsDto {
   as_triggers_reply?: boolean;
   /** 角色回复末尾的「【记】」一栏（记下带走的事、看法与心情）。缺省视为开。 */
   note_slot_enabled?: boolean;
+  /** 删除发言时撤回发言带来的状态变化。缺省视为开。 */
+  retract_on_delete?: boolean;
+  /** 撤回时位置也一并撤回；只在上一项开着时起作用。缺省视为开。 */
+  retract_positions?: boolean;
   /** 导演接口：`chat` 对话模型 / `decision` 决策模型。 */
   director_api_kind?: string;
   /** 决策模型：第一名对第二名的概率倍数门槛。 */
