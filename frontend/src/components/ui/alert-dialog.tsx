@@ -46,14 +46,18 @@ function AlertDialogOverlay({
 
 function AlertDialogContent({
   className,
+  overlayClassName,
   ...props
-}: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
+}: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
+  /** 叠在别的自绘弹层（z-[1500] 之类）之上时，遮罩也要跟着抬高。 */
+  overlayClassName?: string
+}) {
   // 确认框也是「盖住当前页面的一层」，返回键先关它（等同于点「取消」）。
   useBackGuard(dispatchEscape)
 
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay className={overlayClassName} />
       <AlertDialogPrimitive.Content
         data-slot="alert-dialog-content"
         className={cn(

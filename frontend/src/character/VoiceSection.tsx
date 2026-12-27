@@ -24,6 +24,7 @@ import {
   type ToneVariantDto,
   type VoiceProfileDto,
 } from "../api";
+import { useConfirm } from "../components/useConfirm";
 
 interface ToneDraft {
   name: string;
@@ -184,6 +185,9 @@ export function VoiceSection({ characterId }: { characterId: string }) {
   const [allEmotions, setAllEmotions] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  //  默认收起：语音是可选的一块，展开后字段很多，不该占满角色状态页（2026-12-26）。
+  const [open, setOpen] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
 
   useEffect(() => {
     let cancelled = false;
@@ -219,6 +223,21 @@ export function VoiceSection({ characterId }: { characterId: string }) {
     }));
   const setTone = (i: number, patch: Partial<ToneDraft>) =>
     setDraft((d) => ({ ...d, tones: d.tones.map((t, j) => (j === i ? { ...t, ...patch } : t)) }));
+
+  const emotionCount = Object.entries(draft.emotions).filter(([l, r]) => l !== "neutral" && r.voice.trim()).length;
+  const askRemoveTone = async (i: number) => {
+    const t = draft.tones[i];
+    const filled = t && (t.name || t.keywords || t.voice || t.speed || t.instructions).trim();
+    if (filled) {
+      const ok = await confirm({
+        title: `移除语气「${t.name || t.keywords || "未命名"}」`,
+        detail: "从草稿里移除，点「保存声音」后生效。",
+        action: "移除",
+      });
+      if (!ok) return;
+    }
+    set("tones", draft.tones.filter((_, j) => j !== i));
+  };
 
   const save = async () => {
     const built = fromDraft(draft);
@@ -280,19 +299,46 @@ export function VoiceSection({ characterId }: { characterId: string }) {
     </div>
   );
 
+  const summary = saved.voice.trim()
+    ? `声音：${saved.voice.trim()}${saved.tones.length > 0 ? `，语气变体 ${saved.tones.length} 个` : ""}`
+    : "未设置，角色不朗读";
+  const header = (
+    <button
+      type="button"
+      className="cm-panel flex w-full items-center gap-2 px-3.5 py-2.5 text-left"
+      aria-expanded={open}
+      onClick={() => setOpen((v) => !v)}
+    >
+      <Volume2 className="size-4 shrink-0 text-subtle-foreground" />
+      <span className="min-w-0 flex-1 truncate text-xs text-foreground">{summary}</span>
+      <span className="shrink-0 text-caption text-muted-foreground">{open ? "收起" : dirty ? "有未保存的改动" : "展开设置"}</span>
+    </button>
+  );
+  if (!open) {
+    return (
+      <div data-slot="voice-section">
+        {loadError ? <p className="mb-2 text-xs text-destructive">读取声音设置失败：{loadError}</p> : null}
+        {header}
+      </div>
+    );
+  }
+
   return (
     <div data-slot="voice-section">
+      {confirmDialog}
       {loadError ? <p className="mb-2 text-xs text-destructive">读取声音设置失败：{loadError}</p> : null}
+      {header}
+      <div className="mt-2" />
       <div className="cm-panel is-editing">
         {field(
           "声音",
           <input
             className="cm-input px-2 py-1 text-body"
             value={draft.voice}
-            placeholder="例如 米迦勒/平静，或 alloy"
+            placeholder="例如 alloy"
             onChange={(e) => set("voice", e.target.value)}
           />,
-          "发给语音服务的 voice。Aurivox 填「音色」或「音色/配方」。留空表示不朗读。",
+          "语音服务里的声音名，原样作为请求的 voice 发出。留空表示不朗读。",
         )}
         {field(
           "模型",
@@ -313,6 +359,11 @@ export function VoiceSection({ characterId }: { characterId: string }) {
             onChange={(e) => set("speed", e.target.value)}
           />,
         )}
+      </div>
+
+      <details className="mt-2">
+        <summary className="cursor-pointer text-caption text-muted-foreground">更多参数（读法说明、括号语气、透传参数）</summary>
+        <div className="cm-panel is-editing mt-2">
         {field(
           "读法说明",
           <textarea
@@ -346,10 +397,14 @@ export function VoiceSection({ characterId }: { characterId: string }) {
           />,
           "原样并进请求体的 JSON 对象，用于服务自带的扩展字段。",
         )}
-      </div>
+        </div>
+      </details>
 
-      <div className="mt-3 mb-2 flex items-center justify-between">
-        <span className="text-micro font-semibold tracking-wider text-subtle-foreground">语气变体</span>
+      <details className="mt-2">
+        <summary className="cursor-pointer text-caption text-muted-foreground">
+          语气变体{draft.tones.length > 0 ? `（${draft.tones.length} 个）` : ""}
+        </summary>
+      <div className="mt-2 mb-2 flex items-center justify-end">
         <button
           type="button"
           className="cm-btn inline-flex items-center gap-1 px-2.5 py-1 text-caption"
@@ -362,19 +417,21 @@ export function VoiceSection({ characterId }: { characterId: string }) {
       </div>
       {draft.tones.length === 0 ? (
         <p className="cm-hint">
-          台词前的括号里出现关键词（「冷笑」「声音很轻」）时换一种读法，例如换成同一角色的另一个配方。排在前面的语气先生效。
+          台词前的括号里出现关键词（「冷笑」「声音很轻」）时换一种读法，例如换成另一个声音。排在前面的语气先生效。
         </p>
       ) : (
         <div className="flex flex-col gap-2">
           {draft.tones.map((t, i) => (
             <div key={i} className="cm-panel is-editing">
               <div className="cm-row gap-2">
+                <span className="w-10 shrink-0 text-caption text-muted-foreground">名称</span>
                 <input
                   className="cm-input w-24 px-2 py-1 text-body"
                   value={t.name}
                   placeholder="名称"
                   onChange={(e) => setTone(i, { name: e.target.value })}
                 />
+                <span className="shrink-0 text-caption text-muted-foreground">关键词</span>
                 <input
                   className="cm-input min-w-0 flex-1 px-2 py-1 text-body"
                   value={t.keywords}
@@ -385,12 +442,13 @@ export function VoiceSection({ characterId }: { characterId: string }) {
                   type="button"
                   className="cm-btn cm-btn-danger shrink-0 p-1.5"
                   aria-label="移除语气"
-                  onClick={() => set("tones", draft.tones.filter((_, j) => j !== i))}
+                  onClick={() => void askRemoveTone(i)}
                 >
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
               <div className="cm-row gap-2">
+                <span className="w-10 shrink-0 text-caption text-muted-foreground">声音</span>
                 <input
                   className="cm-input min-w-0 flex-1 px-2 py-1 text-body"
                   value={t.voice}
@@ -405,7 +463,8 @@ export function VoiceSection({ characterId }: { characterId: string }) {
                   onChange={(e) => setTone(i, { speed: e.target.value })}
                 />
               </div>
-              <div className="cm-row">
+              <div className="cm-row gap-2">
+                <span className="w-10 shrink-0 text-caption text-muted-foreground">读法</span>
                 <input
                   className="cm-input min-w-0 flex-1 px-2 py-1 text-body"
                   value={t.instructions}
@@ -418,20 +477,25 @@ export function VoiceSection({ characterId }: { characterId: string }) {
         </div>
       )}
 
-      <div className="mt-3 mb-2 flex items-center justify-between">
-        <span className="text-micro font-semibold tracking-wider text-subtle-foreground">情绪</span>
+      </details>
+
+      <details className="mt-2">
+        <summary className="cursor-pointer text-caption text-muted-foreground">
+          情绪对应的声音{emotionCount > 0 ? `（已配 ${emotionCount} 种）` : ""}
+        </summary>
+      <div className="mt-2 mb-2 flex items-center justify-end">
         <button
           type="button"
           className="cm-btn inline-flex items-center gap-1 px-2.5 py-1 text-caption"
           disabled={draft.voice.trim().indexOf("/") <= 0}
-          title="默认声音写成「角色/配方」时可用"
+          title="默认声音写成「前缀/名称」时可用：空行补成「前缀/情绪标签」"
           onClick={() => setDraft((d) => fillEmotionsByLabel(d, shownEmotions))}
         >
           按标签名填
         </button>
       </div>
       <p className="cm-hint mb-2">
-        角色报的情绪对应的声音，例如同一角色的另一个配方。空着的行用默认声音；台词前括号命中语气变体时，以语气变体为准。
+        角色当前情绪对应的声音。空着的行用默认声音；台词前括号命中语气变体时，以语气变体为准。
       </p>
       <div className="cm-panel is-editing">
         {shownEmotions.map((label) => {
@@ -465,6 +529,7 @@ export function VoiceSection({ characterId }: { characterId: string }) {
       >
         {allEmotions ? "只看常用情绪" : `全部情绪（${STANDARD_EXPRESSIONS.length} 种）`}
       </button>
+      </details>
 
       <div className="mt-3 cm-panel is-editing">
         <div className="cm-row gap-2">

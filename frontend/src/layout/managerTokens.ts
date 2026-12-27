@@ -164,8 +164,11 @@ export const MANAGER_TOKENS_CSS = `
 }
 .cm-btn-accent:hover:not(:disabled) { filter: brightness(1.08); }
 .cm-btn:disabled, .cm-btn-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 不可点的强调按钮：去掉底色、改虚线框。原先灰底白字，和可点的按钮只差一点
+   亮度，手机上看起来能点、点了没反应（2026-12-26 真机：「保存内在」「添加」）。 */
 .cm-btn-accent:disabled {
-  background: var(--accent);
+  background: transparent;
+  border: 1px dashed var(--border);
   color: var(--subtle-foreground);
   cursor: not-allowed;
 }

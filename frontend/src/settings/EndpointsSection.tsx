@@ -21,6 +21,7 @@ import {
   newCallId,
 } from "../api";
 import { WaitDialog } from "../components/wait/WaitDialog";
+import { useConfirm } from "../components/useConfirm";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 
 /**
@@ -826,6 +827,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
     }
   };
 
+  const [confirm, confirmDialog] = useConfirm();
+
   // 端点清单：打开这一页时读一次。后端在清单为空时会把五路地址收成端点，
   // 所以第一次进来看到的是现有配置，而不是一张白纸。
   useEffect(() => {
@@ -906,6 +909,22 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
       },
     ]);
     setDirty(true);
+  };
+
+  /** 删除前先确认，并说清楚哪几路会因此回到「不使用」。 */
+  const askRemoveCard = async (index: number) => {
+    const card = (cards ?? [])[index];
+    if (!card) return;
+    const name = card.name || card.base_url || "未命名端点";
+    const bound = lanes ? LANES.filter((lane) => lanes[lane.id].endpointId === card.id).map((lane) => lane.label) : [];
+    const ok = await confirm({
+      title: `删除端点「${name}」`,
+      detail:
+        bound.length > 0
+          ? `${bound.join("、")}正在用该端点，删除后上述各路回到「不使用」。保存后生效，地址与密钥一并清除。`
+          : "删除后该端点的地址与密钥一并清除，保存后生效。",
+    });
+    if (ok) removeCard(index);
   };
 
   const removeCard = (index: number) => {
@@ -1079,6 +1098,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
   return (
     <section data-slot="settings-connections" className="space-y-5">
       <WaitDialog open={probeCall !== null} label="正在获取模型列表" onCancel={cancelProbe} />
+      {confirmDialog}
       <div className="flex items-start justify-between gap-3">
         <h3 className="text-sm font-medium">端点</h3>
         <Button type="button" size="sm" variant="outline" onClick={addCard}>
@@ -1257,7 +1277,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         type="button"
                         size="sm"
                         variant="ghost"
-                        onClick={() => removeCard(index)}
+                        onClick={() => void askRemoveCard(index)}
                       >
                         删除端点
                       </Button>
