@@ -426,6 +426,7 @@ dependencies = [
  "dio_lorebook",
  "dio_retrieval",
  "dio_store",
+ "dio_tts",
  "rand 0.8.7",
  "reqwest",
  "rusqlite",
@@ -532,6 +533,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "dio_tts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
