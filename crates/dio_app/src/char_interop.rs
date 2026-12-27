@@ -74,7 +74,12 @@ pub struct ImportAsset {
 #[non_exhaustive]
 pub enum CharInteropError {
     /// A size cap was hit; `what` names the part, `limit` the cap in bytes.
-    TooLarge { what: &'static str, limit: u64 },
+    TooLarge {
+        /// Which part was too large.
+        what: &'static str,
+        /// The cap, in bytes.
+        limit: u64,
+    },
     /// Not a card format this importer knows.
     InvalidFormat(String),
     /// An embedded base64 chunk did not decode.
