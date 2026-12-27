@@ -933,7 +933,9 @@ mod tests {
         }
     }
 
-    fn director(answers: Value) -> (DeciderDirector<Scripted>, Arc<Mutex<Vec<Vec<String>>>>) {
+    type Asked = Arc<Mutex<Vec<Vec<String>>>>;
+
+    fn director(answers: Value) -> (DeciderDirector<Scripted>, Asked) {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let backend = Scripted {
             answers,

@@ -99,7 +99,7 @@ const LIST_SEPARATOR: &str = "; ";
 #[must_use]
 pub fn split_aliases(value: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for part in value.split(|c| matches!(c, ';' | '；' | '、' | ',' | '，' | '\n')) {
+    for part in value.split([';', '；', '、', ',', '，', '\n']) {
         let part = part.trim();
         if !part.is_empty() && !out.iter().any(|seen| seen == part) {
             out.push(part.to_string());

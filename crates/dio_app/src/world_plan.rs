@@ -742,7 +742,7 @@ impl<'de> Deserialize<'de> for KeysField {
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect(),
             Value::String(s) => s
-                .split(|c| matches!(c, ',' | '，' | '、' | '\n' | ';' | '；'))
+                .split([',', '，', '、', '\n', ';', '；'])
                 .map(str::to_owned)
                 .collect(),
             _ => Vec::new(),
@@ -915,7 +915,7 @@ fn truncate_plain(text: &str, max_chars: usize) -> String {
 /// 截到四层；空段丢掉；全空返回 None。
 pub fn normalize_path(raw: &str) -> Option<String> {
     let parts: Vec<&str> = raw
-        .split(|c| matches!(c, '/' | ':' | '：' | '>' | '＞'))
+        .split(['/', ':', '：', '>', '＞'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .take(MAX_SCENE_DEPTH)

@@ -22,7 +22,7 @@ fn real_card_walks_the_whole_import_chain() {
     else {
         panic!("设置 DIORAMA_IMPORT_TEST_CARD 指向一张真实酒馆卡");
     };
-    let endpoint = std::env::var("DIORAMA_CARD_ENDPOINT").expect("卡通道端点未配置");
+    let _endpoint = std::env::var("DIORAMA_CARD_ENDPOINT").expect("卡通道端点未配置");
     assert!(
         std::env::var("DIORAMA_CARD_API_KEY").is_ok() || std::env::var("DIORAMA_CARD_KEY").is_ok(),
         "卡通道 API key 未配置"

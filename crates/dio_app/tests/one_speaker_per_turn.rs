@@ -286,6 +286,7 @@ fn play_economy(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // 测试夹具：每个参数都是一个被验的维度
 fn play_with_model<M: dio_llm::ChatModel>(
     f: &Fixture,
     model: &M,

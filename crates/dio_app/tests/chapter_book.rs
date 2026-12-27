@@ -153,7 +153,13 @@ fn a_confirmed_per_perspective_item_updates_its_target_and_links_the_source() {
         )
         .unwrap();
     let chapter = repo
-        .create_chapter(&session, ChapterLevel::Chapter, "", "章", &[a.clone()])
+        .create_chapter(
+            &session,
+            ChapterLevel::Chapter,
+            "",
+            "章",
+            std::slice::from_ref(&a),
+        )
         .unwrap();
     let hero = CharacterId::new(HERO);
 

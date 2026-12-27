@@ -1428,7 +1428,7 @@ where
                     Ok(backend) => {
                         let mut director = crate::director_decider::DeciderDirector::new(
                             backend,
-                            crate::director_decider::DeciderTuning::from_settings(&settings),
+                            crate::director_decider::DeciderTuning::from_settings(settings),
                         );
                         //  选角层走角色卡那一路：判定要新人后，先由它写清来者是谁。
                         //  角色卡一路没配就不接（反正也车不了卡）。
@@ -6352,7 +6352,7 @@ where
             // model answers, so nothing at this point in the loop knows the turn
             // id yet — and minting one here instead would invent a turn that
             // never happened in the transcript.
-            let mut pending_attributions: Vec<RetrievalAttribution> = Vec::new();
+            let pending_attributions: Vec<RetrievalAttribution>;
             let mut render = match embedding {
                 Ok(e5) => {
                     let alpha_outcome =
@@ -9023,9 +9023,8 @@ pub const DELETED_MARKER: &str = "deleted";
 /// Cancellation handles for model calls currently streaming. Tauri's cancel
 /// command flips these flags; the HTTP reader polls between chunks and drops
 /// the response, which actually closes the connection.
-static ACTIVE_STREAMS: std::sync::OnceLock<
-    std::sync::Mutex<Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>>,
-> = std::sync::OnceLock::new();
+type ActiveStreams = std::sync::Mutex<Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>>;
+static ACTIVE_STREAMS: std::sync::OnceLock<ActiveStreams> = std::sync::OnceLock::new();
 static NEXT_STREAM_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 struct ActiveStreamGuard(u64);
 impl Drop for ActiveStreamGuard {

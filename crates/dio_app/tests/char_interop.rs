@@ -450,7 +450,7 @@ fn dto_from_raw_json_carries_companions_for_the_refinement_stage() {
 #[test]
 fn home_block_takes_priority_over_ccv3_and_chara() {
     // 导出 → 再导入往返：自家块存在时读自家块（无损），没有时按 ccv3 > chara。
-    let home = serde_json::json!({
+    let _home = serde_json::json!({
         "spec_version": "v2",
         "core": { "name": "自家卡", "species": "人", "core_identity": "无损往返" }
     });
@@ -498,7 +498,6 @@ fn ccv3_wins_over_chara_when_no_home_block() {
 }
 
 fn base64_of(bytes: &[u8]) -> String {
-    use std::io::Write;
     let mut b64 = String::new();
     let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in bytes.chunks(3) {

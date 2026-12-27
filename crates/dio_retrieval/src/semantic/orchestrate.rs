@@ -441,6 +441,7 @@ mod score_policy_tests {
         // Scores measured against the real bge-small-zh model (see
         // tests/bge_latency_probe.rs). Under the historical e5 policy these
         // were ALL rejected after squaring — a silent retrieval failure.
+        #[allow(clippy::approx_constant)] // 实测分数，恰好接近 π/4
         let correct = [0.7853f32, 0.6586, 0.6836];
         for s in correct {
             assert!(

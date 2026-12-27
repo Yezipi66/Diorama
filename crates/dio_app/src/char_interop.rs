@@ -94,7 +94,7 @@ pub fn import_character_file(
     user_name: &str,
 ) -> Result<CharacterImportDto, CharInteropError> {
     let path = path.as_ref();
-    let mut file = std::fs::File::open(path).map_err(|e| {
+    let file = std::fs::File::open(path).map_err(|e| {
         CharInteropError::InvalidFormat(format!("cannot open {}: {e}", path.display()))
     })?;
     let size = file
@@ -503,7 +503,7 @@ fn read_archive_entry<R: Read + Seek>(
     name: &str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, CharInteropError> {
-    let mut entry = match archive.by_name(name) {
+    let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(CharInteropError::Archive(e.to_string())),

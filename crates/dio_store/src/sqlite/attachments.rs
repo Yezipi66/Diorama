@@ -153,9 +153,7 @@ impl SqliteCharacterMemoryRepository {
         }
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         // 参数上限是 32766；一次组装的发言数远低于这个数，直接展开即可。
-        let placeholders = std::iter::repeat_n("?", turns.len())
-            .collect::<Vec<_>>()
-            .join(",");
+        let placeholders = vec!["?"; turns.len()].join(",");
         let sql = format!(
             "SELECT turn, ordinal, path, sha256, media_type, width, height \
              FROM turn_attachments WHERE turn IN ({placeholders}) ORDER BY turn, ordinal"

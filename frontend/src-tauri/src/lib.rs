@@ -1398,19 +1398,19 @@ fn save_keys_to(path: &std::path::Path, keys: &KeysToml) -> Result<(), String> {
 // 写的一侧还在这里（哪个框对应哪个名字、掩码怎么解，是界面的事），但它调
 // `EnvConf::path()` 拿落点 —— 读它和写它的两处**必须**给出同一个路径。
 
-/// 这一场对话要用的全部配置，作为**数据**。
-///
-/// 优先级：`<config root>/env.conf` 先、进程环境垫底、出厂默认最后。规则本身
-/// 住在 `Settings::from_lookup`，取值的顺序住在 `EnvConf::value`，这里一行都不
-/// 重写。
-///
-/// # 密钥不走这条路
-///
-/// `Settings` 没有密钥字段（引擎用的是 `ChainKeyStore::standard()`，它自己按
-/// 同一条解析去读 `keys.toml` —— 那个路径与本文件的 [`keys_path`] 是同一个）。
-/// 把它们塞进一个 derive 了 `Debug` 的东西里是红线（#11：明文密钥不能有 Debug
-/// 形态），而 `Settings` 与 `ChatSessionRequest` 都 derive 了 `Debug`。原来
-/// `build_env()` 那四条 `DIORAMA_KEY_*` 在这里根本没人读，随清单一起删掉。
+// 这一场对话要用的全部配置，作为**数据**。
+//
+// 优先级：`<config root>/env.conf` 先、进程环境垫底、出厂默认最后。规则本身
+// 住在 `Settings::from_lookup`，取值的顺序住在 `EnvConf::value`，这里一行都不
+// 重写。
+//
+// # 密钥不走这条路
+//
+// `Settings` 没有密钥字段（引擎用的是 `ChainKeyStore::standard()`，它自己按
+// 同一条解析去读 `keys.toml` —— 那个路径与本文件的 [`keys_path`] 是同一个）。
+// 把它们塞进一个 derive 了 `Debug` 的东西里是红线（#11：明文密钥不能有 Debug
+// 形态），而 `Settings` 与 `ChatSessionRequest` 都 derive 了 `Debug`。原来
+// `build_env()` 那四条 `DIORAMA_KEY_*` 在这里根本没人读，随清单一起删掉。
 // ── 可取消的长调用 ──────────────────────────────────────────────────────────
 //
 // 模型调用走阻塞 HTTP，线程里的请求没有办法中途掐断；「取消」做的是：前端立刻
@@ -1950,7 +1950,7 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
             .unwrap_or(dio_app::config::DEFAULT_REPLY_CANDIDATES),
         // 缺键 = 开；只有精确的 `false` 才关（同 `card_tool_enabled` 的读法）。
         reply_autogen: get_env_opt("DIORAMA_REPLY_AUTOGEN")
-            .map_or(true, |v| !v.eq_ignore_ascii_case("false")),
+            .is_none_or(|v| !v.eq_ignore_ascii_case("false")),
         // 缺键 = 用户轮；只认 `character` 这一个例外，其余一律按默认。
         image_replay_mode: match get_env("DIORAMA_IMAGE_REPLAY_MODE")
             .to_ascii_lowercase()
@@ -1966,16 +1966,16 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         // 缺键 = 开，只有精确的 `true`（不分大小写）才开；与 `config.rs` 一致。
         // 不能用 `get_env`：它把缺键也变成空串，会把默认开读成关。
         card_tool_enabled: get_env_opt("DIORAMA_CARD_TOOL_ENABLED")
-            .map_or(true, |v| v.eq_ignore_ascii_case("true")),
+            .is_none_or(|v| v.eq_ignore_ascii_case("true")),
         // 缺键 = 开；只有精确的 `false` 才关（与 `config.rs` 同一读法）。
         state_enabled: get_env_opt("DIORAMA_STATE_ENABLED")
-            .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false")),
         director_enabled: get_env_opt("DIORAMA_DIRECTOR_ENABLED")
-            .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false")),
         as_triggers_reply: get_env_opt("DIORAMA_AS_TRIGGERS_REPLY")
-            .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
         note_slot_enabled: get_env_opt("DIORAMA_NOTE_SLOT")
-            .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false")),
         director_api_kind: dio_app::config::DirectorApiKind::parse(&get_env(
             "DIORAMA_DIRECTOR_API_KIND",
         ))
@@ -2006,7 +2006,7 @@ fn settings_from(keys: KeysToml, env_vars: Vec<(String, String)>) -> AppSettings
         tts_timeout_secs: parse_u64(&get_env("DIORAMA_TTS_TIMEOUT_SECS")),
         tts_format: get_env("DIORAMA_TTS_FORMAT"),
         tts_autoplay: get_env_opt("DIORAMA_TTS_AUTOPLAY")
-            .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
         portrait_kind,
         portrait_api_key: masked_key(keys.portrait.as_deref()),
         portrait_key_set: portrait_set,
@@ -5840,7 +5840,7 @@ async fn open_char_folder_dialog(app: tauri::AppHandle) -> Option<String> {
         app.dialog().file().pick_folder(move |path| {
             let _ = tx.send(path);
         });
-        return rx.await.ok().flatten().map(|p| p.to_string());
+        rx.await.ok().flatten().map(|p| p.to_string())
     }
     #[cfg(not(desktop))]
     {
@@ -9738,11 +9738,7 @@ fn has_active_state_jobs(state: &AppState) -> Result<bool, String> {
     let has_active_lt = lt_jobs.iter().any(|j| {
         j.status == dio_bg_queue::JobStatus::Pending || j.status == dio_bg_queue::JobStatus::Running
     });
-    if has_active_lt {
-        return Ok(true);
-    }
-
-    Ok(false)
+    Ok(has_active_lt)
 }
 
 /// Update a character's position (realm/zone/scene).
@@ -10366,6 +10362,7 @@ async fn plan_world(
 /// 角色提的请求先落成草稿；用户点「生成」时才走到这里。作者自己点生成走的是
 /// `request_card_generation`（直接生成），不经过草稿。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri 命令：参数即前端传来的字段
 async fn fill_card_draft(
     state: tauri::State<'_, AppState>,
     cards_dir: String,
@@ -10502,6 +10499,7 @@ fn restore_card_draft(cards_dir: String, draft_id: String) -> Result<(), String>
 
 /// Approve one staged proposal into the card library; returns the new id.
 /// Shared by `approve_card_proposal` and `approve_and_join`.
+#[allow(clippy::too_many_arguments)] // Tauri 命令：参数即前端传来的字段
 fn approve_staged_proposal(
     state: &AppState,
     cards_dir: &str,
@@ -10637,6 +10635,7 @@ fn resume_after_proposal(
 
 /// Approve a staged proposal; returns the new character id.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri 命令：参数即前端传来的字段
 fn approve_card_proposal(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -11451,7 +11450,7 @@ fn delete_semantic_model() -> Result<(), String> {
         (BGE_SMALL_ZH_MODEL_ENV, &model_dir),
         (ONNXRUNTIME_DYLIB_ENV, &runtime_dir),
     ] {
-        if let Some(value) = std::env::var(key).ok() {
+        if let Ok(value) = std::env::var(key) {
             if Path::new(&value).starts_with(dir) {
                 std::env::remove_var(key);
             }

@@ -22,7 +22,7 @@ fn push(
 
 fn open() -> (tempfile::TempDir, SqliteCharacterMemoryRepository) {
     let dir = tempfile::tempdir().unwrap();
-    let repo = SqliteCharacterMemoryRepository::open(&dir.path().join("store.db")).unwrap();
+    let repo = SqliteCharacterMemoryRepository::open(dir.path().join("store.db")).unwrap();
     (dir, repo)
 }
 

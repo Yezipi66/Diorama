@@ -1974,10 +1974,7 @@ fn v35_objects_present(conn: &Connection) -> Result<bool, StoreError> {
             |row| row.get(0),
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-    if has_clusters > 0 && count("idx_clusters_open")? == 0 {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(!(has_clusters > 0 && count("idx_clusters_open")? == 0))
 }
 
 /// The objects v33 promises, checked by the fast path.
@@ -2018,10 +2015,7 @@ fn v33_objects_present(conn: &Connection) -> Result<bool, StoreError> {
             |row| row.get(0),
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-    if opened_by == 0 {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(opened_by != 0)
 }
 
 /// The objects v32 promises, checked by the fast path.

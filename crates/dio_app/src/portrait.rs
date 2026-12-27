@@ -611,7 +611,7 @@ fn substitute_embedded(value: &mut Value, replacements: &[(&str, Value)]) {
 pub(crate) fn looks_like_image(bytes: &[u8]) -> bool {
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G'];
     const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF];
-    const WEBP: &[u8] = &[b'R', b'I', b'F', b'F'];
+    const WEBP: &[u8] = b"RIFF";
     bytes.starts_with(PNG)
         || bytes.starts_with(JPEG)
         || (bytes.starts_with(WEBP) && bytes.len() > 12 && &bytes[8..12] == b"WEBP")
@@ -619,7 +619,7 @@ pub(crate) fn looks_like_image(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+
     use std::sync::{Arc, Mutex};
 
     use super::*;

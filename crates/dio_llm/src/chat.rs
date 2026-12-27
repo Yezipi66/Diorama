@@ -641,8 +641,11 @@ impl<'a> ChatRequest<'a> {
         if self.images_by_user.is_empty() {
             return messages;
         }
-        let mut seen = 0usize;
-        for message in messages.iter_mut().filter(|m| m.role == ChatRole::User) {
+        for (seen, message) in messages
+            .iter_mut()
+            .filter(|m| m.role == ChatRole::User)
+            .enumerate()
+        {
             for (index, images) in &self.images_by_user {
                 if *index == seen && !images.is_empty() {
                     // 同一序号只应出现一次；多条声明取第一条，后面的丢掉。
@@ -651,7 +654,6 @@ impl<'a> ChatRequest<'a> {
                     }
                 }
             }
-            seen += 1;
         }
         messages
     }

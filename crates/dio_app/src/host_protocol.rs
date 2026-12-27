@@ -386,7 +386,7 @@ impl ChatProtocol {
         //  只认后端会写的三种来源；认不出的行不猜，免得前端把普通提案当成
         //  导演提案去暂停对话。
         if let Some(rest) = line.strip_prefix("@card-proposal ") {
-            let mut parts = rest.trim().split_whitespace();
+            let mut parts = rest.split_whitespace();
             let id = parts.next().unwrap_or("");
             let caller = parts.next().unwrap_or("");
             let known = matches!(caller, "chat" | "director" | "user");

@@ -650,7 +650,7 @@ impl ImageReplayMode {
 
     /// 从配置值读；不认识的一律按默认（用户轮）。
     #[must_use]
-    pub fn from_str(value: &str) -> Self {
+    pub fn from_config(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "character" => Self::CharacterRounds,
             _ => Self::UserRounds,
@@ -1216,7 +1216,7 @@ impl Settings {
             // 抄一份到图片设置里，两份迟早对不上（owner 明确过）。
             image_replay_mode: var(ENV_IMAGE_REPLAY_MODE)
                 .map_or(ImageReplayMode::UserRounds, |v| {
-                    ImageReplayMode::from_str(&v)
+                    ImageReplayMode::from_config(&v)
                 }),
             image_replay_rounds: var(ENV_IMAGE_REPLAY_ROUNDS)
                 .and_then(|v| v.trim().parse::<usize>().ok())
@@ -1233,9 +1233,9 @@ impl Settings {
                 .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
             director_economy_mode: var(ENV_DIRECTOR_ECONOMY_MODE)
-                .map_or(false, |v| v.eq_ignore_ascii_case("true")),
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
             as_triggers_reply: var(ENV_AS_TRIGGERS_REPLY)
-                .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             note_slot_enabled: var(ENV_NOTE_SLOT)
                 .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_model: var(ENV_DIRECTOR_MODEL),
@@ -1309,7 +1309,7 @@ impl Settings {
                 .filter(|f| !f.is_empty())
                 .unwrap_or(d.tts_format.clone()),
             tts_autoplay: var(ENV_TTS_AUTOPLAY)
-                .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a

@@ -1839,7 +1839,7 @@ mod tests {
         let mut acc = StreamAccumulator::default();
         assert!(process_sse_block(b"data: not-json", &mut acc, &|_| {}).is_err());
         assert!(process_sse_block(b"data: {\"error\":{}}", &mut acc, &|_| {}).is_err());
-        assert!(process_sse_block(b"event: ping", &mut acc, &|_| {}).unwrap() == false);
+        assert!(!process_sse_block(b"event: ping", &mut acc, &|_| {}).unwrap());
     }
 
     #[test]
@@ -1893,7 +1893,6 @@ mod tests {
     where
         F: FnOnce(std::net::TcpStream) + Send + 'static,
     {
-        use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
