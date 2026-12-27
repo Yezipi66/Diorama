@@ -2,7 +2,8 @@
 #
 # 四个检查 job 互不依赖、并行跑；最后的 report job 把各块的红汇总，覆盖写进
 # issue #38 的正文 —— Hark 的连接器读不到 Actions 日志，只读得到 issue 正文。
-# 只跑测试、类型检查和包内容闸门的自检；clippy 等这几块先全绿了再加，免得一次堆出一屏红。
+# 跑测试、类型检查、包内容闸门的自检，以及 fmt 与 clippy（-D warnings）。
+# fmt/clippy 在 2026-12-27 全仓清零后加上：从此新代码一出现格式差异或 lint 就是红。
 #
 # **它拦不住合并** —— 仓库是私有的、账号在免费计划上，branch protection 和
 # rulesets 都是 Pro 功能（GitHub 返回 403："Upgrade to GitHub Pro or make this
@@ -40,12 +41,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       # --no-fail-fast：一个 crate 红了也把其余跑完，一次看到全部的红。
+      # fmt 和 clippy 放在同一个 job 里，复用已编译的依赖，不另开机器多花分钟数；
+      # 任何一步红都不打断后面的步骤，最后统一按 rc 判。
       - name: test
         run: |
           set -o pipefail
-          cargo test --workspace --no-fail-fast 2>&1 | tee ../out.log
+          rc=0
+          cargo fmt --all -- --check 2>&1 | tee ../out.log || rc=1
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee -a ../out.log || rc=1
+          cargo test --workspace --no-fail-fast 2>&1 | tee -a ../out.log || rc=1
+          exit $rc
       - name: summarize
         if: always()
         run: bash .github/ci-summarize.sh workspace "${{ job.status }}" ../out.log > summary-workspace.md
@@ -136,6 +145,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: frontend/src-tauri
@@ -148,8 +159,12 @@ jobs:
       - name: test
         run: |
           set -o pipefail
-          (cd frontend && npm ci && npm run build) 2>&1 | tee ../out.log
-          (cd frontend/src-tauri && cargo test --no-fail-fast) 2>&1 | tee -a ../out.log
+          rc=0
+          (cd frontend && npm ci && npm run build) 2>&1 | tee ../out.log || rc=1
+          (cd frontend/src-tauri && cargo fmt -- --check) 2>&1 | tee -a ../out.log || rc=1
+          (cd frontend/src-tauri && cargo clippy --all-targets -- -D warnings) 2>&1 | tee -a ../out.log || rc=1
+          (cd frontend/src-tauri && cargo test --no-fail-fast) 2>&1 | tee -a ../out.log || rc=1
+          exit $rc
       - name: summarize
         if: always()
         run: bash .github/ci-summarize.sh tauri "${{ job.status }}" ../out.log > summary-tauri.md
