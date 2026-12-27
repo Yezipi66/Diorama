@@ -2078,7 +2078,15 @@ fn set_own_position(
                 if bond.leave_by_self().is_err() {
                     return (false, "你正跟在别人身边，不能自行离开".to_string());
                 }
-                if let Err(e) = ctx.repo.save_companion_state(ctx.session, ctx.self_id, &bond) {
+                //  回复还没落库，来源由聊天循环在回复落库后补上（`attach_state_journal_orphans`）。
+                let source = dio_store::StateSource::new(
+                    dio_store::StateActor::SelfWrite,
+                    Vec::<String>::new(),
+                );
+                if let Err(e) =
+                    ctx.repo
+                        .save_companion_state_by(ctx.session, ctx.self_id, &bond, &source)
+                {
                     return (false, format!("没能记下你的离开：{e}"));
                 }
             }

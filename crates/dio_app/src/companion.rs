@@ -317,7 +317,8 @@ pub fn reconcile(
         if aligned {
             continue;
         }
-        repo.save_character_state(session, id, Some(&target), None)?;
+        //  位置由玩家推导，不记流水（契约 §5.3.1）。
+        repo.save_derived_position(session, id, &target)?;
         let at_seq = repo.latest_turn_seq(session).unwrap_or(0);
         repo.append_state_history_at(session, id, health, &target, FOLLOW_MOVE_REASON, at_seq)?;
         moved.push((id.clone(), target));
@@ -433,7 +434,12 @@ pub fn self_decide(
         }
     };
     match result {
-        Ok(ack) => match repo.save_companion_state(session, self_id, &state) {
+        Ok(ack) => match repo.save_companion_state_by(
+            session,
+            self_id,
+            &state,
+            &dio_store::StateSource::new(dio_store::StateActor::SelfWrite, Vec::<String>::new()),
+        ) {
             Ok(()) => {
                 let _ = repo.note_state_change(session);
                 (true, ack.to_string())

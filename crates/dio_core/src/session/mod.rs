@@ -821,6 +821,22 @@ impl SessionKernel {
         Ok(())
     }
 
+    /// Drop `owner`'s relationship toward `target`, if it holds one.
+    ///
+    /// The store is the durable record and a deleted line can take a
+    /// relationship back (the state journal recomputes it to "no row"); this is
+    /// how the live kernel follows. Returns whether anything was removed.
+    pub fn remove_relationship(
+        &mut self,
+        owner: &CharacterId,
+        target: &CharacterId,
+    ) -> SessionResult<bool> {
+        let binding = self.binding_mut(owner)?;
+        let before = binding.relationships.len();
+        binding.relationships.retain(|r| &r.target_id != target);
+        Ok(binding.relationships.len() != before)
+    }
+
     /// Experimental, auditable reactivation of a retired `Manual` binding
     /// (`Retired -> Active`). It does not reset history, turns, or mode, and
     /// does not return the session to `Prewarm`.

@@ -252,6 +252,18 @@ pub const ENV_AS_TRIGGERS_REPLY: &str = "DIORAMA_AS_TRIGGERS_REPLY";
 /// 才记（真实模型上几乎不会发生，见 `note_slot` 模块注释）。
 pub const ENV_NOTE_SLOT: &str = "DIORAMA_NOTE_SLOT";
 
+/// Environment variable overriding [`Settings::retract_on_delete`].
+///
+/// 缺省 / 其他值 = 开：删除发言时撤回它带来的状态变化（契约 §5.3）。`false` =
+/// 只删发言，派生数据一律不动。
+pub const ENV_RETRACT_ON_DELETE: &str = "DIORAMA_RETRACT_ON_DELETE";
+
+/// Environment variable overriding [`Settings::retract_positions`].
+///
+/// 缺省 / 其他值 = 开：撤回时位置也一并撤回。`false` = 位置字段不参与撤回。
+/// 只在 [`ENV_RETRACT_ON_DELETE`] 开着时起作用。
+pub const ENV_RETRACT_POSITIONS: &str = "DIORAMA_RETRACT_POSITIONS";
+
 /// Environment variable overriding [`Settings::divergence_threshold`].
 ///
 /// The name the Tauri settings page writes into `env.conf`, so the value a user
@@ -801,6 +813,10 @@ pub struct Settings {
     pub as_triggers_reply: bool,
     /// 角色回复末尾的「【记】」一栏。See [`ENV_NOTE_SLOT`].
     pub note_slot_enabled: bool,
+    /// 删除发言时撤回它带来的变化。See [`ENV_RETRACT_ON_DELETE`].
+    pub retract_on_delete: bool,
+    /// 撤回时位置也一并撤回。See [`ENV_RETRACT_POSITIONS`].
+    pub retract_positions: bool,
     /// Model name for the director role, as the provider spells it.
     pub director_model: Option<String>,
     /// 导演走哪种接口：对话模型（默认）还是决策模型。
@@ -1056,6 +1072,8 @@ impl Default for Settings {
             director_economy_mode: false,
             as_triggers_reply: false,
             note_slot_enabled: true,
+            retract_on_delete: true,
+            retract_positions: true,
             director_endpoint: None,
             director_model: None,
             director_api_kind: DirectorApiKind::Chat,
@@ -1232,6 +1250,10 @@ impl Settings {
             as_triggers_reply: var(ENV_AS_TRIGGERS_REPLY)
                 .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
             note_slot_enabled: var(ENV_NOTE_SLOT)
+                .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            retract_on_delete: var(ENV_RETRACT_ON_DELETE)
+                .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            retract_positions: var(ENV_RETRACT_POSITIONS)
                 .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_model: var(ENV_DIRECTOR_MODEL),
             director_api_kind: var(ENV_DIRECTOR_API_KIND)
