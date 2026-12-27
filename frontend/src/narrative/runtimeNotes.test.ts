@@ -66,3 +66,51 @@ describe("运行时状态行：结算完成即消失", () => {
     expect(WORLD_CHANGING_DONE_SUFFIX).toBe("（已结算）");
   });
 });
+
+/**
+ * 2026-12-26 所有者：「→ … 移动成功」显示在随后几位角色的回复之后，看起来像
+ * 说完话才动的。状态行要钉在到达那一刻的最后一条消息之后。
+ */
+describe("运行时状态行：钉在到达时的位置", () => {
+  it("记下到达时最后一条消息；之后的回复不改变它的位置", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, true, {}));
+
+    act(() => {
+      result.current.appendOutput("拉斐尔", "跟紧我。", "T-1", "char_00000001");
+    });
+    const anchor = result.current.messages[result.current.messages.length - 1].id;
+    act(() => {
+      result.current.appendNote("→ user_00000002 移动成功");
+    });
+    act(() => {
+      result.current.appendOutput("乌列", "（合上簿子）", "T-2", "char_00000002");
+    });
+
+    const note = result.current.runtimeNotes.find((n) => n.text.includes("移动成功"));
+    expect(note?.afterId).toBe(anchor);
+  });
+
+  it("说到一半的流式气泡不当锚点", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, true, {}));
+
+    act(() => {
+      result.current.appendOutput("拉斐尔", "跟紧我。", "T-1", "char_00000001");
+    });
+    const anchor = result.current.messages[0].id;
+    act(() => {
+      result.current.appendStream("char_00000002", "乌列", "我", false);
+    });
+    act(() => {
+      result.current.appendNote("→ char_00000003 跟到了");
+    });
+    expect(result.current.runtimeNotes[0].afterId).toBe(anchor);
+  });
+
+  it("还没有消息时没有锚点，画在流的最下面", () => {
+    const { result } = renderHook(() => useNarrativeStream(null, true, {}));
+    act(() => {
+      result.current.appendNote("→ user_00000002 移动成功");
+    });
+    expect(result.current.runtimeNotes[0].afterId).toBeNull();
+  });
+});

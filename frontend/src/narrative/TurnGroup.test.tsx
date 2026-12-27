@@ -96,3 +96,27 @@ describe("TurnGroup 的间距", () => {
     expect(runDivs.length).toBe(1);
   });
 });
+
+describe("钉住的状态行画在那条消息之后", () => {
+  it("移动回执排在下令那句之后、随后的回复之前", () => {
+    const u = user("走吧", "m1");
+    const a = character("跟紧我。", "m2", "char_00000001");
+    const b = character("（合上簿子）", "m3", "char_00000002");
+    const { container } = render(
+      <TurnGroup
+        sceneAtStart=""
+        runs={[
+          { key: "m1", speakerId: null, messages: [u] },
+          { key: "m2", speakerId: "char_00000001", messages: [a] },
+          { key: "m3", speakerId: "char_00000002", messages: [b] },
+        ]}
+        notesAfter={new Map([["m1", ["→ user_00000002 移动成功"]]])}
+      />,
+    );
+    const text = container.textContent ?? "";
+    const note = text.indexOf("移动成功");
+    expect(note).toBeGreaterThan(text.indexOf("走吧"));
+    expect(note).toBeLessThan(text.indexOf("跟紧我"));
+    expect(container.querySelectorAll('[data-slot="runtime-note"]')).toHaveLength(1);
+  });
+});
