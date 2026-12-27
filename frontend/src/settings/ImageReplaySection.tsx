@@ -60,10 +60,19 @@ export function ImageReplaySection({
   };
 
   if (!settings) {
+    // UI 第二守则 #10：骨架与真实结构一致——标题、说明、两个带标签的字段。
     return (
-      <section className="grid gap-2">
+      <section className="grid gap-3" aria-busy="true" data-testid="settings-loading-skeleton">
         <h3 className="font-serif text-sm font-semibold">历史图片</h3>
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+        <div className="h-4 w-3/4 animate-pulse rounded-md bg-muted" />
+        <div className="grid gap-1">
+          <div className="h-4 w-16 animate-pulse rounded-md bg-muted" />
+          <div className="h-8 w-48 animate-pulse rounded-md bg-muted" />
+        </div>
+        <div className="grid gap-1">
+          <div className="h-4 w-20 animate-pulse rounded-md bg-muted" />
+          <div className="h-8 w-24 animate-pulse rounded-md bg-muted" />
+        </div>
       </section>
     );
   }

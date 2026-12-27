@@ -55,7 +55,15 @@ export function SessionSection({
       </div>
 
       {shown === null ? (
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+        // UI 第二守则 #10：骨架与真实结构一致——一个带边框的开关行。
+        <div
+          aria-busy="true"
+          data-testid="settings-loading-skeleton"
+          className="flex items-center gap-2.5 rounded-md border p-3"
+        >
+          <div className="size-4 shrink-0 animate-pulse rounded-sm bg-muted" />
+          <div className="h-4 w-2/3 animate-pulse rounded-md bg-muted" />
+        </div>
       ) : (
         <>
           <label className="flex items-start gap-2.5 rounded-md border p-3">

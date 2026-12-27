@@ -156,9 +156,22 @@ export function StartChatDialog({ onStarted, defaultOpen = false }: StartChatDia
             滚 DialogContent 本身会把右上角的关闭按钮一起滚走。 */}
         <div className="-mx-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6">
         {loading ? (
-          <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            正在读取角色…
+          // UI 第二守则 #10：骨架与真实结构一致——分组标签 + 可勾选行。
+          <div className="space-y-4 py-1" aria-busy="true" data-testid="start-chat-skeleton">
+            <div className="space-y-2">
+              <div className="h-4 w-16 animate-pulse rounded-md bg-muted" />
+              <div className="flex flex-wrap gap-1.5">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-8 w-20 animate-pulse rounded-md bg-muted" />
+                ))}
+              </div>
+            </div>
+            <div className="space-y-2">
+              <div className="h-4 w-20 animate-pulse rounded-md bg-muted" />
+              {[0, 1].map((i) => (
+                <div key={i} className="h-9 w-full animate-pulse rounded-md bg-muted" />
+              ))}
+            </div>
           </div>
         ) : (
           <div className="space-y-4 py-1">

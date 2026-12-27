@@ -132,7 +132,7 @@ describe("还没读到设置时不假装有值", () => {
     renderSection({ value: null });
     expect(screen.queryByTestId("context-save")).toBeNull();
     expect(screen.queryByTestId("context-window-input")).toBeNull();
-    expect(screen.getByText("正在读取设置…")).toBeTruthy();
+    expect(screen.getByTestId("settings-loading-skeleton")).toBeTruthy();
   });
 });
 

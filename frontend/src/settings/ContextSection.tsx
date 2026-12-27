@@ -99,12 +99,26 @@ export function ContextSection({
   // 还没读到就不给控件：一个空输入框会被当成「当前值是空的」，
   // 而用户按下保存时交出去的会是一个他自己都没看见过的数。
   if (value === null) {
+    // UI 第二守则 #10：骨架与真实结构一致——标题、说明、两个带标签的字段。
     return (
-      <section aria-labelledby="context-heading" className="grid gap-3">
+      <section
+        aria-labelledby="context-heading"
+        className="grid gap-3"
+        aria-busy="true"
+        data-testid="settings-loading-skeleton"
+      >
         <h3 id="context-heading" className="font-serif text-sm font-semibold">
           上下文窗口
         </h3>
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+        <div className="h-4 w-3/4 animate-pulse rounded-md bg-muted" />
+        <div className="grid gap-1.5">
+          <div className="h-4 w-20 animate-pulse rounded-md bg-muted" />
+          <div className="h-9 w-32 animate-pulse rounded-md bg-muted" />
+        </div>
+        <div className="grid gap-1.5">
+          <div className="h-4 w-20 animate-pulse rounded-md bg-muted" />
+          <div className="h-9 w-32 animate-pulse rounded-md bg-muted" />
+        </div>
       </section>
     );
   }

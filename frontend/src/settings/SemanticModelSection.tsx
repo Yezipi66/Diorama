@@ -124,9 +124,14 @@ function SemanticModelPanel() {
   }
 
   if (!status) {
+    // UI 第二守则 #10：骨架与真实结构一致——一段主文案 + 两行说明。
     return (
       <SectionFrame>
-        <p className="text-xs text-muted-foreground">正在读取模型状态…</p>
+        <div data-testid="settings-loading-skeleton" className="grid gap-3" aria-busy="true">
+          <div className="h-5 w-2/3 animate-pulse rounded-md bg-muted" />
+          <div className="h-4 w-1/2 animate-pulse rounded-md bg-muted" />
+          <div className="h-4 w-2/5 animate-pulse rounded-md bg-muted" />
+        </div>
       </SectionFrame>
     );
   }

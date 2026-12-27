@@ -14,7 +14,7 @@ import {
   isCancelled,
   newCallId,
 } from "../api";
-import { WaitDialog } from "../components/wait/WaitDialog";
+import { WaitInline } from "../components/wait/WaitInline";
 import {
   LANES,
   LaneModelPicker,
@@ -223,7 +223,8 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
 
   return (
     <div className="space-y-5">
-      <WaitDialog open={probe.kind === "running"} label="正在获取模型列表" onCancel={cancelProbe} />
+      {/* UI 第二守则 #3：弹窗内不弹窗。 */}
+      <WaitInline open={probe.kind === "running"} label="正在获取模型列表" onCancel={cancelProbe} />
       <section data-slot="settings-card" className="grid gap-3">
         <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
         <label className="flex items-start gap-2.5 rounded-md border p-3">

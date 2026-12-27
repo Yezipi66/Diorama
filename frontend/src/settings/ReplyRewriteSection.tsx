@@ -60,10 +60,14 @@ export function ReplyRewriteSection({
   };
 
   if (!settings) {
+    // UI 第二守则 #10：骨架与真实结构一致——标题 + 「标签 + 输入框」。
     return (
-      <section className="grid gap-2">
+      <section className="grid gap-2" aria-busy="true" data-testid="settings-loading-skeleton">
         <h3 className="font-serif text-sm font-semibold">修改候选</h3>
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+        <div className="grid gap-1.5">
+          <div className="h-4 w-16 animate-pulse rounded-md bg-muted" />
+          <div className="h-9 w-full animate-pulse rounded-md bg-muted" />
+        </div>
       </section>
     );
   }

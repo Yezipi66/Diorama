@@ -71,9 +71,9 @@ describe("修改候选的设置", () => {
     expect(save().disabled).toBe(true);
   });
 
-  it("设置还没读到时说明原因，不画控件", () => {
+  it("设置还没读到时画结构骨架，不画控件", () => {
     render(<ReplyRewriteSection settings={null} onSaved={() => {}} />);
-    expect(screen.getByText("正在读取设置…")).toBeTruthy();
+    expect(screen.getByTestId("settings-loading-skeleton")).toBeTruthy();
     expect(screen.queryByTestId("field-reply-candidates")).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ import {
   isCancelled,
   newCallId,
 } from "../api";
-import { WaitDialog } from "../components/wait/WaitDialog";
+import { WaitInline } from "../components/wait/WaitInline";
 import { useConfirm } from "../components/useConfirm";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 
@@ -1097,7 +1097,8 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
 
   return (
     <section data-slot="settings-connections" className="space-y-5">
-      <WaitDialog open={probeCall !== null} label="正在获取模型列表" onCancel={cancelProbe} />
+      {/* UI 第二守则 #3：弹窗内不弹窗——长任务用内联进度条。 */}
+      <WaitInline open={probeCall !== null} label="正在获取模型列表" onCancel={cancelProbe} />
       {confirmDialog}
       <div className="flex items-start justify-between gap-3">
         <h3 className="text-sm font-medium">端点</h3>
@@ -1107,7 +1108,15 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
       </div>
 
       {cards === null ? (
-        <p className="text-xs text-muted-foreground">正在读取端点清单。</p>
+        // UI 第二守则 #10：骨架与真实结构一致——折叠端点卡的摘要行。
+        <div className="space-y-2" aria-busy="true" data-testid="settings-loading-skeleton">
+          {[0, 1].map((i) => (
+            <div key={i} className="rounded-md border p-2">
+              <div className="h-4 w-40 animate-pulse rounded-md bg-muted" />
+              <div className="mt-1 h-3 w-56 animate-pulse rounded-md bg-muted" />
+            </div>
+          ))}
+        </div>
       ) : cards.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="endpoints-empty">
           还没有端点。新建端点并填入接口地址后，模型分配出现可选项。
@@ -1148,7 +1157,21 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                     </Button>
                   </div>
                 ) : (
-                  <div className="flex items-start justify-between gap-2">
+                  /* UI 第二守则 #8：整卡可点展开；「编辑」降级为视觉提示。
+                      删除等破坏性动作只在展开态，不受影响。 */
+                  <div
+                    className="group -m-1 flex cursor-pointer items-start justify-between gap-2 rounded-md p-1 hover:bg-hover-surface"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`展开端点 ${index + 1}`}
+                    onClick={() => toggleView(index, { expanded: true })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleView(index, { expanded: true });
+                      }
+                    }}
+                  >
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium">
                         {card.name || "未命名端点"}
@@ -1161,15 +1184,12 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                         {bound.length > 0 ? ` · 已绑定：${bound.join("、")}` : " · 未绑定通道"}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      aria-label={`展开端点 ${index + 1}`}
-                      onClick={() => toggleView(index, { expanded: true })}
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 text-xs text-muted-foreground underline-offset-2 group-hover:underline"
                     >
                       编辑
-                    </Button>
+                    </span>
                   </div>
                 )}
 
@@ -1318,7 +1338,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
           <div>
             <h3 className="text-sm font-medium">模型分配</h3>
             <p className="mt-1 text-caption text-muted-foreground">
-              每一路绑定一条端点与该端点上的一个模型；未绑定端点的一路不启用。立绘一路另可使用 ComfyUI 与 SD WebUI 端点，未绑定时不生成立绘，角色卡文字照常生成。
+              每一路绑定一条端点与一个模型，未绑定的一路不启用；立绘一路未绑定时不生成立绘，文字照常。
             </p>
           </div>
         </div>
@@ -1477,7 +1497,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                 </div>
               );
             })}
-          <p className="text-caption text-muted-foreground">温度、Top P、最大输出、超时留空就不发送，用服务商默认。思考开关关闭时禁用；开启时由服务端决定。角色卡一路管 AI 生成角色、AI 建世界与导演选角。</p>
+          <p className="text-caption text-muted-foreground">采样与超时留空就不发送，用服务商默认；思考开关开启时由服务端决定。</p>
         </div>
       )}
 

@@ -45,6 +45,13 @@ const RULES: Array<{ id: string; re: RegExp; hint: string }> = [
     re: /\bborder-border\/\d+|\btext-muted-foreground\/\d+|\bbg-black\/\d+|\bhover:bg-muted\/\d+/,
     hint: "已有同义变量：border-border-hairline / text-subtle-foreground / bg-scrim / hover:bg-hover-surface",
   },
+  {
+    // 2026-12-28 UI 第二守则 #1：别给每行加彩色左边框。左侧标记用中性描边
+    // （引用块 border-border）或底色区分（bg-muted/40），彩色强调条一律不加。
+    id: "accent-left-bar",
+    re: /\bborder-l-[24]\b(?=[^]*\bborder-(?:primary|destructive|warning|success|info)\b)/,
+    hint: "别给每行加彩色左边框（UI 第二守则 #1）：用中性描边或底色区分",
+  },
 ];
 
 // 少数确实不是界面配色的字面值。每条写清为什么。

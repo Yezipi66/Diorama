@@ -73,7 +73,7 @@ describe("NarrativeMessage", () => {
     expect(screen.getByText("未知角色")).toBeTruthy();
     // 绝不能把 id 当名字显示给用户。
     expect(screen.queryByText("char_00000100")).toBeNull();
-    // 用户输入的 accent 左条不该出现。
+    // 用户输入的 accent 左条不该出现（UI 第二守则 #1：连用户块也去彩框）。
     expect(container.querySelector(".border-l-2.border-primary")).toBeNull();
   });
 
@@ -81,7 +81,8 @@ describe("NarrativeMessage", () => {
     const { container } = render(
       <NarrativeMessage text="这雨停得急。" characterName={null} speakerId={null} />,
     );
-    expect(container.querySelector(".border-l-2.border-primary")).toBeTruthy();
+    // UI 第二守则 #1：用户块用底色 + 收窄宽度区分，不用彩条。
+    expect(container.querySelector(".bg-muted\\/40.max-w-\\[90\\%\\]")).toBeTruthy();
   });
 
   /**
@@ -160,8 +161,8 @@ describe("NarrativeMessage", () => {
     expect(screen.getByText("这是哪?唔...")).toBeTruthy();
     expect(screen.getByText("捂住头").className).toContain("text-unheard-paren");
     expect(screen.getByText("头好痛")).toBeTruthy();
-    // 用户气泡本身仍然保留。
-    expect(container.querySelector(".border-l-2.border-primary")).toBeTruthy();
+    // 用户气泡本身仍然保留（UI 第二守则 #1：底色块，不再是彩条）。
+    expect(container.querySelector(".bg-muted\\/40.max-w-\\[90\\%\\]")).toBeTruthy();
   });
 
   it("用户输入里的星号同样上色，标记同样剥掉", () => {

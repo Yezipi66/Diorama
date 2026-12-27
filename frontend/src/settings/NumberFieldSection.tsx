@@ -159,10 +159,18 @@ export function NumberFieldSection({
   };
 
   if (!settings) {
+    // UI 第二守则 #10：骨架屏与真实结构一致——标题 + 「标签 + 输入框」的行。
     return (
-      <section data-slot={title} className="grid gap-3">
+      <section data-slot={title} className="grid gap-3" aria-busy="true" data-testid="settings-loading-skeleton">
         {title ? <h3 className="font-serif text-sm font-semibold">{title}</h3> : null}
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+        <ul className="grid gap-4">
+          {[0, 1].map((i) => (
+            <li key={i} className="grid gap-1.5">
+              <div className="h-4 w-20 animate-pulse rounded-md bg-muted" />
+              <div className="h-9 w-full animate-pulse rounded-md bg-muted" />
+            </li>
+          ))}
+        </ul>
       </section>
     );
   }

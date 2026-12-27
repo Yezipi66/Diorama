@@ -121,7 +121,8 @@ export function NarrativeMessage({
             {userName ? <span className="text-xs font-semibold">{rosterName(userName)}</span> : null}
           </div>
         ) : null}
-        <div className="border-l-2 border-primary bg-muted/40 px-3 py-2 text-sm leading-relaxed max-w-[90%] rounded-r-md">
+        <div className="bg-muted/40 px-3 py-2 text-sm leading-relaxed max-w-[90%] rounded-md">
+          {/* UI 第二守则 #1：不加彩色左边框——底色已足够区分玩家输入。 */}
           {segments.map((segment, i) =>
             segment.kind === "spoken" ? (
               <p key={i} className="whitespace-pre-wrap break-words">
