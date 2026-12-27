@@ -163,6 +163,7 @@ pub struct Registry {
     #[serde(default = "current_version")]
     pub version: u32,
     #[serde(default)]
+    /// 已登记的端点，按用户排的顺序。
     pub endpoints: Vec<EndpointEntry>,
 }
 
@@ -181,7 +182,9 @@ pub enum RegistryError {
     /// holds a credential, and silently continuing would leave the user
     /// believing it is protected.
     InsecurePermissions(PathBuf),
+    /// 读写文件失败；带系统给的原因。
     Io(String),
+    /// 文件内容解析失败；带解析器给的原因。
     Parse(String),
     /// Written by a newer version than this one understands.
     FutureVersion(u32),

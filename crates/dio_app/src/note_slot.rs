@@ -45,7 +45,12 @@ pub enum Note {
     /// 一件以后还会想知道的事，进记忆。
     Memory(String),
     /// 对某人的看法：`who` 是模型写的对方（占位符、名字、`玩家` 都可能）。
-    View { who: String, summary: String },
+    View {
+        /// 对方，按模型原样写下。
+        who: String,
+        /// 看法本身。
+        summary: String,
+    },
     /// 此刻的心情。
     Mood(String),
 }

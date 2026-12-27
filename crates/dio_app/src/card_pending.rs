@@ -271,6 +271,7 @@ impl PendingStore {
         Ok(to)
     }
 
+    /// 删掉一份提案的整个目录（驳回）；目录不在时报 `NotFound`。
     pub fn remove(&self, proposal_id: &str) -> Result<(), PendingError> {
         match std::fs::remove_dir_all(self.proposal_dir(proposal_id)) {
             Ok(()) => Ok(()),
@@ -398,6 +399,8 @@ fn staged_expression_images(
         .collect()
 }
 
+/// 批准一份提案：按 `namespace` 铸新 id，先写图再写卡，记下首个基线修订，
+/// 最后清掉提案。任何一步失败都撤回本次写入，提案留着可重试。
 pub fn approve_proposal(
     pending: &PendingStore,
     proposal_id: &str,

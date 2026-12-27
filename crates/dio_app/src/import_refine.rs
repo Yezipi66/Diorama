@@ -58,16 +58,22 @@ pub struct ImportSegment {
     pub section: &'static str,
     /// 0 = 这个字段的第一段。
     pub index: usize,
+    /// 这一段的原文。
     pub text: String,
 }
 
 /// 精修产出的结构化字段（已合并、去重、截断）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RefinedFields {
+    /// 一句话的核心身份。
     pub core_identity: String,
+    /// 核心性格，一条一项。
     pub core_personality: Vec<String>,
+    /// 行事原则。
     pub core_principles: Vec<String>,
+    /// 角色定位锚点（1-2 项）。
     pub role_anchors: Vec<String>,
+    /// 长期目标。
     pub long_term_goals: Vec<String>,
 }
 

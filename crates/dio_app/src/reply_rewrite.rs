@@ -414,6 +414,7 @@ pub fn generate(
 pub const HIDDEN_CURRENT: &str =
     "（原句出自别人之口，这位说话人当时听不到，这里不给出；按前文直接写他/她此刻会说的话。）";
 
+/// 为改写 `turn_id` 这一句组装上下文：按（可能换过的）说话人的听觉过滤前文，原句对新说话人不可闻时用 [`HIDDEN_CURRENT`] 代替。
 pub fn context_for(
     repo: &SqliteCharacterMemoryRepository,
     turn_id: &str,

@@ -123,19 +123,23 @@ impl ThinkingPolicy {
     }
 }
 
+/// Per-lane request shaping. Unset sampling fields are omitted on the wire.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChatRequestOptions {
+    /// `temperature`; `None` is omitted.
+    pub temperature: Option<f32>,
+    /// `top_p`; `None` is omitted.
+    pub top_p: Option<f32>,
+    /// Reply token cap; `None` is omitted.
+    pub max_tokens: Option<u32>,
+    /// Whether to request an SSE stream.
+    pub streaming: bool,
+}
+
 /// Caller-supplied configuration.
 ///
 /// Mirrors [`super::http::HttpWriteConfig`] field for field, minus the prompt
 /// knobs it has no business owning, plus [`ThinkingPolicy`].
-/// Per-lane request shaping. Unset sampling fields are omitted on the wire.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ChatRequestOptions {
-    pub temperature: Option<f32>,
-    pub top_p: Option<f32>,
-    pub max_tokens: Option<u32>,
-    pub streaming: bool,
-}
-
 #[derive(Clone)]
 pub struct HttpChatConfig {
     /// Full chat-completions URL, e.g. `http://127.0.0.1:11434/v1/chat/completions`.
@@ -483,6 +487,7 @@ impl HttpChatModel {
     }
 
     #[must_use]
+    /// The request body this backend would send, exposed for tests.
     pub fn payload_for_test(&self, request: &ChatRequest<'_>, with_tools: bool) -> Value {
         self.payload(request, with_tools, self.config.streaming)
     }

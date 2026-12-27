@@ -26,19 +26,29 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// Mechanical import result. No local identity is allocated here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterImportDto {
+    /// Card `name`.
     pub name: String,
+    /// Other names the card answers to (`data.aliases`).
     pub aliases: Vec<String>,
+    /// Card `description`.
     pub description: String,
+    /// Card `personality`.
     pub personality: String,
+    /// Card `scenario`.
     pub scenario: String,
+    /// Card `mes_example` (example dialogue), kept verbatim.
     pub mes_example: String,
+    /// Card `first_mes` (opening line).
     pub first_mes: String,
+    /// Card `alternate_greetings`.
     pub alternate_greetings: Vec<String>,
+    /// Card `creator_notes`; shown to the user, never sent to a model.
     pub creator_notes: String,
     /// The selected, complete card JSON (including the V2/V3 `data` wrapper).
     pub raw_json: Value,
     /// Original PNG/APNG bytes, or the selected charx main image.
     pub main_image: Option<ImportAsset>,
+    /// Expression images bundled with the card (charx assets, RisuAI emotions).
     pub emotion_assets: Vec<ImportAsset>,
     /// Original `character_book.entries`, without discarding entry extensions.
     pub world_book_entries: Vec<Value>,
@@ -51,8 +61,11 @@ pub struct CharacterImportDto {
 /// A byte asset and its portable source name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportAsset {
+    /// Source file name inside the card or archive.
     pub name: String,
+    /// MIME type, e.g. `image/png`.
     pub media_type: String,
+    /// Raw bytes.
     pub data: Vec<u8>,
 }
 
@@ -60,13 +73,21 @@ pub struct ImportAsset {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CharInteropError {
+    /// A size cap was hit; `what` names the part, `limit` the cap in bytes.
     TooLarge { what: &'static str, limit: u64 },
+    /// Not a card format this importer knows.
     InvalidFormat(String),
+    /// An embedded base64 chunk did not decode.
     InvalidBase64(String),
+    /// The card text is not valid JSON.
     InvalidJson(String),
+    /// The file holds no character card.
     MissingCard,
+    /// The card has no usable name.
     MissingName,
+    /// An archive entry tried to escape its folder or is otherwise unsafe.
     UnsafeEntry(String),
+    /// The archive itself could not be read.
     Archive(String),
 }
 
@@ -934,6 +955,8 @@ pub fn export_character_png(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PngExportKind {
+    /// 立绘。
     Portrait,
+    /// 头像。
     Avatar,
 }

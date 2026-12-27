@@ -120,22 +120,37 @@ pub const ENV_IMAGE_REPLAY_ROUNDS: &str = "DIORAMA_IMAGE_REPLAY_ROUNDS";
 /// 出厂轮数：5 轮的下限式过滤。
 pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 
+/// 对话回复是否走 SSE 流式；`0`/`1`。
 pub const ENV_CHAT_STREAMING: &str = "DIORAMA_CHAT_STREAMING";
 /// 对话通道采样参数：未配置时不发送。
 pub const ENV_CHAT_TEMPERATURE: &str = "DIORAMA_CHAT_TEMPERATURE";
+/// 对话通道 top_p。
 pub const ENV_CHAT_TOP_P: &str = "DIORAMA_CHAT_TOP_P";
+/// 对话通道单次回复的 token 上限。
 pub const ENV_CHAT_MAX_TOKENS: &str = "DIORAMA_CHAT_MAX_TOKENS";
+/// 写作通道 temperature。
 pub const ENV_WRITE_TEMPERATURE: &str = "DIORAMA_WRITE_TEMPERATURE";
+/// 写作通道 top_p。
 pub const ENV_WRITE_TOP_P: &str = "DIORAMA_WRITE_TOP_P";
+/// 写作通道 token 上限。
 pub const ENV_WRITE_MAX_TOKENS: &str = "DIORAMA_WRITE_MAX_TOKENS";
+/// 导演通道 temperature。
 pub const ENV_DIRECTOR_TEMPERATURE: &str = "DIORAMA_DIRECTOR_TEMPERATURE";
+/// 导演通道 top_p。
 pub const ENV_DIRECTOR_TOP_P: &str = "DIORAMA_DIRECTOR_TOP_P";
+/// 导演通道 token 上限。
 pub const ENV_DIRECTOR_MAX_TOKENS: &str = "DIORAMA_DIRECTOR_MAX_TOKENS";
+/// 状态通道 temperature。
 pub const ENV_STATE_TEMPERATURE: &str = "DIORAMA_STATE_TEMPERATURE";
+/// 状态通道 top_p。
 pub const ENV_STATE_TOP_P: &str = "DIORAMA_STATE_TOP_P";
+/// 状态通道 token 上限。
 pub const ENV_STATE_MAX_TOKENS: &str = "DIORAMA_STATE_MAX_TOKENS";
+/// 造卡通道 temperature。
 pub const ENV_CARD_TEMPERATURE: &str = "DIORAMA_CARD_TEMPERATURE";
+/// 造卡通道 top_p。
 pub const ENV_CARD_TOP_P: &str = "DIORAMA_CARD_TOP_P";
+/// 造卡通道 token 上限。
 pub const ENV_CARD_MAX_TOKENS: &str = "DIORAMA_CARD_MAX_TOKENS";
 
 /// 采样设置解析：留空/非法一律 `None`（不发字段），范围按服务端惯例约束。
@@ -661,8 +676,11 @@ impl ImageReplayMode {
 /// One text lane's optional sampling overrides. `None` never reaches the wire.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LaneSampling {
+    /// `temperature`；`None` 不发送。
     pub temperature: Option<f32>,
+    /// `top_p`；`None` 不发送。
     pub top_p: Option<f32>,
+    /// 单次回复的 token 上限；`None` 不发送。
     pub max_tokens: Option<u32>,
 }
 
@@ -690,6 +708,7 @@ impl LaneSampling {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// 引擎一次运行要用的全部配置。由 `env.conf`、环境变量或宿主（ABI 的启动请求）填好后交给引擎，引擎自己不再去读别处。
 pub struct Settings {
     /// OpenAI-compatible base URL for the write role.
     pub write_endpoint: String,
@@ -756,12 +775,17 @@ pub struct Settings {
     pub chat_streaming: bool,
     /// 对话通道采样参数；`None` = 不发送。
     pub chat_temperature: Option<f32>,
+    /// 对话通道 top_p；`None` = 不发送。
     pub chat_top_p: Option<f32>,
+    /// 对话通道 token 上限；`None` = 不发送。
     pub chat_max_tokens: Option<u32>,
     /// Per-lane sampling overrides for the non-chat text lanes.
     pub write_sampling: LaneSampling,
+    /// 导演通道采样参数。
     pub director_sampling: LaneSampling,
+    /// 状态通道采样参数。
     pub state_sampling: LaneSampling,
+    /// 造卡通道采样参数。
     pub card_sampling: LaneSampling,
     /// Whether the card lane may think. Off by default, like `chat_thinking`.
     pub card_thinking: bool,
@@ -1116,6 +1140,7 @@ impl Settings {
     }
 
     #[cfg(feature = "llm-http")]
+    /// 对话通道这一次请求的采样与流式设置。
     pub fn chat_request_options(&self) -> dio_llm::backend::http_chat::ChatRequestOptions {
         dio_llm::backend::http_chat::ChatRequestOptions {
             temperature: self.chat_temperature,

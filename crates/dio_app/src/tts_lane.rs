@@ -104,7 +104,9 @@ pub fn mime_for(format: &str) -> &'static str {
 /// 一段合成好的音频。
 #[derive(Debug, Clone)]
 pub struct Audio {
+    /// 音频字节。
     pub bytes: Vec<u8>,
+    /// MIME 类型，如 `audio/mpeg`。
     pub mime: String,
     /// 这次是从缓存读的。
     pub cached: bool,
@@ -131,9 +133,13 @@ impl Audio {
 /// 语音一路的连接设置。
 #[derive(Debug, Clone)]
 pub struct TtsLane {
+    /// OpenAI 兼容的基址；请求发往 `{endpoint}/audio/speech`。
     pub endpoint: String,
+    /// 模型名；`None` 不发送。
     pub model: Option<String>,
+    /// 要的音频格式（`mp3`、`wav` …）。
     pub format: String,
+    /// 单次请求超时。
     pub timeout: Duration,
     /// 这一路的密钥；没有就是 `None`。明文只经 `bearer_header` 上请求头。
     pub key: Option<dio_llm::hub::SecretKey>,
