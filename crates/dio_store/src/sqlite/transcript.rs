@@ -553,8 +553,8 @@ impl SqliteCharacterMemoryRepository {
         // counter, so append order and id order can never disagree.
         let (id, seq) = ids::next_turn(tx, &self.prefix).map_err(bk)?;
         Self::insert_turn(tx, turn, &id, seq)?;
-        // 删除回滚用：拍下这条发言落库之前的状态（见 `state_snapshots`）。
-        super::state_snapshots::take(tx, turn.session.as_str(), id.as_str()).map_err(bk)?;
+        // 不再拍状态快照（v47）：状态变化记在流水账里（`state_journal`），删除时
+        // 按剩余流水重算。`state_snapshots` 只剩流水上线前的旧发言可读。
         // v26: 墙钟时间戳与 turn 落库在**同一个事务**里更新。
         //
         // 拆开（先 append、再 update sessions）在崩溃时会留下"有发言没时间"
@@ -1273,8 +1273,10 @@ impl SqliteCharacterMemoryRepository {
     /// 返回退下去的那一版的 id，调用方据此处理依赖它的后台任务。
     /// 把这一场的运行时状态恢复到 `turn` 落库之前的快照。
     ///
-    /// 返回 `Ok(false)` 表示没有快照（快照机制上线前的发言）—— 状态保持不变。
-    /// 删除一段连续到末尾的消息时由 `dio_app` 调用；见 `state_snapshots`。
+    /// 返回 `Ok(false)` 表示没有快照 —— 状态保持不变。
+    ///
+    /// v47 起不再拍新快照：只剩流水上线前的旧发言有快照。`dio_app` 只在删除的
+    /// 发言名下没有任何流水、且删除连续到末尾时才退回这条路（契约 §5.7）。
     pub fn restore_state_before_turn(&mut self, turn: &TurnId, reason: &str) -> TranscriptResult<bool> {
         let mut conn = self.conn().map_err(bk)?;
         let tx = conn

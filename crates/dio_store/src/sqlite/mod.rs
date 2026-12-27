@@ -22,6 +22,7 @@ pub mod repo;
 mod role_world;
 mod schema;
 mod session_removal;
+mod state_journal;
 mod state_snapshots;
 
 /// 手改改记到不在场角色名下的发言（说话人不知情）。按需建表。
@@ -77,6 +78,7 @@ pub use cast_removal::CastRemoval;
 pub use failure::{diagnose, FailureKind};
 pub use schema::SCHEMA_VERSION;
 pub use session_removal::SessionRemoval;
+pub use state_journal::{JournalEntry, RetractPolicy, RetractReport, StateActor, StateSource};
 pub use transcript::{HistoryPage, TurnVersion};
 pub use chapters::{Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
@@ -354,8 +356,26 @@ impl SqliteCharacterMemoryRepository {
     }
 }
 
+fn sq(e: rusqlite::Error) -> StoreError {
+    StoreError::Sqlite(e.to_string())
+}
+
 // State persistence (Slice 2D): character_states table CRUD.
 impl SqliteCharacterMemoryRepository {
+    /// 开一个写事务（`BEGIN IMMEDIATE`）。状态写入与流水同一个事务。
+    fn write_tx<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sq)?;
+        let out = f(&tx)?;
+        tx.commit().map_err(sq)?;
+        Ok(out)
+    }
+
     /// Record that a state change happened in this world: clear the quiet-round
     /// counter so StateLLM is not triggered for a world that has just changed.
     ///
@@ -429,6 +449,9 @@ impl SqliteCharacterMemoryRepository {
     }
 
     /// Save (upsert) a character's state (health and/or position) to the database.
+    ///
+    /// 主人手改的写法：流水记 `actor = user`、没有来源发言。由发言产生的写入走
+    /// [`Self::save_character_state_by`]。
     pub fn save_character_state(
         &self,
         session: &dio_core::session::SessionId,
@@ -436,15 +459,36 @@ impl SqliteCharacterMemoryRepository {
         position: Option<&dio_core::session::position::CharacterPosition>,
         health: Option<dio_core::session::position::HealthStatus>,
     ) -> Result<(), StoreError> {
+        self.save_character_state_by(session, character, position, health, &StateSource::user())
+    }
+
+    /// 写健康 / 位置，并按 `source` 记流水（唯一写入口，见 `state_journal`）。
+    pub fn save_character_state_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        position: Option<&dio_core::session::position::CharacterPosition>,
+        health: Option<dio_core::session::position::HealthStatus>,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
         if position.is_none() && health.is_none() {
             return Ok(());
         }
-
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let mut fields = Vec::new();
+        if position.is_some() {
+            fields.push(state_journal::StateField::Position);
+        }
+        if health.is_some() {
+            fields.push(state_journal::StateField::Health);
+        }
+        self.write_tx(|conn| {
+            let captured =
+                state_journal::capture_state(conn, session.as_str(), character.as_str(), &fields)
+                    .map_err(sq)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
 
         // The two cold-start columns are read into `existing` and written back
         // unchanged. An `ON CONFLICT DO UPDATE` that did not name them would
@@ -524,7 +568,27 @@ impl SqliteCharacterMemoryRepository {
             ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+            state_journal::commit(conn, session.as_str(), captured, source).map_err(sq)?;
+            Ok(())
+        })
+    }
+
+    /// 追随者 / 寄宿者跟着玩家走：位置由玩家推导，不记流水（契约 §5.3.1）。
+    pub fn save_derived_position(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        position: &dio_core::session::position::CharacterPosition,
+    ) -> Result<(), StoreError> {
+        self.write_tx(|tx| {
+            state_journal::write_derived_position(
+                tx,
+                session.as_str(),
+                character.as_str(),
+                position,
+            )
+            .map_err(sq)
+        })
     }
 
     /// Persist one character's cold-start lifecycle runtime: how many rounds it
@@ -651,22 +715,42 @@ impl SqliteCharacterMemoryRepository {
         character: &dio_core::session::CharacterId,
         emotional_state: &str,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        let value = emotional_state.trim();
-        conn.execute(
-            "INSERT INTO character_states (session, character, emotional_state, updated_at) \
+        self.save_emotional_state_by(session, character, emotional_state, &StateSource::user())
+    }
+
+    /// [`Self::save_emotional_state`]，按 `source` 记流水。
+    pub fn save_emotional_state_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        emotional_state: &str,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_state(
+                conn,
+                session.as_str(),
+                character.as_str(),
+                &[state_journal::StateField::Emotional],
+            )
+            .map_err(sq)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let value = emotional_state.trim();
+            conn.execute(
+                "INSERT INTO character_states (session, character, emotional_state, updated_at) \
              VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(session, character) DO UPDATE SET \
                emotional_state = excluded.emotional_state, \
                updated_at = excluded.updated_at",
-            params![session.as_str(), character.as_str(), value, now.to_string(),],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+                params![session.as_str(), character.as_str(), value, now.to_string(),],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), captured, source).map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// 存一个角色的随身关系（追随 / 寄宿 / 现身 / 两个「可自行」开关）。
@@ -681,14 +765,32 @@ impl SqliteCharacterMemoryRepository {
         character: &dio_core::session::CharacterId,
         state: &dio_core::session::CompanionState,
     ) -> Result<(), StoreError> {
+        self.save_companion_state_by(session, character, state, &StateSource::user())
+    }
+
+    /// [`Self::save_companion_state`]，按 `source` 记流水。
+    pub fn save_companion_state_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        state: &dio_core::session::CompanionState,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
         let state = state.clone().normalized();
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        conn.execute(
-            "INSERT INTO character_states (session, character, follow_target, reside_host, \
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_state(
+                conn,
+                session.as_str(),
+                character.as_str(),
+                &[state_journal::StateField::Companion],
+            )
+            .map_err(sq)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            conn.execute(
+                "INSERT INTO character_states (session, character, follow_target, reside_host, \
              manifested, may_leave, may_manifest, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT(session, character) DO UPDATE SET \
@@ -698,19 +800,21 @@ impl SqliteCharacterMemoryRepository {
                may_leave = excluded.may_leave, \
                may_manifest = excluded.may_manifest, \
                updated_at = excluded.updated_at",
-            params![
-                session.as_str(),
-                character.as_str(),
-                state.follow.as_ref().map(|c| c.as_str()).unwrap_or(""),
-                state.reside.as_ref().map(|c| c.as_str()).unwrap_or(""),
-                i64::from(state.manifested),
-                i64::from(state.may_leave),
-                i64::from(state.may_manifest),
-                now.to_string(),
-            ],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+                params![
+                    session.as_str(),
+                    character.as_str(),
+                    state.follow.as_ref().map(|c| c.as_str()).unwrap_or(""),
+                    state.reside.as_ref().map(|c| c.as_str()).unwrap_or(""),
+                    i64::from(state.manifested),
+                    i64::from(state.may_leave),
+                    i64::from(state.may_manifest),
+                    now.to_string(),
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), captured, source).map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// 读一个角色的随身关系；没有行就是默认（什么关系都没有）。
@@ -923,14 +1027,33 @@ impl SqliteCharacterMemoryRepository {
         character: &dio_core::session::CharacterId,
         interior: &EvolvedInterior,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        let render = |values: &[String]| -> String { render_evolved_list(values) };
-        conn.execute(
-            "INSERT INTO character_states (session, character, evolved_personality, \
+        self.save_evolved_interior_by(session, character, interior, &StateSource::user())
+    }
+
+    /// [`Self::save_evolved_interior`]，按 `source` 记流水。
+    pub fn save_evolved_interior_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        interior: &EvolvedInterior,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
+        use state_journal::StateField as F;
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_state(
+                conn,
+                session.as_str(),
+                character.as_str(),
+                &[F::Personality, F::Principles, F::Goals, F::Anchors],
+            )
+            .map_err(sq)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let render = |values: &[String]| -> String { render_evolved_list(values) };
+            conn.execute(
+                "INSERT INTO character_states (session, character, evolved_personality, \
              evolved_principles, evolved_long_term_goals, \
              evolved_role_anchors, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
@@ -940,18 +1063,20 @@ impl SqliteCharacterMemoryRepository {
                evolved_long_term_goals = excluded.evolved_long_term_goals, \
                evolved_role_anchors = excluded.evolved_role_anchors, \
                updated_at = excluded.updated_at",
-            params![
-                session.as_str(),
-                character.as_str(),
-                render(&interior.personality),
-                render(&interior.principles),
-                render(&interior.long_term_goals),
-                render(&interior.role_anchors),
-                now.to_string(),
-            ],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+                params![
+                    session.as_str(),
+                    character.as_str(),
+                    render(&interior.personality),
+                    render(&interior.principles),
+                    render(&interior.long_term_goals),
+                    render(&interior.role_anchors),
+                    now.to_string(),
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), captured, source).map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// Read back one character's own current interior, or `None` when it has
@@ -1044,12 +1169,41 @@ impl SqliteCharacterMemoryRepository {
         field: EvolvedField,
         values: &[String],
     ) -> Result<(), StoreError> {
+        self.save_evolved_field_by(session, character, field, values, &StateSource::user())
+    }
+
+    /// [`Self::save_evolved_field`]，按 `source` 记流水。
+    pub fn save_evolved_field_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        field: EvolvedField,
+        values: &[String],
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
         use dio_core::scope::EvolvedField as F;
-        let (column, rendered) = match field {
-            F::Personality => ("evolved_personality", render_evolved_list(values)),
-            F::Principles => ("evolved_principles", render_evolved_list(values)),
-            F::RoleAnchors => ("evolved_role_anchors", render_evolved_list(values)),
-            F::LongTermGoals => ("evolved_long_term_goals", render_evolved_list(values)),
+        use state_journal::StateField as J;
+        let (column, rendered, journal_field) = match field {
+            F::Personality => (
+                "evolved_personality",
+                render_evolved_list(values),
+                J::Personality,
+            ),
+            F::Principles => (
+                "evolved_principles",
+                render_evolved_list(values),
+                J::Principles,
+            ),
+            F::RoleAnchors => (
+                "evolved_role_anchors",
+                render_evolved_list(values),
+                J::Anchors,
+            ),
+            F::LongTermGoals => (
+                "evolved_long_term_goals",
+                render_evolved_list(values),
+                J::Goals,
+            ),
         };
         // The column is chosen from a closed enum, never from caller text, so it
         // can be pasted into the statement rather than bound. A statement built
@@ -1061,17 +1215,26 @@ impl SqliteCharacterMemoryRepository {
                {column} = excluded.{column}, \
                updated_at = excluded.updated_at"
         );
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        conn.execute(
-            &sql,
-            params![session.as_str(), character.as_str(), rendered, now],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_state(
+                conn,
+                session.as_str(),
+                character.as_str(),
+                &[journal_field],
+            )
+            .map_err(sq)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            conn.execute(
+                &sql,
+                params![session.as_str(), character.as_str(), rendered, now],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), captured, source).map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// The three evolvable columns exactly as the row holds them, untrimmed and
@@ -1854,33 +2017,54 @@ impl SqliteCharacterMemoryRepository {
         target: &dio_core::session::CharacterId,
         summary: &str,
     ) -> Result<(), StoreError> {
+        self.save_relationship_by(session, owner, target, summary, &StateSource::user())
+    }
+
+    /// [`Self::save_relationship`]，按 `source` 记流水。
+    pub fn save_relationship_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        owner: &dio_core::session::CharacterId,
+        target: &dio_core::session::CharacterId,
+        summary: &str,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
         if owner == target {
             return Err(StoreError::Sqlite(
                 "a relationship must have a target other than its owner".into(),
             ));
         }
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .to_string();
-        conn.execute(
-            "INSERT INTO character_relationships (session, owner, target, summary, updated_at)
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_relationship(
+                conn,
+                session.as_str(),
+                owner.as_str(),
+                target.as_str(),
+            )
+            .map_err(sq)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .to_string();
+            conn.execute(
+                "INSERT INTO character_relationships (session, owner, target, summary, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(session, owner, target) DO UPDATE SET
                summary = excluded.summary,
                updated_at = excluded.updated_at",
-            params![
-                session.as_str(),
-                owner.as_str(),
-                target.as_str(),
-                summary,
-                now,
-            ],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+                params![
+                    session.as_str(),
+                    owner.as_str(),
+                    target.as_str(),
+                    summary,
+                    now,
+                ],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), vec![captured], source).map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// Every relationship `owner` holds, for one session.
@@ -1925,18 +2109,43 @@ impl SqliteCharacterMemoryRepository {
 
     /// Drop every relationship `owner` holds. Used when a character leaves the
     /// session, so a later return does not resurrect a stale first impression.
+    ///
+    /// 流水记 `actor = user`（离场是主人的决定），每条删掉的关系一行。
     pub fn clear_relationships(
         &self,
         session: &dio_core::session::SessionId,
         owner: &dio_core::session::CharacterId,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "DELETE FROM character_relationships WHERE session = ?1 AND owner = ?2",
-            params![session.as_str(), owner.as_str()],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+        self.write_tx(|conn| {
+            let targets: Vec<String> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT target FROM character_relationships \
+                         WHERE session = ?1 AND owner = ?2 ORDER BY rowid",
+                    )
+                    .map_err(sq)?;
+                let rows = stmt
+                    .query_map(params![session.as_str(), owner.as_str()], |r| r.get(0))
+                    .map_err(sq)?;
+                rows.collect::<rusqlite::Result<Vec<String>>>()
+                    .map_err(sq)?
+            };
+            let mut captured = Vec::with_capacity(targets.len());
+            for t in &targets {
+                captured.push(
+                    state_journal::capture_relationship(conn, session.as_str(), owner.as_str(), t)
+                        .map_err(sq)?,
+                );
+            }
+            conn.execute(
+                "DELETE FROM character_relationships WHERE session = ?1 AND owner = ?2",
+                params![session.as_str(), owner.as_str()],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), captured, &StateSource::user())
+                .map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// Drop **one** relationship `owner` holds toward `target`.
@@ -1949,14 +2158,24 @@ impl SqliteCharacterMemoryRepository {
         owner: &dio_core::session::CharacterId,
         target: &dio_core::session::CharacterId,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "DELETE FROM character_relationships \
-             WHERE session = ?1 AND owner = ?2 AND target = ?3",
-            params![session.as_str(), owner.as_str(), target.as_str()],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_relationship(
+                conn,
+                session.as_str(),
+                owner.as_str(),
+                target.as_str(),
+            )
+            .map_err(sq)?;
+            conn.execute(
+                "DELETE FROM character_relationships \
+                 WHERE session = ?1 AND owner = ?2 AND target = ?3",
+                params![session.as_str(), owner.as_str(), target.as_str()],
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(conn, session.as_str(), vec![captured], &StateSource::user())
+                .map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// Save one Chat→Memory mark (feat/llm-tools Phase 3).
@@ -2936,6 +3155,8 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                state_journal::rename_position(&tx, session, 1, &[], &old_name, new_name)
+                    .map_err(sq)?;
                 rewritten += rewrite_path_column(
                     &tx,
                     "turns",
@@ -2986,6 +3207,15 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, zone, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                state_journal::rename_position(
+                    &tx,
+                    session,
+                    2,
+                    &[(1, zone.as_str())],
+                    &old_name,
+                    new_name,
+                )
+                .map_err(sq)?;
                 rewritten += rewrite_path_column(
                     &tx,
                     "turns",
@@ -3122,6 +3352,8 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                state_journal::rename_position(&tx, session, 0, &[], old_name, new_name)
+                    .map_err(sq)?;
                 rewritten += rewrite_path_column(
                     &tx,
                     "turns",
@@ -3167,6 +3399,8 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, realm, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                state_journal::rename_position(&tx, session, 1, &[(0, realm)], old_name, new_name)
+                    .map_err(sq)?;
                 let guards = [(0usize, realm)];
                 rewritten += rewrite_path_column(
                     &tx, "turns", "scene_id", session, 1, &guards, old_name, new_name,
@@ -3198,6 +3432,15 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, realm, zone, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                state_journal::rename_position(
+                    &tx,
+                    session,
+                    2,
+                    &[(0, realm), (1, zone)],
+                    old_name,
+                    new_name,
+                )
+                .map_err(sq)?;
                 let guards = [(0usize, realm), (1usize, zone)];
                 rewritten += rewrite_path_column(
                     &tx, "turns", "scene_id", session, 2, &guards, old_name, new_name,
@@ -3232,6 +3475,15 @@ impl SqliteCharacterMemoryRepository {
                         params![new_name, session, realm, zone, scene, old_name],
                     )
                     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                state_journal::rename_position(
+                    &tx,
+                    session,
+                    3,
+                    &[(0, realm), (1, zone), (2, scene)],
+                    old_name,
+                    new_name,
+                )
+                .map_err(sq)?;
                 //  隔音的处在 `turns.scene_id` 里是第四段（v46），开关也按路径记。
                 let guards = [(0usize, realm), (1usize, zone), (2usize, scene)];
                 rewritten += rewrite_path_column(
@@ -3441,7 +3693,7 @@ impl SqliteCharacterMemoryRepository {
         let mut stmt = conn
             .prepare(
                 "SELECT id, session, target_id, field, before_value, after_value, \
-                 reason, proposed_by, proposed_at FROM pending_state_changes \
+                 reason, proposed_by, proposed_at, source_turn FROM pending_state_changes \
                  WHERE session = ?1 ORDER BY id DESC",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -3457,6 +3709,7 @@ impl SqliteCharacterMemoryRepository {
                     reason: r.get(6)?,
                     proposed_by: r.get(7)?,
                     proposed_at: r.get(8)?,
+                    source_turn: r.get(9)?,
                 })
             })
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -3465,6 +3718,22 @@ impl SqliteCharacterMemoryRepository {
             out.push(row.map_err(|e| StoreError::Sqlite(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    /// 记下提议是哪一句回复提的（v47）。批准落地时，那次写入的流水以它为来源。
+    pub fn set_pending_state_change_source(
+        &self,
+        session: &str,
+        id: i64,
+        source_turn: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        conn.execute(
+            "UPDATE pending_state_changes SET source_turn = ?3 WHERE session = ?1 AND id = ?2",
+            params![session, id, source_turn],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        Ok(())
     }
 
     pub fn reject_pending_state_change(
@@ -3513,6 +3782,9 @@ pub struct PendingStateChange {
     pub reason: String,
     pub proposed_by: String,
     pub proposed_at: String,
+    /// 提这条提议的那句回复（v47；空串 = 旧提议）。
+    #[serde(default)]
+    pub source_turn: String,
 }
 
 /// One Chat→Memory mark, as the write LLM sees it.

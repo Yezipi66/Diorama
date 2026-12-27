@@ -1,0 +1,1120 @@
+//! 状态流水账（v47）：角色状态、关系、位置的**唯一写入口**。
+//!
+//! # 为什么要它
+//!
+//! 删除 / 重生成一条发言时，那条发言带来的状态变化也该撤回（见
+//! `docs/design/STATE_OWNERSHIP_CONTRACT.md` §五）。旧做法是每条新发言落库时
+//! 拍一张整场快照（`state_snapshots`），只在删除连续到末尾时整表覆盖回去。
+//! 流水账换成按字段记账：谁、因为哪几条发言、把哪个字段从什么改成了什么。
+//!
+//! # 一行流水
+//!
+//! `state_journal(id, session, actor, table_name, row_key, field,
+//! before_json, after_json, created_at, retracted_at)`，来源发言另存在
+//! `state_journal_sources(journal_id, turn)`：一次写入可以有多条来源（StateLLM
+//! 读的是一段证据窗口），一张链接表比一列 JSON 好查（按发言找流水要走索引）。
+//!
+//! 与契约文字的两处出入（已写回契约）：
+//!
+//! * 列名是 `before_json` / `after_json`：`before` / `after` 在 SQLite 里是
+//!   关键字，裸写容易在某条语句里忘了加引号；
+//! * `source_turn` 不是一列，是上面那张链接表。
+//!
+//! # 记哪些字段
+//!
+//! * `character_states`，`row_key` = 角色 id：`health`、`position`（界/域/场/处
+//!   四列一起记，一次移动是一件事）、`emotional_state`、四个 `evolved_*`、
+//!   `companion`（追随 / 寄宿 / 现身与两个开关五列一起记）。冷启动计数与会话
+//!   卡实例不记：前者是运行时计数，后者归卡片修订（不在第一期）。
+//! * `character_relationships`，`row_key` = `owner/target`，字段 `summary`；
+//!   `null` = 没有这一行（新建记 `before = null`，删除记 `after = null`）。
+//!
+//! `character_states` 一行不会因为撤回被删掉：它同时是「这个人在不在这个世界」
+//! 的名册行，还挂着冷启动等别的列。某个字段重算成 `null`（这一行在第一条流水
+//! 之前还不存在）时，只把这个字段写回列默认值。
+//!
+//! # 追随者的位置不记账
+//!
+//! 追随者 / 寄宿者的位置由玩家推导（`dio_app::companion::reconcile`），走
+//! [`write_derived_position`]，不写流水。玩家位置被撤回后由调用方重新对齐。
+//!
+//! # 写入
+//!
+//! 每个写入函数在同一个事务里：读旧值 → 执行原来的那条 SQL → 读新值 → 对每个
+//! 变了的字段追加一行流水并挂上来源。没变的字段不记（每轮开头的绑定会把位置
+//! 原样再写一遍，那不是一次变化）。
+//!
+//! # 撤回
+//!
+//! [`retract`]：来源落在给定发言里的流水全部标 `retracted_at`，受影响的每个
+//! `(table, row_key, field)` 按剩余流水重算：最后一条未撤回的 `after`；全部
+//! 撤回则取最早一条的 `before`。与删除顺序无关，中间删、跳着删都一样。
+//! [`unretract`] 反过来清掉 `retracted_at` 再同样重算。
+
+use rusqlite::types::Value;
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde_json::{Map, Value as Json};
+
+/// 谁写的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateActor {
+    /// 角色自改（【记】、自身状态标记、角色自己的工具）。
+    SelfWrite,
+    /// 提议获批。
+    Approved,
+    /// 状态模型结算。
+    StateLlm,
+    /// 后台任务。
+    Bg,
+    /// 主人手改（设置页、斜杠命令）。没有来源发言，删除对话永远不撤它。
+    User,
+    /// 引擎自己的种子写入（开场位置、绑定时的基线、加入名册）。没有来源发言。
+    ///
+    /// 契约 §5.2 列了五种；这一种是实现时补的：把「开场时站在哪」记成主人
+    /// 手改不对，记成角色自改更不对。它和 `user` 一样不会被删除撤回。
+    System,
+}
+
+impl StateActor {
+    /// 存进 `actor` 列的写法。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SelfWrite => "self",
+            Self::Approved => "approved",
+            Self::StateLlm => "state_llm",
+            Self::Bg => "bg",
+            Self::User => "user",
+            Self::System => "system",
+        }
+    }
+}
+
+/// 一次写入的出处：谁写的、因为哪几条发言。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSource {
+    /// 谁写的。
+    pub actor: StateActor,
+    /// 由哪几条发言产生。主人手改与种子写入为空。
+    pub turns: Vec<String>,
+}
+
+impl StateSource {
+    /// 任意出处。空串的发言 id 会被丢掉。
+    pub fn new<I, S>(actor: StateActor, turns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut out: Vec<String> = Vec::new();
+        for t in turns {
+            let t: String = t.into();
+            if !t.trim().is_empty() && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        Self { actor, turns: out }
+    }
+
+    /// 主人手改：没有来源发言。
+    pub fn user() -> Self {
+        Self {
+            actor: StateActor::User,
+            turns: Vec::new(),
+        }
+    }
+
+    /// 引擎种子写入：没有来源发言。
+    pub fn system() -> Self {
+        Self {
+            actor: StateActor::System,
+            turns: Vec::new(),
+        }
+    }
+}
+
+/// 删除时撤回哪些字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetractPolicy {
+    /// 位置是否一并撤回（设置「位置也一并撤回」）。
+    pub include_positions: bool,
+}
+
+impl Default for RetractPolicy {
+    fn default() -> Self {
+        Self {
+            include_positions: true,
+        }
+    }
+}
+
+/// 一次撤回（或恢复）的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RetractReport {
+    /// 这组发言名下有没有流水（不论这次撤没撤）。没有 = 流水上线前的旧发言，
+    /// 或者这几条发言本来就没改过状态。
+    pub journaled: bool,
+    /// 这次标了（或清掉了）`retracted_at` 的流水条数。
+    pub rows: usize,
+    /// 重算后值真的变了的字段数。
+    pub changed_fields: usize,
+    /// 位置被重算过的角色（调用方据此重新对齐追随者）。
+    pub moved: Vec<String>,
+    /// 健康或位置变了的角色（已各追加一行状态历史）。
+    pub restated: Vec<String>,
+}
+
+pub(super) const T_STATES: &str = "character_states";
+pub(super) const T_RELS: &str = "character_relationships";
+
+/// `character_states` 里记账的字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StateField {
+    Health,
+    Position,
+    Emotional,
+    Personality,
+    Principles,
+    Goals,
+    Anchors,
+    Companion,
+}
+
+pub(super) const ALL_STATE_FIELDS: [StateField; 8] = [
+    StateField::Health,
+    StateField::Position,
+    StateField::Emotional,
+    StateField::Personality,
+    StateField::Principles,
+    StateField::Goals,
+    StateField::Anchors,
+    StateField::Companion,
+];
+
+impl StateField {
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Health => "health",
+            Self::Position => "position",
+            Self::Emotional => "emotional_state",
+            Self::Personality => "evolved_personality",
+            Self::Principles => "evolved_principles",
+            Self::Goals => "evolved_long_term_goals",
+            Self::Anchors => "evolved_role_anchors",
+            Self::Companion => "companion",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        ALL_STATE_FIELDS.iter().copied().find(|f| f.key() == key)
+    }
+
+    /// 这个字段占的列，以及每列的默认值（字段重算成 `null` 时写回它）。
+    fn columns(self) -> &'static [(&'static str, Default_)] {
+        use Default_::{Int, Text};
+        match self {
+            Self::Health => &[("health", Text("Normal"))],
+            Self::Position => &[
+                ("realm", Text("")),
+                ("zone", Text("")),
+                ("scene", Text("")),
+                ("detail", Text("")),
+            ],
+            Self::Emotional => &[("emotional_state", Text(""))],
+            Self::Personality => &[("evolved_personality", Text(""))],
+            Self::Principles => &[("evolved_principles", Text(""))],
+            Self::Goals => &[("evolved_long_term_goals", Text(""))],
+            Self::Anchors => &[("evolved_role_anchors", Text(""))],
+            Self::Companion => &[
+                ("follow_target", Text("")),
+                ("reside_host", Text("")),
+                ("manifested", Int(0)),
+                ("may_leave", Int(0)),
+                ("may_manifest", Int(0)),
+            ],
+        }
+    }
+
+    /// 单列字段存成一个 JSON 值，多列字段存成按列名的对象。
+    fn multi(self) -> bool {
+        self.columns().len() > 1
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Default_ {
+    Text(&'static str),
+    Int(i64),
+}
+
+impl Default_ {
+    fn value(self) -> Value {
+        match self {
+            Self::Text(s) => Value::Text(s.to_string()),
+            Self::Int(i) => Value::Integer(i),
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn to_json(v: Value) -> Json {
+    match v {
+        Value::Null => Json::Null,
+        Value::Integer(i) => Json::from(i),
+        Value::Real(f) => serde_json::Number::from_f64(f)
+            .map(Json::Number)
+            .unwrap_or(Json::Null),
+        Value::Text(s) => Json::String(s),
+        Value::Blob(b) => Json::String(String::from_utf8_lossy(&b).into_owned()),
+    }
+}
+
+fn from_json(v: &Json) -> Value {
+    match v {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Integer(i64::from(*b)),
+        Json::Number(n) => n
+            .as_i64()
+            .map(Value::Integer)
+            .or_else(|| n.as_f64().map(Value::Real))
+            .unwrap_or(Value::Null),
+        Json::String(s) => Value::Text(s.clone()),
+        other => Value::Text(other.to_string()),
+    }
+}
+
+/// 关系的 `row_key`。角色 id 里没有 `/`。
+pub(super) fn rel_key(owner: &str, target: &str) -> String {
+    format!("{owner}/{target}")
+}
+
+fn split_rel_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once('/')
+}
+
+/// 读一个 `character_states` 字段的当前值；这一行不存在时为 `None`。
+pub(super) fn read_state_field(
+    tx: &Transaction<'_>,
+    session: &str,
+    character: &str,
+    field: StateField,
+) -> rusqlite::Result<Option<Json>> {
+    let cols = field.columns();
+    let names = cols.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ");
+    let row: Option<Vec<Value>> = tx
+        .query_row(
+            &format!("SELECT {names} FROM character_states WHERE session = ?1 AND character = ?2"),
+            params![session, character],
+            |r| {
+                let mut out = Vec::with_capacity(cols.len());
+                for i in 0..cols.len() {
+                    out.push(r.get::<_, Value>(i)?);
+                }
+                Ok(out)
+            },
+        )
+        .optional()?;
+    Ok(row.map(|values| {
+        if field.multi() {
+            let mut obj = Map::new();
+            for ((name, _), v) in cols.iter().zip(values) {
+                obj.insert((*name).to_string(), to_json(v));
+            }
+            Json::Object(obj)
+        } else {
+            to_json(values.into_iter().next().unwrap_or(Value::Null))
+        }
+    }))
+}
+
+/// 读一条关系的当前值；没有这一行时为 `None`。
+pub(super) fn read_relationship(
+    tx: &Transaction<'_>,
+    session: &str,
+    owner: &str,
+    target: &str,
+) -> rusqlite::Result<Option<Json>> {
+    let row: Option<String> = tx
+        .query_row(
+            "SELECT summary FROM character_relationships \
+             WHERE session = ?1 AND owner = ?2 AND target = ?3",
+            params![session, owner, target],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(row.map(Json::String))
+}
+
+/// 一个字段在写入前的样子，写完之后拿来比。
+pub(super) struct Captured {
+    table: &'static str,
+    row_key: String,
+    field: &'static str,
+    state_field: Option<StateField>,
+    before: Option<Json>,
+}
+
+/// 写入前读下一个 `character_states` 角色的这些字段。
+pub(super) fn capture_state(
+    tx: &Transaction<'_>,
+    session: &str,
+    character: &str,
+    fields: &[StateField],
+) -> rusqlite::Result<Vec<Captured>> {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        out.push(Captured {
+            table: T_STATES,
+            row_key: character.to_string(),
+            field: f.key(),
+            state_field: Some(*f),
+            before: read_state_field(tx, session, character, *f)?,
+        });
+    }
+    Ok(out)
+}
+
+/// 写入前读下一条关系。
+pub(super) fn capture_relationship(
+    tx: &Transaction<'_>,
+    session: &str,
+    owner: &str,
+    target: &str,
+) -> rusqlite::Result<Captured> {
+    Ok(Captured {
+        table: T_RELS,
+        row_key: rel_key(owner, target),
+        field: "summary",
+        state_field: None,
+        before: read_relationship(tx, session, owner, target)?,
+    })
+}
+
+fn current_of(tx: &Transaction<'_>, session: &str, c: &Captured) -> rusqlite::Result<Option<Json>> {
+    match c.state_field {
+        Some(f) => read_state_field(tx, session, &c.row_key, f),
+        None => match split_rel_key(&c.row_key) {
+            Some((o, t)) => read_relationship(tx, session, o, t),
+            None => Ok(None),
+        },
+    }
+}
+
+/// 写入之后：每个变了的字段追加一行流水并挂上来源。返回追加的条数。
+pub(super) fn commit(
+    tx: &Transaction<'_>,
+    session: &str,
+    captured: Vec<Captured>,
+    source: &StateSource,
+) -> rusqlite::Result<usize> {
+    let mut n = 0;
+    for c in captured {
+        let after = current_of(tx, session, &c)?;
+        if after == c.before {
+            continue;
+        }
+        append(
+            tx,
+            session,
+            c.table,
+            &c.row_key,
+            c.field,
+            c.before.as_ref(),
+            after.as_ref(),
+            source,
+        )?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append(
+    tx: &Transaction<'_>,
+    session: &str,
+    table: &str,
+    row_key: &str,
+    field: &str,
+    before: Option<&Json>,
+    after: Option<&Json>,
+    source: &StateSource,
+) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO state_journal \
+         (session, actor, table_name, row_key, field, before_json, after_json, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            session,
+            source.actor.as_str(),
+            table,
+            row_key,
+            field,
+            before.map(Json::to_string),
+            after.map(Json::to_string),
+            now_ms(),
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    for turn in &source.turns {
+        tx.execute(
+            "INSERT OR IGNORE INTO state_journal_sources (journal_id, turn) VALUES (?1, ?2)",
+            params![id, turn],
+        )?;
+    }
+    Ok(id)
+}
+
+/// 把一个字段写成给定的值（`None` = 列默认值 / 删掉关系行）。
+fn apply_value(
+    tx: &Transaction<'_>,
+    session: &str,
+    table: &str,
+    row_key: &str,
+    field: &str,
+    value: Option<&Json>,
+) -> rusqlite::Result<()> {
+    let now = now_ms().to_string();
+    if table == T_RELS {
+        let Some((owner, target)) = split_rel_key(row_key) else {
+            return Ok(());
+        };
+        match value.and_then(Json::as_str) {
+            Some(summary) => {
+                tx.execute(
+                    "INSERT INTO character_relationships (session, owner, target, summary, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT(session, owner, target) DO UPDATE SET \
+                       summary = excluded.summary, updated_at = excluded.updated_at",
+                    params![session, owner, target, summary, now],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "DELETE FROM character_relationships \
+                     WHERE session = ?1 AND owner = ?2 AND target = ?3",
+                    params![session, owner, target],
+                )?;
+            }
+        }
+        return Ok(());
+    }
+    let Some(sf) = StateField::from_key(field) else {
+        return Ok(());
+    };
+    let cols = sf.columns();
+    let values: Vec<Value> = cols
+        .iter()
+        .map(|(name, default)| {
+            let picked = match value {
+                None => None,
+                Some(v) if sf.multi() => v.get(*name).filter(|x| !x.is_null()).map(from_json),
+                Some(v) => (!v.is_null()).then(|| from_json(v)),
+            };
+            picked.unwrap_or_else(|| default.value())
+        })
+        .collect();
+    let exists: bool = tx
+        .query_row(
+            "SELECT COUNT(*) FROM character_states WHERE session = ?1 AND character = ?2",
+            params![session, row_key],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)?;
+    if !exists && value.is_none() {
+        // 这一行在第一条流水之前就不存在，现在也不存在：没有要写回的东西。
+        return Ok(());
+    }
+    let names: Vec<&str> = cols.iter().map(|(c, _)| *c).collect();
+    let marks = (0..names.len())
+        .map(|i| format!("?{}", i + 4))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let updates = names
+        .iter()
+        .map(|c| format!("{c} = excluded.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO character_states (session, character, updated_at, {}) \
+         VALUES (?1, ?2, ?3, {marks}) \
+         ON CONFLICT(session, character) DO UPDATE SET {updates}, updated_at = excluded.updated_at",
+        names.join(", ")
+    );
+    let mut all: Vec<Value> = vec![
+        Value::Text(session.to_string()),
+        Value::Text(row_key.to_string()),
+        Value::Text(now),
+    ];
+    all.extend(values);
+    tx.execute(&sql, rusqlite::params_from_iter(all))?;
+    Ok(())
+}
+
+/// 不写流水的位置写入：追随者 / 寄宿者跟着玩家走（位置由玩家推导）。
+pub(super) fn write_derived_position(
+    tx: &Transaction<'_>,
+    session: &str,
+    character: &str,
+    position: &dio_core::session::position::CharacterPosition,
+) -> rusqlite::Result<()> {
+    let mut obj = Map::new();
+    obj.insert("realm".into(), Json::String(position.realm.to_string()));
+    obj.insert("zone".into(), Json::String(position.zone.to_string()));
+    obj.insert("scene".into(), Json::String(position.scene.to_string()));
+    obj.insert(
+        "detail".into(),
+        Json::String(
+            position
+                .detail
+                .as_ref()
+                .map(|d| d.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    apply_value(
+        tx,
+        session,
+        T_STATES,
+        character,
+        "position",
+        Some(&Json::Object(obj)),
+    )
+}
+
+type Key = (String, String, String);
+
+/// 某组发言名下（未撤回 / 已撤回）的流水 id 与它们的键。
+fn rows_for_turns(
+    tx: &Transaction<'_>,
+    session: &str,
+    turns: &[String],
+    retracted: bool,
+    policy: RetractPolicy,
+) -> rusqlite::Result<(bool, Vec<(i64, Key)>)> {
+    let mut journaled = false;
+    let mut out: Vec<(i64, Key)> = Vec::new();
+    let mut stmt = tx.prepare(
+        "SELECT j.id, j.table_name, j.row_key, j.field, j.retracted_at IS NOT NULL \
+         FROM state_journal j JOIN state_journal_sources s ON s.journal_id = j.id \
+         WHERE j.session = ?1 AND s.turn = ?2 ORDER BY j.id",
+    )?;
+    for turn in turns {
+        let rows = stmt.query_map(params![session, turn], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, table, key, field, is_retracted) = row?;
+            journaled = true;
+            if is_retracted != retracted {
+                continue;
+            }
+            if !policy.include_positions && table == T_STATES && field == "position" {
+                continue;
+            }
+            if out.iter().any(|(i, _)| *i == id) {
+                continue;
+            }
+            out.push((id, (table, key, field)));
+        }
+    }
+    Ok((journaled, out))
+}
+
+/// 按剩余流水算一个键现在该是什么：最后一条未撤回的 `after`；全部撤回则取
+/// 最早一条的 `before`。没有流水时返回 `None`（不该发生：调用方只对有流水的键问）。
+fn recompute_value(
+    tx: &Transaction<'_>,
+    session: &str,
+    key: &Key,
+) -> rusqlite::Result<Option<Option<Json>>> {
+    let parse =
+        |s: Option<String>| -> Option<Json> { s.and_then(|s| serde_json::from_str(&s).ok()) };
+    let live: Option<Option<String>> = tx
+        .query_row(
+            "SELECT after_json FROM state_journal \
+             WHERE session = ?1 AND table_name = ?2 AND row_key = ?3 AND field = ?4 \
+               AND retracted_at IS NULL ORDER BY id DESC LIMIT 1",
+            params![session, key.0, key.1, key.2],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(after) = live {
+        return Ok(Some(parse(after)));
+    }
+    let first: Option<Option<String>> = tx
+        .query_row(
+            "SELECT before_json FROM state_journal \
+             WHERE session = ?1 AND table_name = ?2 AND row_key = ?3 AND field = ?4 \
+             ORDER BY id ASC LIMIT 1",
+            params![session, key.0, key.1, key.2],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(first.map(parse))
+}
+
+fn current_value(tx: &Transaction<'_>, session: &str, key: &Key) -> rusqlite::Result<Option<Json>> {
+    if key.0 == T_RELS {
+        return match split_rel_key(&key.1) {
+            Some((o, t)) => read_relationship(tx, session, o, t),
+            None => Ok(None),
+        };
+    }
+    match StateField::from_key(&key.2) {
+        Some(f) => read_state_field(tx, session, &key.1, f),
+        None => Ok(None),
+    }
+}
+
+/// 值是否「等于」：`None` 与全默认值的那一行在读回时不同，但写回默认值之后
+/// 再读，读到的就是默认值 —— 这里按写回之后会读到的样子比。
+fn same(
+    tx: &Transaction<'_>,
+    session: &str,
+    key: &Key,
+    want: &Option<Json>,
+) -> rusqlite::Result<bool> {
+    let now = current_value(tx, session, key)?;
+    if &now == want {
+        return Ok(true);
+    }
+    if want.is_none() && key.0 == T_STATES {
+        if let (Some(f), Some(now)) = (StateField::from_key(&key.2), now.as_ref()) {
+            let defaults: Vec<Json> = f
+                .columns()
+                .iter()
+                .map(|(_, d)| to_json(d.value()))
+                .collect();
+            let as_default = if f.multi() {
+                let mut obj = Map::new();
+                for ((name, _), d) in f.columns().iter().zip(defaults) {
+                    obj.insert((*name).to_string(), d);
+                }
+                Json::Object(obj)
+            } else {
+                defaults.into_iter().next().unwrap_or(Json::Null)
+            };
+            return Ok(*now == as_default);
+        }
+    }
+    Ok(false)
+}
+
+fn recompute_keys(
+    tx: &Transaction<'_>,
+    session: &str,
+    keys: &[Key],
+    reason: &str,
+    report: &mut RetractReport,
+) -> rusqlite::Result<()> {
+    let mut restated: Vec<String> = Vec::new();
+    for key in keys {
+        let Some(want) = recompute_value(tx, session, key)? else {
+            continue;
+        };
+        if same(tx, session, key, &want)? {
+            continue;
+        }
+        apply_value(tx, session, &key.0, &key.1, &key.2, want.as_ref())?;
+        report.changed_fields += 1;
+        if key.0 == T_STATES && key.2 == "position" && !report.moved.contains(&key.1) {
+            report.moved.push(key.1.clone());
+        }
+        if key.0 == T_STATES
+            && (key.2 == "position" || key.2 == "health")
+            && !restated.contains(&key.1)
+        {
+            restated.push(key.1.clone());
+        }
+    }
+    // 状态历史只追加：记下这次重算，让「为什么位置变了」查得到，也让按「最新一行
+    // 历史」去重的写入方读到撤回之后的值。`at_seq` 落在剩下的最后一条发言之后。
+    if !restated.is_empty() {
+        let at_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM turns WHERE session = ?1 AND superseded_by = ''",
+            params![session],
+            |r| r.get(0),
+        )?;
+        let now = now_ms().to_string();
+        for character in &restated {
+            let row: Option<(String, String, String, String, String)> = tx
+                .query_row(
+                    "SELECT health, realm, zone, scene, detail FROM character_states \
+                     WHERE session = ?1 AND character = ?2",
+                    params![session, character],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let Some((health, realm, zone, scene, detail)) = row else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO state_history (session, character, health, realm, zone, scene, detail, reason, changed_at, at_seq) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![session, character, health, realm, zone, scene, detail, reason, now, at_seq],
+            )?;
+        }
+    }
+    report.restated = restated;
+    Ok(())
+}
+
+fn distinct_keys(rows: &[(i64, Key)]) -> Vec<Key> {
+    let mut keys: Vec<Key> = Vec::new();
+    for (_, k) in rows {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    keys
+}
+
+/// 把一组发言扩成「这几句话」：沿 `superseded_by` 把被它们顶替的旧版本也算进来。
+///
+/// 手改留下的旧版本、挑候选换下的旧行，说的是同一句话；那句话名下的账记在
+/// 当时那一行的 id 上。删掉现在这一版，旧版本记的账也该一起撤。
+fn with_lineage(tx: &Transaction<'_>, turns: &[String]) -> rusqlite::Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for t in turns {
+        if !out.contains(t) {
+            out.push(t.clone());
+        }
+    }
+    let mut stmt = tx.prepare("SELECT id FROM turns WHERE superseded_by = ?1")?;
+    let mut at = 0;
+    while at < out.len() && out.len() < 4096 {
+        let id = out[at].clone();
+        at += 1;
+        let older = stmt
+            .query_map(params![id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for o in older {
+            if !out.contains(&o) {
+                out.push(o);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 撤掉这组发言记的账，并按剩余流水重算受影响的字段（契约 §5.3）。
+pub(super) fn retract(
+    tx: &Transaction<'_>,
+    session: &str,
+    turns: &[String],
+    policy: RetractPolicy,
+    reason: &str,
+) -> rusqlite::Result<RetractReport> {
+    let turns = &with_lineage(tx, turns)?;
+    let (journaled, rows) = rows_for_turns(tx, session, turns, false, policy)?;
+    let mut report = RetractReport {
+        journaled,
+        rows: rows.len(),
+        ..RetractReport::default()
+    };
+    if rows.is_empty() {
+        return Ok(report);
+    }
+    let now = now_ms();
+    for (id, _) in &rows {
+        tx.execute(
+            "UPDATE state_journal SET retracted_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+    }
+    recompute_keys(tx, session, &distinct_keys(&rows), reason, &mut report)?;
+    Ok(report)
+}
+
+/// 撤回的反面：恢复软删除的发言时清掉它们流水的 `retracted_at`，同样重算（§5.6）。
+///
+/// 一条流水有多条来源时，只要还有一条来源仍是删除状态就不恢复：契约说「来源里
+/// 只要有一条被删，整次写入撤回」，恢复其中一条不改变这一点。
+pub(super) fn unretract(
+    tx: &Transaction<'_>,
+    session: &str,
+    turns: &[String],
+    policy: RetractPolicy,
+    reason: &str,
+) -> rusqlite::Result<RetractReport> {
+    let turns = &with_lineage(tx, turns)?;
+    let (journaled, rows) = rows_for_turns(tx, session, turns, true, policy)?;
+    let mut keep: Vec<(i64, Key)> = Vec::new();
+    for (id, key) in rows {
+        let mut other_gone = 0;
+        {
+            let mut stmt = tx.prepare(
+                "SELECT s.turn FROM state_journal_sources s JOIN turns t ON t.id = s.turn \
+                 WHERE s.journal_id = ?1 AND t.superseded_by <> ''",
+            )?;
+            let ids = stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
+            for t in ids {
+                if !turns.contains(&t?) {
+                    other_gone += 1;
+                }
+            }
+        }
+        if other_gone == 0 {
+            keep.push((id, key));
+        }
+    }
+    let mut report = RetractReport {
+        journaled,
+        rows: keep.len(),
+        ..RetractReport::default()
+    };
+    if keep.is_empty() {
+        return Ok(report);
+    }
+    for (id, _) in &keep {
+        tx.execute(
+            "UPDATE state_journal SET retracted_at = NULL WHERE id = ?1",
+            params![id],
+        )?;
+    }
+    recompute_keys(tx, session, &distinct_keys(&keep), reason, &mut report)?;
+    Ok(report)
+}
+
+/// 给这一场 `since` 之后、还没有任何来源的角色自改流水挂上一条来源发言。
+///
+/// 角色在回复落库之前就动了的那几样（工具里的离开追随、自述移动、`timing=now`
+/// 的自身状态）写的时候还没有回复的 id；回复落库后由聊天循环补上。
+pub(super) fn attach_orphans(
+    tx: &Transaction<'_>,
+    session: &str,
+    since: i64,
+    turn: &str,
+) -> rusqlite::Result<usize> {
+    if turn.trim().is_empty() {
+        return Ok(0);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO state_journal_sources (journal_id, turn) \
+         SELECT j.id, ?3 FROM state_journal j \
+         WHERE j.session = ?1 AND j.id > ?2 AND j.actor = 'self' \
+           AND NOT EXISTS (SELECT 1 FROM state_journal_sources s WHERE s.journal_id = j.id)",
+        params![session, since, turn],
+    )
+}
+
+/// 地点改名时把流水里的位置一并改掉，不然撤回会把旧名字写回去。
+///
+/// `level` 是被改名那一段（0 界、1 域、2 场、3 处），`guards` 是它上面几段必须
+/// 相等的值（与 `character_states` 的改名条件同一口径）。
+pub(super) fn rename_position(
+    tx: &Transaction<'_>,
+    session: &str,
+    level: usize,
+    guards: &[(usize, &str)],
+    old_name: &str,
+    new_name: &str,
+) -> rusqlite::Result<usize> {
+    const KEYS: [&str; 4] = ["realm", "zone", "scene", "detail"];
+    let Some(target) = KEYS.get(level) else {
+        return Ok(0);
+    };
+    let rows: Vec<(i64, Option<String>, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, before_json, after_json FROM state_journal \
+             WHERE session = ?1 AND table_name = 'character_states' AND field = 'position'",
+        )?;
+        let it = stmt.query_map(params![session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        it.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let fix = |raw: &Option<String>| -> Option<String> {
+        let mut v: Json = serde_json::from_str(raw.as_deref()?).ok()?;
+        let obj = v.as_object_mut()?;
+        let ok = guards.iter().all(|(i, want)| {
+            KEYS.get(*i)
+                .and_then(|k| obj.get(*k))
+                .and_then(Json::as_str)
+                == Some(*want)
+        });
+        if !ok || obj.get(*target).and_then(Json::as_str) != Some(old_name) {
+            return None;
+        }
+        obj.insert((*target).to_string(), Json::String(new_name.to_string()));
+        Some(v.to_string())
+    };
+    let mut n = 0;
+    for (id, before, after) in rows {
+        let b = fix(&before);
+        let a = fix(&after);
+        if b.is_none() && a.is_none() {
+            continue;
+        }
+        tx.execute(
+            "UPDATE state_journal SET before_json = ?2, after_json = ?3 WHERE id = ?1",
+            params![id, b.or(before), a.or(after)],
+        )?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// 这一场流水的最大 id（没有流水为 0）。聊天循环拿它当「从这里之后」的标记。
+pub(super) fn head(tx: &Transaction<'_>, session: &str) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM state_journal WHERE session = ?1",
+        params![session],
+        |r| r.get(0),
+    )
+}
+
+/// 一行流水，给测试与排查看。
+#[derive(Debug, Clone, PartialEq)]
+pub struct JournalEntry {
+    /// 流水号。
+    pub id: i64,
+    /// 谁写的（`self` / `approved` / `state_llm` / `bg` / `user` / `system`）。
+    pub actor: String,
+    /// 哪张表。
+    pub table_name: String,
+    /// 哪一行（角色 id，或关系的 `owner/target`）。
+    pub row_key: String,
+    /// 哪个字段。
+    pub field: String,
+    /// 改前（`None` = 这一行还不存在）。
+    pub before: Option<Json>,
+    /// 改后（`None` = 这一行被删掉）。
+    pub after: Option<Json>,
+    /// 来源发言。
+    pub sources: Vec<String>,
+    /// 是否已撤回。
+    pub retracted: bool,
+}
+
+pub(super) fn entries(tx: &Transaction<'_>, session: &str) -> rusqlite::Result<Vec<JournalEntry>> {
+    let mut stmt = tx.prepare(
+        "SELECT id, actor, table_name, row_key, field, before_json, after_json, retracted_at IS NOT NULL \
+         FROM state_journal WHERE session = ?1 ORDER BY id",
+    )?;
+    let parse =
+        |s: Option<String>| -> Option<Json> { s.and_then(|s| serde_json::from_str(&s).ok()) };
+    let rows = stmt
+        .query_map(params![session], |r| {
+            Ok(JournalEntry {
+                id: r.get(0)?,
+                actor: r.get(1)?,
+                table_name: r.get(2)?,
+                row_key: r.get(3)?,
+                field: r.get(4)?,
+                before: parse(r.get(5)?),
+                after: parse(r.get(6)?),
+                sources: Vec::new(),
+                retracted: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    let mut src =
+        tx.prepare("SELECT turn FROM state_journal_sources WHERE journal_id = ?1 ORDER BY rowid")?;
+    for mut e in rows {
+        e.sources = src
+            .query_map(params![e.id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.push(e);
+    }
+    Ok(out)
+}
+
+fn store_err(e: rusqlite::Error) -> super::StoreError {
+    super::StoreError::Sqlite(e.to_string())
+}
+
+impl super::SqliteCharacterMemoryRepository {
+    fn journal_tx<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T, super::StoreError> {
+        let mut conn = self
+            .conn()
+            .map_err(|e| super::StoreError::Sqlite(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(store_err)?;
+        let out = f(&tx).map_err(store_err)?;
+        tx.commit().map_err(store_err)?;
+        Ok(out)
+    }
+
+    /// ⭐ 撤掉这组发言记的账，按剩余流水重算受影响的字段（契约 §5.3）。
+    ///
+    /// 只动流水与它管的三样（状态字段、关系、位置）；追随者位置由调用方随后
+    /// 重新对齐。`reason` 写进为健康 / 位置变了的角色追加的那行状态历史。
+    pub fn retract_turns(
+        &self,
+        session: &dio_core::session::SessionId,
+        turns: &[String],
+        policy: RetractPolicy,
+        reason: &str,
+    ) -> Result<RetractReport, super::StoreError> {
+        self.journal_tx(|tx| retract(tx, session.as_str(), turns, policy, reason))
+    }
+
+    /// 恢复软删除的发言之后调用：清掉它们流水的撤回标记，同样重算（§5.6）。
+    pub fn unretract_turns(
+        &self,
+        session: &dio_core::session::SessionId,
+        turns: &[String],
+        policy: RetractPolicy,
+        reason: &str,
+    ) -> Result<RetractReport, super::StoreError> {
+        self.journal_tx(|tx| unretract(tx, session.as_str(), turns, policy, reason))
+    }
+
+    /// 这一场流水的最大 id（没有流水为 0）。
+    pub fn state_journal_head(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<i64, super::StoreError> {
+        self.journal_tx(|tx| head(tx, session.as_str()))
+    }
+
+    /// 给 `since` 之后还没有来源的角色自改流水挂上来源发言（见 [`attach_orphans`]）。
+    pub fn attach_state_journal_orphans(
+        &self,
+        session: &dio_core::session::SessionId,
+        since: i64,
+        turn: &str,
+    ) -> Result<usize, super::StoreError> {
+        self.journal_tx(|tx| attach_orphans(tx, session.as_str(), since, turn))
+    }
+
+    /// 这一场的全部流水，按写入先后。
+    pub fn state_journal(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<Vec<JournalEntry>, super::StoreError> {
+        self.journal_tx(|tx| entries(tx, session.as_str()))
+    }
+
+    /// 这一场有没有仍然生效、且来自某条发言的流水。退回旧快照之前要问：有的话，
+    /// 整场覆盖会把这些账一起冲掉。
+    pub fn has_live_turn_journal(
+        &self,
+        session: &dio_core::session::SessionId,
+    ) -> Result<bool, super::StoreError> {
+        self.journal_tx(|tx| {
+            tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM state_journal j \
+                 JOIN state_journal_sources s ON s.journal_id = j.id \
+                 WHERE j.session = ?1 AND j.retracted_at IS NULL)",
+                params![session.as_str()],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+    }
+}

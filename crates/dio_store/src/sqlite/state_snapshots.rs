@@ -1,5 +1,9 @@
 //! 状态快照：每条新发言落库的那一刻，记下这一场所有角色的运行时状态。
 //!
+//! **v47 起只读**：不再拍新快照，状态变化改记在流水账里（`state_journal`）。
+//! 这张表留给流水上线前的旧发言：删除那些发言时，若它们名下没有流水，仍按
+//! 下面的规则退回快照（契约 §5.7）。下面「什么时候拍」一节描述的是旧行为。
+//!
 //! # 为什么要它
 //!
 //! 多选删除一段**连续到末尾**的消息时，那段消息带来的状态变化（位置、健康、
@@ -24,7 +28,7 @@
 
 use rusqlite::types::Value;
 use rusqlite::{params, OptionalExtension, Transaction};
-use serde_json::{Map, Value as Json};
+use serde_json::Value as Json;
 
 const DDL: &str = "CREATE TABLE IF NOT EXISTS state_snapshots (
     turn_id  TEXT NOT NULL PRIMARY KEY,
@@ -52,16 +56,6 @@ fn columns(tx: &Transaction<'_>, table: &str) -> rusqlite::Result<Vec<String>> {
     Ok(cols)
 }
 
-fn to_json(v: Value) -> Json {
-    match v {
-        Value::Null => Json::Null,
-        Value::Integer(i) => Json::from(i),
-        Value::Real(f) => serde_json::Number::from_f64(f).map(Json::Number).unwrap_or(Json::Null),
-        Value::Text(s) => Json::String(s),
-        Value::Blob(b) => Json::String(String::from_utf8_lossy(&b).into_owned()),
-    }
-}
-
 fn from_json(v: &Json) -> Value {
     match v {
         Json::Null => Value::Null,
@@ -74,39 +68,6 @@ fn from_json(v: &Json) -> Value {
         Json::String(s) => Value::Text(s.clone()),
         other => Value::Text(other.to_string()),
     }
-}
-
-/// 这一场此刻的状态，序列化成 JSON。表不存在（极老的库）时那一项为空数组。
-pub(super) fn capture(tx: &Transaction<'_>, session: &str) -> rusqlite::Result<String> {
-    let mut out = Map::new();
-    for (table, key) in TABLES {
-        let cols = columns(tx, table)?;
-        let mut rows_json = Vec::new();
-        if !cols.is_empty() {
-            let mut stmt = tx.prepare(&format!("SELECT * FROM {table} WHERE {key} = ?1"))?;
-            let mut rows = stmt.query(params![session])?;
-            while let Some(row) = rows.next()? {
-                let mut obj = Map::new();
-                for (i, col) in cols.iter().enumerate() {
-                    obj.insert(col.clone(), to_json(row.get::<_, Value>(i)?));
-                }
-                rows_json.push(Json::Object(obj));
-            }
-        }
-        out.insert(table.to_string(), Json::Array(rows_json));
-    }
-    Ok(Json::Object(out).to_string())
-}
-
-/// 新发言落库时调用：拍下它落库**之前**的状态。
-pub(super) fn take(tx: &Transaction<'_>, session: &str, turn_id: &str) -> rusqlite::Result<()> {
-    ensure(tx)?;
-    let payload = capture(tx, session)?;
-    tx.execute(
-        "INSERT OR REPLACE INTO state_snapshots (turn_id, session, payload) VALUES (?1, ?2, ?3)",
-        params![turn_id, session, payload],
-    )?;
-    Ok(())
 }
 
 /// 某条发言落库之前的快照。替换行没有自己的快照，沿「谁被它替换」往回找。
