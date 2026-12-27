@@ -354,7 +354,11 @@ const MUST_SPEAK_NOW: &str = "现在轮到你说话。直接输出这一轮你�
 /// 名字给口吻，id 给一个不可混淆的锚；点名句写在请求末尾 —— 它是模型
 /// 读到的最后一句，接续惯性在这里被顶掉。
 fn must_speak_now_as(speaker_label: &str, self_id: &str) -> String {
-    format!("{}{}", MUST_SPEAK_NOW, speaker_anchor(speaker_label, self_id))
+    format!(
+        "{}{}",
+        MUST_SPEAK_NOW,
+        speaker_anchor(speaker_label, self_id)
+    )
 }
 
 /// 点名正文（不带工具指令）。普通回复路径每次请求都带这一段：工具仍然
@@ -6541,12 +6545,12 @@ where
                             label: "director.must_speak".into(),
                             text: if leak_retry {
                                 format!("{LEAK_RETRY_NOW}{}", must_speak_now_as(
-                                    reference_names.label_for(&target_character).as_deref().unwrap_or(""),
+                                    reference_names.label_for(&target_character).unwrap_or(""),
                                     target_character.as_str(),
                                 ))
                             } else {
                                 must_speak_now_as(
-                                    reference_names.label_for(&target_character).as_deref().unwrap_or(""),
+                                    reference_names.label_for(&target_character).unwrap_or(""),
                                     target_character.as_str(),
                                 )
                             },
@@ -6573,7 +6577,7 @@ where
                         segments.push(dio_core::render::RenderedSegment {
                             label: "turn.speaker_anchor".into(),
                             text: speaker_anchor(
-                                reference_names.label_for(&target_character).as_deref().unwrap_or(""),
+                                reference_names.label_for(&target_character).unwrap_or(""),
                                 target_character.as_str(),
                             ),
                             speaker: None,

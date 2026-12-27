@@ -305,7 +305,6 @@ pub const WORLD_PLAN_SYSTEM: TemplateSpec = TemplateSpec {
     ],
 };
 
-
 // ─── 以下是 2026-12-11 从代码里搬出来的提示词：全部提示词都归作者改 ───
 
 /// 对话系统提示的第一段（握手）。替换脚手架里的 `handshake_protocol`。

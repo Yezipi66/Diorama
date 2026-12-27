@@ -880,9 +880,7 @@ pub fn probe_decision_models(base_url: &str, api_key: &str) -> Result<Vec<String
     }
     let response = request.send().map_err(|e| e.to_string())?;
     let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND
-        || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-    {
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
         return Ok(Vec::new());
     }
     if !status.is_success() {
