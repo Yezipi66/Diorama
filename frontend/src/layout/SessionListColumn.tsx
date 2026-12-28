@@ -1,5 +1,6 @@
 import type { SessionSummaryDto } from "../api";
 import { formatLastActive, lastActiveAt } from "../sessions/sessionList";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 会话列表列：场景页与世界设定页的左栏（替代逐条消息记录）。
@@ -49,7 +50,7 @@ export function SessionListColumn({
       data-testid="session-list-column"
     >
       {loading ? (
-        <p className="text-caption leading-relaxed text-muted-foreground">正在读取世界列表…</p>
+        <SkeletonList rows={4} lines={2} testId="session-list-skeleton" className="flex flex-col gap-1" rowClassName="px-2 py-1.5" />
       ) : error ? (
         <div className="flex flex-col items-start gap-2">
           <p className="text-caption leading-relaxed text-destructive">

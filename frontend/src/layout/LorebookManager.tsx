@@ -7,6 +7,7 @@ import { armWorldReplay, getWorldLorebook, listSessions, revertWorldLorebook, sa
 import { SessionListColumn } from "./SessionListColumn";
 import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
+import { SkeletonBar, SkeletonList } from "../components/skeleton/Skeleton";
 
 export interface LorebookManagerProps {
   /**
@@ -431,7 +432,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               {/* 标签页已经写着「版本历史」，这里只补排序，不重复栏目名。 */}
               <div className="px-3 py-3 text-subtle-foreground" >最新在前</div>
               <div className="min-h-0 flex-1 overflow-y-auto">
-                {loading ? <p className="px-4 py-4">正在读取版本历史…</p> : !view ? <p className="px-4 py-4">无法读取版本历史。</p> : view.history.length === 0 ? (
+                {loading ? <SkeletonList rows={4} lines={2} testId="lorebook-history-skeleton" className="flex flex-col gap-5 px-3 py-3" /> : !view ? <p className="px-4 py-4">无法读取版本历史。</p> : view.history.length === 0 ? (
                   <p className="px-4 py-4 text-muted-foreground" >暂无版本历史。</p>
                 ) : view.history.map((item) => <button key={item.version} data-testid="lorebook-version" aria-label={`版本 ${item.version}${item.version === latestVersion ? "（当前）" : ""}`}
                   aria-pressed={historical?.version === item.version} disabled={busy} onClick={() => setSelectedVersion(item.version)}
@@ -463,7 +464,8 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                       <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.8, fontFamily: '"Noto Serif SC", "Source Han Serif SC", serif' }}>{item.content}</p>
                     </article>)}
                   </div>)}
-                </> : <p className="text-muted-foreground" >{loading ? "正在读取版本历史…" : !view ? "读取成功后可查看版本历史" : "没有可预览的历史版本"}</p>}
+                </> : loading ? <div role="status" aria-busy="true" aria-label="读取中" className="space-y-5"><SkeletonBar className="h-5 w-48" /><SkeletonBar className="h-4 w-3/4" /><SkeletonBar className="h-32 w-full rounded-lg" /></div>
+                  : <p className="text-muted-foreground" >{!view ? "读取成功后可查看版本历史" : "没有可预览的历史版本"}</p>}
               </div>
               {historical && historical.version !== latestVersion && <div className="shrink-0 space-y-3 border-t px-6 py-3 border-border-hairline" >
                 <label className="cm-field">版本说明（选填）<input className="cm-form-input" disabled={locked || !view?.present} value={revertReason} onChange={(e) => setRevertReason(e.target.value)} placeholder="例如：恢复该版本的内容" /></label>
@@ -480,7 +482,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
               <span>章节</span><button className="cm-btn-page" disabled={locked} onClick={addChapter}><Plus className="size-3" />新增章节</button>
             </div>
             <div className="min-h-0 max-h-[45%] shrink-0 overflow-y-auto border-b border-border-hairline" >
-              {loading ? <p className="px-4 py-4">正在读取世界设定…</p> : !view ? <p className="px-4 py-4">无法读取世界设定。</p> : draft.length === 0 ? (
+              {loading ? <SkeletonList rows={3} testId="lorebook-chapters-skeleton" className="flex flex-col gap-3 px-4 py-4" /> : !view ? <p className="px-4 py-4">无法读取世界设定。</p> : draft.length === 0 ? (
                 <p className="px-4 py-4 text-muted-foreground leading-[1.7]" >{view.present ? "设定集尚无章节。" : "还没有写过设定集。"}<br />从新增章节开始。</p>
               ) : draft.map((ch) => {
                 const isCollapsed = collapsed.has(ch.key);
@@ -544,7 +546,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
                   ))}
                 </>}
               </> : <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground" >
-                <BookOpen className="size-14" style={{ opacity: .3 }} /><p>{loading ? "正在读取世界设定…" : !view ? "设定集暂不可用。" : "选择一个章节或条目，或新增章节"}</p>
+                <BookOpen className="size-14" style={{ opacity: .3 }} />{loading ? <SkeletonBar className="h-4 w-48" /> : <p>{!view ? "设定集暂不可用。" : "选择一个章节或条目，或新增章节"}</p>}
               </div>}
             </fieldset>
             <div className="shrink-0 border-t px-6 py-3 border-border-hairline" >

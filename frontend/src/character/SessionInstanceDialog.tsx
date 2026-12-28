@@ -24,6 +24,7 @@ import {
   type SessionCardInstanceDto,
 } from "../api";
 import { CARD_FIELDS, type CharacterCardData } from "./types";
+import { SkeletonBar } from "../components/skeleton/Skeleton";
 
 export interface SessionInstanceDialogProps {
   characterId: string;
@@ -221,7 +222,15 @@ export function SessionInstanceDialog({ characterId, onClose }: SessionInstanceD
         </div>
 
         {loading ? (
-          <p className="text-xs text-muted-foreground">正在读取本世界的角色卡…</p>
+          <div role="status" aria-busy="true" aria-label="读取中" data-testid="session-instance-skeleton">
+            <SkeletonBar className="mb-4 h-[72px] w-full rounded-lg" />
+            <SkeletonBar className="mb-1.5 h-4 w-16" />
+            <div className="flex flex-col gap-2">
+              {[0, 1, 2].map((i) => (
+                <SkeletonBar key={i} className="h-9 w-full" />
+              ))}
+            </div>
+          </div>
         ) : error && !dto ? (
           <p className="text-xs text-destructive">{error}</p>
         ) : dto ? (

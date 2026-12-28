@@ -26,6 +26,7 @@ import {
   timeoutInvalid,
   type LaneDraft,
 } from "./EndpointsSection";
+import { SkeletonBar } from "../components/skeleton/Skeleton";
 
 /**
  * 「角色与立绘」页的正文：角色卡生成开关 + 立绘一路。
@@ -106,9 +107,14 @@ export function PortraitSection({ settings, onSaved, onManageEndpoints }: Portra
 
   if (!settings) {
     return (
-      <section data-slot="settings-card" className="grid gap-3">
+      <section data-slot="settings-card" className="grid gap-3" aria-busy="true" data-testid="settings-loading-skeleton">
         <h3 className="font-serif text-sm font-semibold">角色卡生成</h3>
-        <p className="text-xs text-muted-foreground">正在读取设置…</p>
+        {[0, 1].map((i) => (
+          <div key={i} className="grid gap-1.5">
+            <SkeletonBar className="h-4 w-20" />
+            <SkeletonBar className="h-9 w-full" />
+          </div>
+        ))}
       </section>
     );
   }

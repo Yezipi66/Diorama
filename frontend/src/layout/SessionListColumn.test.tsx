@@ -60,7 +60,7 @@ describe("会话列表列", () => {
 
   it("空态与加载态各说各的", () => {
     const { rerender } = render(<SessionListColumn sessions={[]} loading />);
-    expect(screen.getByText("正在读取世界列表…")).toBeTruthy();
+    expect(screen.getByTestId("session-list-skeleton")).toBeTruthy();
     rerender(<SessionListColumn sessions={[]} />);
     expect(screen.getByText("还没有任何世界。")).toBeTruthy();
   });

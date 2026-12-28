@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { ScrollArea } from "../components/ui/scroll-area";
 import { getSessionHistory, groupTurns, type SessionSummaryDto } from "../api";
@@ -7,6 +7,7 @@ import { buildStreamSections } from "../narrative/mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupDto } from "../narrative/joinTurnGroups";
 import { TurnGroup } from "../narrative/TurnGroup";
 import type { Message } from "../types/Message";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 会话的只读预览。
@@ -106,10 +107,7 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col items-center gap-6 px-6 py-4">
           {loading ? (
-            <p className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" />
-              正在读取…
-            </p>
+            <SkeletonList rows={4} lines={2} testId="session-view-skeleton" className="flex w-full max-w-2xl flex-col gap-5 py-2" />
           ) : null}
 
           {error ? (

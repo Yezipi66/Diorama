@@ -17,6 +17,7 @@ import { SessionListColumn } from "./SessionListColumn";
 import { useBackGuard } from "./useBackGuard";
 import { ManagerListChrome, ManagerListToggle, usePhoneListDrawer } from "./phoneListDrawer";
 import type { SceneTreeDto, SceneTreeNodeDto } from "../types/SceneTreeDto";
+import { SkeletonBar } from "../components/skeleton/Skeleton";
 
 /**
  * 场景页：**左 = 世界（会话）列表，右 = 场景树（横向）**。
@@ -204,7 +205,7 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
    * 空闲时给空串 —— 「没有未保存的修改」这件事由禁用的「保存」按钮已经
    * 说明过一次；在 390px 的页头上再写一遍，挤掉的是标题和栏入口。
    */
-  const status = busy ? "正在处理…" : loading ? "正在读取…" : dirty ? "未保存" : "";
+  const status = busy ? "正在处理…" : dirty ? "未保存" : "";
 
   const guard = (action: () => void) => {
     if (dirty && !busy) {
@@ -739,7 +740,11 @@ export function SceneManager({ names, sessionId, onClose }: SceneManagerProps) {
             </div>
             <div className="min-h-0 flex-1 overflow-auto p-6">
               {loadingSessions || loading ? (
-                <p className="text-muted-foreground" >正在读取场景树…</p>
+                <div role="status" aria-busy="true" aria-label="读取中" data-testid="scene-tree-skeleton" className="flex flex-col gap-3">
+                  {["w-40", "ml-6 w-32", "ml-12 w-28", "ml-12 w-36", "ml-6 w-32"].map((cls, i) => (
+                    <SkeletonBar key={i} className={`h-7 ${cls}`} />
+                  ))}
+                </div>
               ) : !selectedId ? (
                 <div className="flex h-full items-center justify-center">
                   <p className="text-muted-foreground text-center leading-[1.7]" >

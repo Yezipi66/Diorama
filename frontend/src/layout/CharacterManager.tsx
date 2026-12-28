@@ -72,6 +72,7 @@ import { detailPortraitMask, useAppearancePrefs } from "./appearancePrefs";
 import { toast } from "sonner";
 import { MemoryPanel } from "../world/MemoryPanel";
 import { useConfirm } from "../components/useConfirm";
+import { SkeletonBar, SkeletonList } from "../components/skeleton/Skeleton";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -1139,7 +1140,21 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             </button>
           </>
         ) : (
-          <p className="text-sm text-muted-foreground">正在读取角色库…</p>
+          <div role="status" aria-busy="true" aria-label="读取中" data-testid="character-manager-skeleton" className="flex h-full w-full flex-col">
+            <div className="flex h-11 items-center gap-3 border-b border-border-hairline px-4">
+              <SkeletonBar className="h-6 w-14" />
+              <SkeletonBar className="h-4 w-20" />
+            </div>
+            <div className="flex min-h-0 flex-1">
+              <SkeletonList rows={6} lines={2} className="hidden w-56 shrink-0 flex-col gap-4 border-r border-border-hairline p-4 sm:flex" />
+              <div className="flex min-w-0 flex-1 flex-col gap-3 p-6">
+                <SkeletonBar className="h-6 w-40" />
+                <SkeletonBar className="h-4 w-2/3" />
+                <SkeletonBar className="h-24 w-full" />
+                <SkeletonBar className="h-24 w-full" />
+              </div>
+            </div>
+          </div>
         )}
       </div>
     );

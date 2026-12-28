@@ -435,7 +435,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
   }, [open, reload, focusSection]);
 
   // 从别处跳转过来时定位到指定分区。等 loading 结束再滚：设置项在读到之前
-  // 不渲染（ContextSection / SessionSection 都先显示「正在读取设置…」），
+  // 不渲染（ContextSection / SessionSection 都先显示加载骨架），
   // 早滚会停在还没长出来的位置。
   useEffect(() => {
     if (!open || !focusSection || loading) return;

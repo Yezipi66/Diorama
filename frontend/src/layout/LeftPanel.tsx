@@ -22,6 +22,7 @@ import {
   type RosterRow,
 } from "./rosterLibrary";
 import type { ReactNode } from "react";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 左栏：角色（场景树 / 角色库）。
@@ -334,9 +335,7 @@ function WorldLorebookList({ sessionId }: { sessionId?: string | null }) {
   }
   if (!chapters) {
     return (
-      <p className="text-caption leading-relaxed text-muted-foreground">
-        正在读取世界设定…
-      </p>
+      <SkeletonList rows={3} testId="world-lorebook-skeleton" className="flex flex-col gap-1.5" />
     );
   }
   if (chapters.length === 0) {
@@ -715,9 +714,7 @@ function RosterLibrary({
         data-testid="roster-search"
       />
       {!castLoaded ? (
-        <p className="text-caption leading-relaxed text-muted-foreground">
-          正在读取角色名册…
-        </p>
+        <SkeletonList rows={3} lines={2} testId="roster-skeleton" className="flex flex-col gap-2.5" />
       ) : visible.length === 0 ? (
         <p className="text-caption leading-relaxed text-muted-foreground">
           {query ? "没有匹配的角色。" : "该世界尚无角色。"}

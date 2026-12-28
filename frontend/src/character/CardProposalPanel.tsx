@@ -49,6 +49,7 @@ import {
 import { CropEditor } from "../layout/CropEditor";
 import { explainGenerationError } from "./generationFeedback";
 import { WaitDialog } from "../components/wait/WaitDialog";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /** 整帧：用户没裁过立绘时的初始框（和 CropEditor 内部的全帧一致）。 */
 const FULL_RECT: RectCrop = { x: 0, y: 0, w: 1, h: 1 };
@@ -433,7 +434,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       {draftsOpen && (
         <div style={{ padding: "4px 14px 10px" }}>
           {draftsLoading ? (
-            <div className="text-caption text-subtle-foreground" >加载中…</div>
+            <SkeletonList rows={2} lines={2} testId="drafts-skeleton" className="flex flex-col gap-3 py-1.5" />
           ) : drafts.length === 0 ? (
             <div className="text-caption text-subtle-foreground" >草稿箱是空的</div>
           ) : (
@@ -458,7 +459,7 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
       )}
 
       {loading ? (
-        <div style={{ padding: "12px 14px", fontSize: "var(--text-xs)", color: "var(--subtle-foreground)" }}>加载中…</div>
+        <SkeletonList rows={2} lines={2} testId="proposals-skeleton" className="flex flex-col gap-4 px-3.5 py-3" />
       ) : proposals.length === 0 ? (
         <div style={{ padding: "12px 14px", fontSize: "var(--text-xs)", color: "var(--subtle-foreground)" }}>暂无待审批提案</div>
       ) : (

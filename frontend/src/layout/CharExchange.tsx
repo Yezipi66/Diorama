@@ -27,6 +27,7 @@ import { isAndroidPlatform } from "./windowApi";
 import { canSaveFileOnAndroid, pickFileOnAndroid, saveFileOnAndroid } from "./androidHost";
 import { toast } from "sonner";
 import { charFailureText, charImportNoteText } from "./charExchangeText";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 export interface CharExchangeProps {
   /** 整库角色卡（角色导出 tab 的来源列表）。 */
@@ -410,7 +411,7 @@ export function CharExchange({ characters, onCastChanged, initialTab, preSelecte
               )}
             </button>
 
-            {listing && <p style={hintStyle}>{folder ? "正在读取…" : ""}</p>}
+            {listing && folder ? <SkeletonList rows={3} testId="char-packages-skeleton" className="mb-2.5 flex flex-col gap-2 rounded-lg border border-border-hairline p-3" /> : null}
 
             {/* 包清单（只在「选文件夹」这条通道上有：选单个文件时没有清单可勾） */}
             {folderMode && packages && packages.length > 0 && (

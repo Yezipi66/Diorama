@@ -4,6 +4,7 @@ import { getCharacterExpressions, saveCharacterExpressions } from "../api";
 import { STANDARD_EXPRESSIONS } from "./expressions";
 import { invalidateSquareAvatar } from "./useSquareAvatar";
 import { useConfirm } from "../components/useConfirm";
+import { SkeletonBar } from "../components/skeleton/Skeleton";
 
 interface ImageGroup {
   id: string;
@@ -215,7 +216,17 @@ export function ExpressionManagerModal({
           </p>
 
           {groups === null ? (
-            <p className="py-8 text-center text-xs text-muted-foreground">正在读取表情…</p>
+            <div role="status" aria-busy="true" aria-label="读取中" data-testid="expressions-skeleton" className="space-y-3">
+              {[0, 1].map((i) => (
+                <div key={i} className="flex items-start gap-3 rounded-lg border p-3">
+                  <SkeletonBar className="size-20 shrink-0" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <SkeletonBar className="h-3 w-1/3" />
+                    <SkeletonBar className="h-7 w-full" />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : groups.length === 0 ? (
             <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
               还没有表情图。点击「添加表情图片」开始配置。

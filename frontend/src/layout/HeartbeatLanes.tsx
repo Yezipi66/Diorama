@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 右下角的脉象区：三个**不直接出话**的模型此刻在干什么（#71）。
@@ -283,7 +284,7 @@ function LaneDetailDialog({
 
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
         {!error && !detail ? (
-          <p className="text-xs text-muted-foreground">加载中…</p>
+          <SkeletonList rows={4} testId="lane-detail-skeleton" className="flex flex-col gap-2.5" />
         ) : null}
 
         {detail ? (

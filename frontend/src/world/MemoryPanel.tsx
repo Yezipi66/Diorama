@@ -23,6 +23,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
@@ -225,7 +226,7 @@ export function MemoryPanel({
 
         {error ? <p className="text-xs text-destructive" >读取记忆失败：{error}</p> : null}
         {visible === null ? (
-          <p className="text-xs text-muted-foreground" >正在读取记忆…</p>
+          <SkeletonList rows={3} lines={2} testId="memory-skeleton" className="flex flex-col gap-3" />
         ) : visible.length === 0 && !error ? (
           <p className="text-xs text-muted-foreground" >
             {items && items.length > 0 ? "没有符合筛选的记忆。" : "当前世界里还没有TA的记忆。"}

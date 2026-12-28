@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, Loader2, Plus, Search, Trash2 } from "lucide-react";
+import { BookOpen, Plus, Search, Trash2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -28,6 +28,7 @@ import {
   lastActiveAt,
   sortSessions,
 } from "./sessionList";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 会话列表：从标题栏的世界名点开。
@@ -242,10 +243,7 @@ export function SessionPicker({
         {/* 底部留白：滚到底时最后一行不贴着 footer 的分隔线。 */}
         <div className="p-1 pb-3">
           {loading ? (
-            <div className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" />
-              正在读取世界列表…
-            </div>
+            <SkeletonList rows={4} lines={2} testId="session-picker-skeleton" className="flex flex-col" rowClassName="px-2 py-2" />
           ) : null}
 
           {!loading && error ? (

@@ -21,6 +21,7 @@ import {
 import { droppedSlots, unknownSlots } from "./slotsIn";
 import { APPLIES_NEXT_HINT } from "./sessionLabels";
 import { toast } from "sonner";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 模型设置页里的 Prompt 模板可编辑。
@@ -108,10 +109,10 @@ export function PromptSection({
         建世界、代写玩家回复与台词改写下一次使用时就换成新版本。
       </p>
 
-      {templates.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {loading ? "正在读取模板…" : "没有可编辑的提示词。"}
-        </p>
+      {templates.length === 0 && loading ? (
+        <SkeletonList rows={3} testId="prompt-templates-skeleton" className="grid gap-2" rowClassName="rounded-md border p-3" />
+      ) : templates.length === 0 ? (
+        <p className="text-xs text-muted-foreground">没有可编辑的提示词。</p>
       ) : (
         <div className="grid gap-2">
           {PROMPT_LANE_GROUPS.map(({ lane, label }) => {

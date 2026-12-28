@@ -23,6 +23,7 @@ import {
 } from "../components/ui/alert-dialog";
 import { CreateChapterDialog, LEVEL_NAME, SummaryDialog, WriteMemoryDialog } from "./ChapterDialogs";
 import { MemoryPanel, subtreeIds } from "./MemoryPanel";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 /**
  * 故事书：一个世界的章 / 节 / 小节，各带摘要与出场角色。
@@ -113,7 +114,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
         style={{ borderColor: "var(--border-hairline)" }}
       >
         {chapters === null ? (
-          <p className="text-xs text-muted-foreground">正在读取故事书…</p>
+          <SkeletonList rows={4} testId="story-book-skeleton" className="flex flex-col gap-3 px-2 py-1.5" />
         ) : chapters.length === 0 ? (
           <p className="text-xs leading-relaxed text-muted-foreground">
             还没有章节。在对话里长按一条发言，选「多选」，勾好发言后点「建章节」。
@@ -277,7 +278,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
                   {nameOf(focus)}在「{chapter.title}」里参与过的对话
                 </p>
                 {focusLines === null ? (
-                  <p className="text-xs text-muted-foreground">正在读取…</p>
+                  <SkeletonList rows={3} className="flex flex-col gap-2" />
                 ) : focusLines.length === 0 ? (
                   <p className="text-xs text-muted-foreground">本章里没有TA参与的对话。</p>
                 ) : (
@@ -304,7 +305,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
             <div className="flex flex-col gap-1.5">
               <span className="text-xs text-muted-foreground">原文</span>
               {lines === null ? (
-                <p className="text-xs text-muted-foreground">正在读取原文…</p>
+                <SkeletonList rows={4} testId="chapter-lines-skeleton" className="flex flex-col gap-2" />
               ) : lines.length === 0 ? (
                 <p className="text-xs text-muted-foreground">本章的发言都已撤回。</p>
               ) : (

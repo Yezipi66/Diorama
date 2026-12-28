@@ -56,6 +56,7 @@ import {
   type AiCastIntent,
   type WorldDraft,
 } from "./worldDraft";
+import { SkeletonBar } from "../components/skeleton/Skeleton";
 
 /**
  * 新建世界四步向导。
@@ -775,7 +776,7 @@ export function WorldCreationWizard({
           <DialogHeader className={WIZARD_SHELL.header}>
             <DialogTitle>新建世界</DialogTitle>
             <DialogDescription>
-              {draft ? "草稿 · 未创建" : "正在读取新建世界所需资料"}
+              草稿 · 未创建
             </DialogDescription>
           </DialogHeader>
           <div className={WIZARD_SHELL.steps}>
@@ -783,9 +784,13 @@ export function WorldCreationWizard({
           </div>
           <div className={WIZARD_SHELL.body}>
             {loading ? (
-              <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
-                正在读取角色与世界列表…
+              <div role="status" aria-busy="true" aria-label="读取中" data-testid="world-wizard-skeleton" className="space-y-5">
+                <SkeletonBar className="h-6 w-32" />
+                <SkeletonBar className="h-4 w-2/3" />
+                <div className="space-y-2 pt-3">
+                  <SkeletonBar className="h-4 w-16" />
+                  <SkeletonBar className="h-9 w-full" />
+                </div>
               </div>
             ) : (
               renderStep()

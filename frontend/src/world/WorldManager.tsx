@@ -20,6 +20,7 @@ import { useSquareAvatarMap } from "../character/useSquareAvatar";
 import { MemoryPanel } from "./MemoryPanel";
 import { StoryBook } from "./StoryBook";
 import { imageFileToDataUrl } from "./background";
+import { SkeletonList } from "../components/skeleton/Skeleton";
 
 export type WorldTab = "book" | "characters" | "background" | "lore" | "scenes";
 
@@ -290,7 +291,7 @@ function WorldCharacters({
             <div className="flex flex-col gap-1.5">
               <span className="text-xs text-muted-foreground">在故事书各章里参与过的对话</span>
               {lines === null ? (
-                <p className="text-xs text-muted-foreground">正在读取…</p>
+                <SkeletonList rows={3} className="flex flex-col gap-2" />
               ) : lines.length === 0 ? (
                 <p className="text-xs text-muted-foreground">还没有分进章节的对话。</p>
               ) : (
@@ -351,16 +352,15 @@ function WorldBackgroundPane({ sessionId }: { sessionId: string }) {
       <p className="text-muted-foreground">世界背景同时是聊天区的背景，文字区会自动压暗以保持可读。</p>
       <div
         data-slot="world-background-preview"
-        className="flex aspect-video w-full max-w-xl items-center justify-center overflow-hidden rounded-lg border"
+        aria-busy={current === null}
+        className={`flex aspect-video w-full max-w-xl items-center justify-center overflow-hidden rounded-lg border ${current === null ? "animate-pulse bg-muted" : ""}`}
         style={{
           backgroundImage: current ? `url(${current})` : undefined,
           backgroundSize: "cover",
           backgroundPosition: "center",
         }}
       >
-        {current === null ? (
-          <span className="text-xs text-muted-foreground">正在读取…</span>
-        ) : current === "" ? (
+        {current === "" ? (
           <span className="text-xs text-muted-foreground">还没有背景</span>
         ) : null}
       </div>
