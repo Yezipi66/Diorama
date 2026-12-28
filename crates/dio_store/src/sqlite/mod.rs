@@ -397,7 +397,7 @@ impl SqliteCharacterMemoryRepository {
         self.write_tx(|tx| {
             let mut captured = Vec::with_capacity(rows.len());
             for (table, key) in rows {
-                captured.push(state_journal::capture_row(tx, session, *table, key).map_err(sq)?);
+                captured.push(state_journal::capture_row(tx, session, table, key).map_err(sq)?);
             }
             let out = f(tx)?;
             state_journal::commit(tx, session, captured, source).map_err(sq)?;
