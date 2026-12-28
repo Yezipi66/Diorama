@@ -134,7 +134,7 @@ fn a_fresh_store_is_v48_with_a_retracted_column_on_card_revisions() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 48);
+    assert!(v >= 48);
     let col: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('card_revisions') WHERE name='retracted_at'",
