@@ -79,10 +79,15 @@ fn now_millis() -> i64 {
 ///
 /// Read inside the write transaction on purpose: computing the next number from
 /// a read taken outside it is the shape of a lost update.
+///
+/// v48: a version whose write was retracted (contract §5.3) is not the head;
+/// the head is the greatest version still shown. Numbering a new version is
+/// [`next_version`]'s job, because a hidden version still holds its number.
 fn head_version(tx: &Transaction<'_>, character: &CharacterId) -> Result<Option<u64>, StoreError> {
     let version: Option<i64> = tx
         .query_row(
-            "SELECT MAX(version) FROM card_revisions WHERE character = ?1",
+            "SELECT MAX(version) FROM card_revisions WHERE character = ?1 \
+             AND retracted_at IS NULL",
             params![character.as_str()],
             |r| r.get(0),
         )
@@ -92,6 +97,77 @@ fn head_version(tx: &Transaction<'_>, character: &CharacterId) -> Result<Option<
     // A negative version cannot be written by this module, and one that somehow
     // is would make the next number negative too.
     Ok(version.map(|v| v.max(0) as u64))
+}
+
+/// The number the next version gets: one past every number already taken,
+/// hidden versions included (the primary key is `(character, version)`).
+fn next_version(tx: &Transaction<'_>, character: &CharacterId) -> Result<u64, StoreError> {
+    let version: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(version) FROM card_revisions WHERE character = ?1",
+            params![character.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?
+        .flatten();
+    Ok(version.map_or(0, |v| (v.max(0) as u64).saturating_add(1)))
+}
+
+/// Journal one recorded version (v48, contract §5.3 point 3).
+///
+/// The value is the version number: the chain's head is the greatest version
+/// not hidden, which is the last live entry's `after`. Sources are the
+/// revision's `source_turn_ids` that are real turns (the manual-edit marker and
+/// imported ids drop out); the entry's session is the first source's. A
+/// version backed by no turn is the owner's (or, for version 0, the engine's
+/// seed) and is never retracted by deleting turns.
+fn journal_version(
+    tx: &Transaction<'_>,
+    revision: &CardRevision,
+    head: Option<u64>,
+    actor: Option<super::StateActor>,
+) -> Result<(), StoreError> {
+    use super::state_journal;
+    let sq = |e: rusqlite::Error| StoreError::Sqlite(e.to_string());
+    let turns = state_journal::existing_turns(tx, None, &revision.source_turn_ids).map_err(sq)?;
+    let session = match turns.first() {
+        Some(t) => state_journal::session_of_turn(tx, t)
+            .map_err(sq)?
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    //  只认同一场的来源：链不分场次，流水挂在第一条来源那一场。
+    let mut same: Vec<String> = Vec::new();
+    for t in &turns {
+        if state_journal::session_of_turn(tx, t)
+            .map_err(sq)?
+            .as_deref()
+            == Some(session.as_str())
+        {
+            same.push(t.clone());
+        }
+    }
+    let actor = actor.unwrap_or(if !same.is_empty() {
+        super::StateActor::Bg
+    } else if revision.parent.is_none() {
+        super::StateActor::System
+    } else {
+        super::StateActor::User
+    });
+    let before = head.map(|h| serde_json::json!(h));
+    let after = serde_json::json!(revision.version);
+    state_journal::append_row(
+        tx,
+        &session,
+        state_journal::T_CARD_REVS,
+        revision.character.as_str(),
+        before.as_ref(),
+        Some(&after),
+        &super::StateSource::new(actor, same),
+    )
+    .map_err(sq)?;
+    Ok(())
 }
 
 /// Bring a chain read out of the table up to the current schema version.
@@ -157,6 +233,7 @@ fn insert_revision(
     tx: &Transaction<'_>,
     revision: &CardRevision,
     head: Option<u64>,
+    actor: Option<super::StateActor>,
 ) -> Result<(), StoreError> {
     match (head, revision.parent) {
         // An empty chain: only version 0 may start one.
@@ -234,10 +311,22 @@ fn insert_revision(
             diff_cards(&parent.card, &stored.card)
         }
     };
+    //  v48：被藏起的版本仍占着号；调用方按露出的头算的号撞上它时，改用下一个空号。
+    let next = next_version(tx, &revision.character)?;
+    let above_head = match head {
+        None => true,
+        Some(h) => revision.version > h,
+    };
+    let version = if revision.version < next && above_head {
+        next
+    } else {
+        revision.version
+    };
     let revision = &CardRevision {
         content_hash: dio_core::card_field::card_content_hash(&stored.card),
         card: stored.card,
         diff,
+        version,
         ..revision.clone()
     };
 
@@ -277,6 +366,7 @@ fn insert_revision(
             revision.version
         ))
     })?;
+    journal_version(tx, revision, head, actor)?;
     Ok(())
 }
 
@@ -289,7 +379,7 @@ impl dio_core::card_revision::CardRevisionStore for SqliteCharacterMemoryReposit
             .prepare(
                 "SELECT version, parent, content_hash, card_json, diff_json, reason, \
                  source_turns_json, recorded_at FROM card_revisions \
-                 WHERE character = ?1 ORDER BY version",
+                 WHERE character = ?1 AND retracted_at IS NULL ORDER BY version",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
         let rows = stmt
@@ -356,7 +446,7 @@ impl dio_core::card_revision::CardRevisionStore for SqliteCharacterMemoryReposit
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
         let head = head_version(&tx, &revision.character)
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
-        insert_revision(&tx, revision, head).map_err(|e| e.to_string())?;
+        insert_revision(&tx, revision, head, None).map_err(|e| e.to_string())?;
         tx.commit()
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())
     }
@@ -385,9 +475,9 @@ impl dio_core::card_revision::CardRevisionStore for SqliteCharacterMemoryReposit
         // which rule fired.
         let applied = apply_claim(&history, claim, recorded_at).map_err(|e| e.to_string())?;
         let mut planned = applied.revision;
-        planned.version = head.map_or(0, |h| h.saturating_add(1));
+        planned.version = next_version(&tx, &claim.character).map_err(|e| e.to_string())?;
         planned.parent = head;
-        insert_revision(&tx, &planned, head).map_err(|e| e.to_string())?;
+        insert_revision(&tx, &planned, head, None).map_err(|e| e.to_string())?;
         tx.commit()
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
         Ok(planned)
@@ -413,9 +503,15 @@ impl dio_core::card_revision::CardRevisionStore for SqliteCharacterMemoryReposit
         let mut planned = plan_rollback(&history, character, target, reason, recorded_at)
             .map_err(|e| e.to_string())?;
         // The number comes from the store, as everywhere else.
-        planned.version = head_version_number.map_or(0, |h| h.saturating_add(1));
+        planned.version = next_version(&tx, character).map_err(|e| e.to_string())?;
         planned.parent = head_version_number;
-        insert_revision(&tx, &planned, head_version_number).map_err(|e| e.to_string())?;
+        insert_revision(
+            &tx,
+            &planned,
+            head_version_number,
+            Some(super::StateActor::User),
+        )
+        .map_err(|e| e.to_string())?;
         tx.commit()
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
         Ok(planned)
@@ -438,7 +534,7 @@ impl SqliteCharacterMemoryRepository {
             .prepare(
                 "SELECT version, parent, content_hash, card_json, diff_json, reason, \
                  source_turns_json, recorded_at FROM card_revisions \
-                 WHERE character = ?1 ORDER BY version",
+                 WHERE character = ?1 AND retracted_at IS NULL ORDER BY version",
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
         let rows = stmt

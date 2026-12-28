@@ -49,6 +49,9 @@ use super::StoreError;
 /// `47` = the state journal (`state_journal` + `state_journal_sources`): one
 /// write entry point for character state, relationships and position, so a
 /// deleted turn's changes can be retracted. See [`apply_v47`].
+/// `48` = `card_revisions.retracted_at`: memories, card versions and the
+/// session card instance join the journal; a card version whose write was
+/// retracted is hidden rather than deleted. See [`apply_v48`].
 /// `39` = the lorebook is **per session** — `lore_revisions` and
 /// `lore_entry_enabled` gain a `session` key, each world gets its own version
 /// chain and its own entry switches. See [`apply_v39`] for where the old
@@ -71,7 +74,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 47;
+pub const SCHEMA_VERSION: i64 = 48;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1875,6 +1878,38 @@ fn v47_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> 
     Ok(n == 2)
 }
 
+/// v48 — 记忆、卡片修订、会话卡实例进流水账（契约 §5.3 第 3 点）。
+///
+/// 记忆与会话卡实例不需要新列：记忆撤回 = 重算 `memories.head` / `status`，
+/// 卡实例是 `character_states` 的两列。卡片修订链只追加、头 = 最大版本号，
+/// 撤回一次写入要能把那一版藏起来又能恢复，所以加一列 `retracted_at`：
+/// 非空 = 这一版的写入已撤回，读链时跳过。
+///
+/// 迁移前的记忆与修订没有流水，删除旧发言不撤它们（§5.7）。
+fn apply_v48(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if table_exists(tx, "card_revisions")? && !column_exists(tx, "card_revisions", "retracted_at")?
+    {
+        tx.execute(
+            "ALTER TABLE card_revisions ADD COLUMN retracted_at INTEGER",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v48 快路径守卫：版本号已是 48，但 `card_revisions.retracted_at` 不在时仍需补。
+fn v48_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('card_revisions') WHERE name = 'retracted_at'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n == 1)
+}
+
 /// v44 — 章节（章 / 节 / 小节）、章节记忆来源、世界背景。见 `chapters.rs`。
 fn apply_v44(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(
@@ -2805,7 +2840,8 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
             && v41_objects_present(conn)?
             && v42_objects_present(conn)?
             && v43_objects_present(conn)?
-            && v47_objects_present(conn)? =>
+            && v47_objects_present(conn)?
+            && v48_objects_present(conn)? =>
         {
             Ok(())
         }
@@ -2929,6 +2965,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v45(&tx)?;
                     apply_v46(&tx)?;
                     apply_v47(&tx)?;
+                    apply_v48(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

@@ -102,6 +102,14 @@ pub struct NewRevision {
     /// The v4 audit fields to stamp on the resulting revision.
     #[serde(default)]
     pub provenance: RevisionProvenance,
+    /// Every turn this revision rests on, for the state journal (contract §5.3).
+    ///
+    /// `provenance.source_turn` names one turn; an extraction update cites a
+    /// whole window. The store journals the write with all of them as sources,
+    /// so deleting any one retracts the revision. Not persisted on the revision
+    /// row itself: the journal's source table is where it lives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<crate::transcript::TurnId>,
 }
 
 impl NewRevision {
@@ -114,6 +122,7 @@ impl NewRevision {
             content,
             authority,
             provenance: RevisionProvenance::unknown(),
+            evidence: Vec::new(),
         }
     }
 
@@ -127,6 +136,14 @@ impl NewRevision {
             content,
             authority,
             provenance,
+            evidence: Vec::new(),
         }
+    }
+
+    /// The turns this revision rests on (see [`Self::evidence`]).
+    #[must_use]
+    pub fn with_evidence(mut self, turns: Vec<crate::transcript::TurnId>) -> Self {
+        self.evidence = turns;
+        self
     }
 }

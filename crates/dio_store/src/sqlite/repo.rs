@@ -18,7 +18,9 @@ use dio_core::memory::{
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
+use super::state_journal::{self, StateActor, StateSource, T_MEMORIES};
 use super::{be, codec, ids, SqliteCharacterMemoryRepository};
+use serde_json::Value as Json;
 
 const MEM_COLS: &str = "id, session, character, status, head, write_authority, \
     recipient_authority, origin_kind, origin_ref, sources_json";
@@ -117,6 +119,233 @@ fn bump_archive(conn: &Connection, memory: &str, label: i64) -> MemoryResult<i64
         |row| row.get(0),
     )
     .map_err(be)
+}
+
+// ---- State journal (v48, contract §5.3 point 3) ----
+//
+// Every write to a memory row appends one journal entry whose value is the row's
+// `{head, status}` pair: a whole write is the unit a deleted turn retracts.
+// Sources are derived from what the write already carries — a proposal's cites,
+// a force write's sources, a revision's `provenance.source_turn` and
+// `evidence` — keeping only ids that are real turns of the memory's session.
+// Idempotency keys and other synthetic ids drop out, so a hand write in the UI
+// or a `/remember` has no source and is never retracted by deleting turns.
+
+/// The journal value of a memory row.
+fn memory_value(head: &str, status: MemoryStatus) -> MemoryResult<Json> {
+    Ok(serde_json::json!({
+        "head": head,
+        "status": codec::memory_status_to_str(status)?,
+    }))
+}
+
+/// Who wrote it, from the authority and whether any real turn backs it.
+///
+/// `Lazy` is the extraction path (a background pass over an evidence window).
+/// A force tier backed by a turn is the character's own write (【记】, a
+/// chapter's per-view write); one backed by no turn is the owner's.
+fn memory_actor(authority: WriteAuthority, turns: &[String]) -> StateActor {
+    match authority {
+        WriteAuthority::Lazy => StateActor::Bg,
+        _ if turns.is_empty() => StateActor::User,
+        _ => StateActor::SelfWrite,
+    }
+}
+
+/// Append one journal entry for a memory write inside the write transaction.
+#[allow(clippy::too_many_arguments)]
+fn journal_memory(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    memory: &str,
+    before: Option<Json>,
+    after: Option<Json>,
+    actor: Option<StateActor>,
+    authority: WriteAuthority,
+    candidates: &[String],
+) -> MemoryResult<()> {
+    let turns = state_journal::existing_turns(tx, Some(session), candidates).map_err(be)?;
+    let actor = actor.unwrap_or_else(|| memory_actor(authority, &turns));
+    state_journal::append_row(
+        tx,
+        session,
+        T_MEMORIES,
+        memory,
+        before.as_ref(),
+        after.as_ref(),
+        &StateSource::new(actor, turns),
+    )
+    .map_err(be)?;
+    Ok(())
+}
+
+fn sql_err(e: MemoryError) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
+}
+
+/// The journal value a memory row holds now; `None` when there is no such row.
+pub(super) fn read_memory_value(conn: &Connection, memory: &str) -> rusqlite::Result<Option<Json>> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT head, status FROM memories WHERE id = ?1",
+            params![memory],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(head, status)| serde_json::json!({ "head": head, "status": status })))
+}
+
+/// Write a recomputed journal value back onto a memory row (retract / restore).
+///
+/// `None` = the row did not exist before its first journaled write, so the
+/// memory is soft-deleted (the row stays: restoring the turn brings it back).
+/// Revisions only journaled by retracted writes lose their effective label
+/// (archived as `retracted_<n>_rev<label>`); a revision a live write points at
+/// again gets its label back (the old number when free, else the next one).
+/// Retrieval follows `memories.head` and reads vectors by revision id, so no
+/// re-embedding is needed: the head simply points at a revision whose vector is
+/// already keyed by its own id. A change event is appended for each move so
+/// retrieval-sync consumers see it.
+pub(super) fn apply_memory_value(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    memory: &str,
+    want: Option<&Json>,
+) -> rusqlite::Result<()> {
+    let id = MemoryId::new(memory);
+    let Some((status, head, scope)) = load_memory_core(tx, &id).map_err(sql_err)? else {
+        return Ok(());
+    };
+    let (mut want_head, want_status) = match want {
+        Some(v) => {
+            let h = v
+                .get("head")
+                .and_then(Json::as_str)
+                .map(RevisionId::new)
+                .unwrap_or_else(|| head.clone());
+            let st = match v.get("status").and_then(Json::as_str) {
+                Some(s) => codec::memory_status_from_str(s).map_err(sql_err)?,
+                None => MemoryStatus::Active,
+            };
+            (h, st)
+        }
+        None => (head.clone(), MemoryStatus::SoftDeleted),
+    };
+    let belongs: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM revisions WHERE id = ?1 AND memory = ?2)",
+        params![want_head.as_str(), memory],
+        |r| r.get(0),
+    )?;
+    if !belongs {
+        want_head = head.clone();
+    }
+
+    // Labels: archive what only retracted writes produced, restore what a live
+    // write points at again.
+    let (mut live, dead) = state_journal::memory_heads(tx, session, memory)?;
+    if !live.iter().any(|h| h == want_head.as_str()) && want.is_some() {
+        live.push(want_head.as_str().to_string());
+    }
+    for rev in &dead {
+        if rev == want_head.as_str() && want.is_some() {
+            continue;
+        }
+        let label: Option<i64> = tx
+            .query_row(
+                "SELECT effective_label FROM revisions WHERE id = ?1 AND memory = ?2",
+                params![rev, memory],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(label) = label else { continue };
+        let n = bump_archive(tx, memory, label).map_err(sql_err)?;
+        tx.execute(
+            "UPDATE revisions SET effective_label = NULL, archive_label = ?1 WHERE id = ?2",
+            params![format!("retracted_{n}_rev{label}"), rev],
+        )?;
+    }
+    for rev in &live {
+        let row: Option<(Option<i64>, Option<String>)> = tx
+            .query_row(
+                "SELECT effective_label, archive_label FROM revisions WHERE id = ?1 AND memory = ?2",
+                params![rev, memory],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((None, Some(archive))) = row else {
+            continue;
+        };
+        if !archive.starts_with("retracted_") {
+            continue;
+        }
+        let wanted: Option<i64> = archive
+            .rsplit_once("_rev")
+            .and_then(|(_, n)| n.parse().ok());
+        let taken = |l: i64| -> rusqlite::Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM revisions WHERE memory = ?1 AND effective_label = ?2)",
+                params![memory, l],
+                |r| r.get(0),
+            )
+        };
+        let label = match wanted {
+            Some(l) if !taken(l)? => l,
+            _ => tx.query_row(
+                "SELECT COALESCE(MAX(effective_label), 0) + 1 FROM revisions WHERE memory = ?1",
+                params![memory],
+                |r| r.get(0),
+            )?,
+        };
+        tx.execute(
+            "UPDATE revisions SET effective_label = ?1, archive_label = NULL WHERE id = ?2",
+            params![label, rev],
+        )?;
+    }
+
+    if want_head != head || want_status != status {
+        tx.execute(
+            "UPDATE memories SET head = ?1, status = ?2 WHERE id = ?3",
+            params![
+                want_head.as_str(),
+                codec::memory_status_to_str(want_status).map_err(sql_err)?,
+                memory
+            ],
+        )?;
+    }
+    if want_head != head {
+        push_change(
+            tx,
+            &MemoryChangeEvent::EffectiveRevisionChanged {
+                memory: id.clone(),
+                scope: scope.clone(),
+                current_revision: want_head.clone(),
+            },
+        )
+        .map_err(sql_err)?;
+    }
+    if want_status != status {
+        let event = match want_status {
+            MemoryStatus::SoftDeleted => Some(MemoryChangeEvent::SoftDeleted {
+                memory: id.clone(),
+                scope: scope.clone(),
+            }),
+            MemoryStatus::Deprecated => Some(MemoryChangeEvent::Deprecated {
+                memory: id.clone(),
+                scope: scope.clone(),
+            }),
+            MemoryStatus::Active => Some(MemoryChangeEvent::Reactivated {
+                memory: id.clone(),
+                scope: scope.clone(),
+            }),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        };
+        if let Some(event) = event {
+            push_change(tx, &event).map_err(sql_err)?;
+        }
+    }
+    Ok(())
 }
 
 /// Core mutable fields of a memory row: `(status, head, scope)`.
@@ -476,6 +705,27 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         };
         insert_memory_row(&tx, &record)?;
         insert_revision_row(&tx, &genesis)?;
+        {
+            // v48: the extraction pass's evidence — every cited turn.
+            let mut candidates: Vec<String> = record
+                .sources
+                .iter()
+                .map(|c| c.attempt.as_str().to_string())
+                .collect();
+            if let Some(t) = genesis.provenance.source_turn.as_ref() {
+                candidates.push(t.as_str().to_string());
+            }
+            journal_memory(
+                &tx,
+                scope.session().as_str(),
+                memory_id.as_str(),
+                None,
+                Some(memory_value(rev_id.as_str(), MemoryStatus::Active)?),
+                Some(StateActor::Bg),
+                WriteAuthority::Lazy,
+                &candidates,
+            )?;
+        }
         tx.execute(
             "UPDATE proposals SET status_kind = 'Accepted', status_memory = ?1, \
              status_reason = NULL WHERE id = ?2",
@@ -602,6 +852,26 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         };
         insert_memory_row(&tx, &record)?;
         insert_revision_row(&tx, &genesis)?;
+        {
+            let mut candidates: Vec<String> = write
+                .sources
+                .iter()
+                .map(|c| c.attempt.as_str().to_string())
+                .collect();
+            if let Some(t) = write.provenance.source_turn.as_ref() {
+                candidates.push(t.as_str().to_string());
+            }
+            journal_memory(
+                &tx,
+                write.scope.session().as_str(),
+                memory_id.as_str(),
+                None,
+                Some(memory_value(rev_id.as_str(), MemoryStatus::Active)?),
+                None,
+                write.write_authority,
+                &candidates,
+            )?;
+        }
         push_change(
             &tx,
             &MemoryChangeEvent::Created {
@@ -641,16 +911,32 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         if !revision.content.is_storable() {
             return Err(MemoryError::Unstorable);
         }
-        let head_eff: Option<i64> = tx
+        // The next label is one past the greatest effective label rather than
+        // past the head's. Outside the journal the two are the same (a rollback
+        // archives everything above its target); after a retraction moved the
+        // head back, a later revision can still hold a label until the journal
+        // archives it, and reusing that number would give two revisions one
+        // label.
+        let max_eff: Option<i64> = tx
             .query_row(
-                "SELECT effective_label FROM revisions WHERE id = ?1",
-                params![head_id.as_str()],
+                "SELECT MAX(effective_label) FROM revisions WHERE memory = ?1",
+                params![id.as_str()],
                 |r| r.get(0),
             )
             .optional()
             .map_err(be)?
             .flatten();
-        let new_label = RevisionLabel(head_eff.unwrap_or(1) as u32).next();
+        let new_label = RevisionLabel(max_eff.unwrap_or(1) as u32).next();
+        let before_head = head_id.as_str().to_string();
+        let mut candidates: Vec<String> = revision
+            .evidence
+            .iter()
+            .map(|t| t.as_str().to_string())
+            .collect();
+        if let Some(t) = revision.provenance.source_turn.as_ref() {
+            candidates.push(t.as_str().to_string());
+        }
+        let authority = revision.authority;
         let new_id = ids::next_revision(&tx, &self.prefix)?;
         let seq = ids::next_seq(&tx)?;
         let new_rev = Revision {
@@ -670,6 +956,16 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             params![new_id.as_str(), id.as_str()],
         )
         .map_err(be)?;
+        journal_memory(
+            &tx,
+            scope.session().as_str(),
+            id.as_str(),
+            Some(memory_value(&before_head, status)?),
+            Some(memory_value(new_id.as_str(), status)?),
+            None,
+            authority,
+            &candidates,
+        )?;
         push_change(
             &tx,
             &MemoryChangeEvent::RevisionAdded {
@@ -739,6 +1035,16 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             params![to.as_str(), id.as_str()],
         )
         .map_err(be)?;
+        journal_memory(
+            &tx,
+            scope.session().as_str(),
+            id.as_str(),
+            Some(memory_value(old_head.as_str(), status)?),
+            Some(memory_value(to.as_str(), status)?),
+            Some(StateActor::User),
+            WriteAuthority::SlashCommand,
+            &[],
+        )?;
         push_change(
             &tx,
             &MemoryChangeEvent::EffectiveRevisionChanged {
@@ -756,7 +1062,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(be)?;
-        let Some((status, _head, scope)) = load_memory_core(&tx, id)? else {
+        let Some((status, head, scope)) = load_memory_core(&tx, id)? else {
             return Err(MemoryError::UnknownMemory { memory: id.clone() });
         };
         if status != MemoryStatus::Active {
@@ -767,6 +1073,16 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             params![id.as_str()],
         )
         .map_err(be)?;
+        journal_memory(
+            &tx,
+            scope.session().as_str(),
+            id.as_str(),
+            Some(memory_value(head.as_str(), status)?),
+            Some(memory_value(head.as_str(), MemoryStatus::Deprecated)?),
+            Some(StateActor::User),
+            WriteAuthority::SlashCommand,
+            &[],
+        )?;
         push_change(
             &tx,
             &MemoryChangeEvent::Deprecated {
@@ -783,7 +1099,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(be)?;
-        let Some((status, _head, scope)) = load_memory_core(&tx, id)? else {
+        let Some((status, head, scope)) = load_memory_core(&tx, id)? else {
             return Err(MemoryError::UnknownMemory { memory: id.clone() });
         };
         if !matches!(status, MemoryStatus::Active | MemoryStatus::Deprecated) {
@@ -794,6 +1110,16 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             params![id.as_str()],
         )
         .map_err(be)?;
+        journal_memory(
+            &tx,
+            scope.session().as_str(),
+            id.as_str(),
+            Some(memory_value(head.as_str(), status)?),
+            Some(memory_value(head.as_str(), MemoryStatus::SoftDeleted)?),
+            Some(StateActor::User),
+            WriteAuthority::SlashCommand,
+            &[],
+        )?;
         push_change(
             &tx,
             &MemoryChangeEvent::SoftDeleted {
@@ -810,7 +1136,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(be)?;
-        let Some((status, _head, scope)) = load_memory_core(&tx, id)? else {
+        let Some((status, head, scope)) = load_memory_core(&tx, id)? else {
             return Err(MemoryError::UnknownMemory { memory: id.clone() });
         };
         if status != MemoryStatus::SoftDeleted {
@@ -821,6 +1147,16 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
             params![id.as_str()],
         )
         .map_err(be)?;
+        journal_memory(
+            &tx,
+            scope.session().as_str(),
+            id.as_str(),
+            Some(memory_value(head.as_str(), status)?),
+            Some(memory_value(head.as_str(), MemoryStatus::Active)?),
+            Some(StateActor::User),
+            WriteAuthority::SlashCommand,
+            &[],
+        )?;
         push_change(
             &tx,
             &MemoryChangeEvent::Reactivated {
@@ -869,7 +1205,7 @@ impl CharacterMemoryRepository for SqliteCharacterMemoryRepository {
         }
         let sql = format!(
             "SELECT {REV_COLS} FROM revisions \
-             WHERE memory = ?1 AND effective_label IS NOT NULL ORDER BY effective_label"
+             WHERE memory = ?1 AND effective_label IS NOT NULL ORDER BY seq"
         );
         let mut stmt = conn.prepare(&sql).map_err(be)?;
         let raws = stmt

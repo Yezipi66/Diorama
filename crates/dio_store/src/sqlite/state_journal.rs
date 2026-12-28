@@ -161,10 +161,22 @@ pub struct RetractReport {
     pub moved: Vec<String>,
     /// 健康或位置变了的角色（已各追加一行状态历史）。
     pub restated: Vec<String>,
+    /// 重算后变了的记忆条数（v48）。
+    pub memories: usize,
+    /// 会话卡实例或卡片修订链变了的角色（v48）。调用方据此把卡重新读进 kernel。
+    pub cards: Vec<String>,
 }
 
 pub(super) const T_STATES: &str = "character_states";
 pub(super) const T_RELS: &str = "character_relationships";
+/// 记忆（v48）：`row_key` = 记忆 id，字段 [`ROW_FIELD`]，值 = `{head, status}`；
+/// `null` = 这一条还不存在（撤回到这里 = 软删）。
+pub(super) const T_MEMORIES: &str = "memories";
+/// 卡片修订链（v48）：`row_key` = 角色 id，字段 [`ROW_FIELD`]，值 = 版本号。
+/// 链与世界无关，流水的 `session` 取来源发言所在的那一场，没有来源时为空串。
+pub(super) const T_CARD_REVS: &str = "card_revisions";
+/// 按行存放的数据以一次写入为单位记账：整行一个字段。
+pub(super) const ROW_FIELD: &str = "*";
 
 /// `character_states` 里记账的字段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,9 +189,12 @@ pub(super) enum StateField {
     Goals,
     Anchors,
     Companion,
+    /// 会话卡实例（v48）：`instance_card_json` 与 `instance_base_version` 一起记，
+    /// 一次保存是一件事。长期评估落到这里，来源是被采纳候选引用的发言。
+    CardInstance,
 }
 
-pub(super) const ALL_STATE_FIELDS: [StateField; 8] = [
+pub(super) const ALL_STATE_FIELDS: [StateField; 9] = [
     StateField::Health,
     StateField::Position,
     StateField::Emotional,
@@ -188,6 +203,7 @@ pub(super) const ALL_STATE_FIELDS: [StateField; 8] = [
     StateField::Goals,
     StateField::Anchors,
     StateField::Companion,
+    StateField::CardInstance,
 ];
 
 impl StateField {
@@ -201,6 +217,7 @@ impl StateField {
             Self::Goals => "evolved_long_term_goals",
             Self::Anchors => "evolved_role_anchors",
             Self::Companion => "companion",
+            Self::CardInstance => "card_instance",
         }
     }
 
@@ -210,7 +227,7 @@ impl StateField {
 
     /// 这个字段占的列，以及每列的默认值（字段重算成 `null` 时写回它）。
     fn columns(self) -> &'static [(&'static str, Default_)] {
-        use Default_::{Int, Text};
+        use Default_::{Int, Null, Text};
         match self {
             Self::Health => &[("health", Text("Normal"))],
             Self::Position => &[
@@ -231,6 +248,10 @@ impl StateField {
                 ("may_leave", Int(0)),
                 ("may_manifest", Int(0)),
             ],
+            Self::CardInstance => &[
+                ("instance_card_json", Null),
+                ("instance_base_version", Null),
+            ],
         }
     }
 
@@ -244,6 +265,7 @@ impl StateField {
 enum Default_ {
     Text(&'static str),
     Int(i64),
+    Null,
 }
 
 impl Default_ {
@@ -251,6 +273,7 @@ impl Default_ {
         match self {
             Self::Text(s) => Value::Text(s.to_string()),
             Self::Int(i) => Value::Integer(i),
+            Self::Null => Value::Null,
         }
     }
 }
@@ -469,6 +492,146 @@ fn append(
     Ok(id)
 }
 
+/// 一次按行写入的流水（v48）：记忆、卡片修订。整行一个字段 [`ROW_FIELD`]，
+/// 一次写入一行流水 —— 撤回以一次写入为单位（契约 §5.3 第 3 点）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn append_row(
+    tx: &Transaction<'_>,
+    session: &str,
+    table: &str,
+    row_key: &str,
+    before: Option<&Json>,
+    after: Option<&Json>,
+    source: &StateSource,
+) -> rusqlite::Result<i64> {
+    append(
+        tx, session, table, row_key, ROW_FIELD, before, after, source,
+    )
+}
+
+/// 候选来源里真实存在的发言（v48），按给出的顺序、去重。
+///
+/// 记忆与卡片的写入方手里的「来源」不全是发言 id：【记】与界面手写用的是幂等键，
+/// 章节统一写入用的是章节键。只有 `turns` 里真有的那几条算来源；一条都没有 =
+/// 没有来源（主人手写、种子），删除对话不撤它。`session` 为 `None` 时不限场次。
+pub(super) fn existing_turns(
+    tx: &Transaction<'_>,
+    session: Option<&str>,
+    candidates: &[String],
+) -> rusqlite::Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut stmt = tx.prepare("SELECT session FROM turns WHERE id = ?1")?;
+    for c in candidates {
+        if c.trim().is_empty() || out.contains(c) {
+            continue;
+        }
+        let found: Option<String> = stmt.query_row(params![c], |r| r.get(0)).optional()?;
+        match (found, session) {
+            (Some(s), Some(want)) if s == want => out.push(c.clone()),
+            (Some(_), None) => out.push(c.clone()),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// 一条发言在哪一场（卡片修订链不分场次，流水的 `session` 取第一条来源的场次）。
+pub(super) fn session_of_turn(
+    tx: &Transaction<'_>,
+    turn: &str,
+) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT session FROM turns WHERE id = ?1",
+        params![turn],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// 一条记忆名下流水里出现过的修订：仍有未撤回流水指着的（`live`），以及只被
+/// 已撤回流水指着的（`dead`）。重算记忆时据此把修订的有效编号收起或放回。
+pub(super) fn memory_heads(
+    tx: &Transaction<'_>,
+    session: &str,
+    memory: &str,
+) -> rusqlite::Result<(Vec<String>, Vec<String>)> {
+    let mut stmt = tx.prepare(
+        "SELECT after_json, retracted_at IS NOT NULL FROM state_journal \
+         WHERE session = ?1 AND table_name = ?2 AND row_key = ?3 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map(params![session, T_MEMORIES, memory], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut live: Vec<String> = Vec::new();
+    let mut dead: Vec<String> = Vec::new();
+    for (after, retracted) in rows {
+        let head = after
+            .and_then(|a| serde_json::from_str::<Json>(&a).ok())
+            .and_then(|v| v.get("head").and_then(Json::as_str).map(str::to_string));
+        let Some(head) = head else { continue };
+        let bucket = if retracted { &mut dead } else { &mut live };
+        if !bucket.contains(&head) {
+            bucket.push(head);
+        }
+    }
+    dead.retain(|h| !live.contains(h));
+    Ok((live, dead))
+}
+
+/// 卡片修订链按流水重新标记藏起的版本（v48）：一个版本只被已撤回的流水写出、
+/// 没有未撤回的流水写出它时藏起（`retracted_at` 非空），否则露出。返回状态变了的
+/// 版本数。链的头是露出的最大版本号，等于「最后一条未撤回流水的 `after`」：
+/// 版本号随写入单调增长。
+fn sync_card_versions(tx: &Transaction<'_>, character: &str) -> rusqlite::Result<usize> {
+    let rows: Vec<(Option<String>, bool)> = {
+        let mut stmt = tx.prepare(
+            "SELECT after_json, retracted_at IS NOT NULL FROM state_journal \
+             WHERE table_name = ?1 AND row_key = ?2 ORDER BY id",
+        )?;
+        let it = stmt.query_map(params![T_CARD_REVS, character], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        it.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut live: Vec<i64> = Vec::new();
+    let mut dead: Vec<i64> = Vec::new();
+    for (after, retracted) in rows {
+        let Some(v) = after
+            .and_then(|a| serde_json::from_str::<Json>(&a).ok())
+            .and_then(|v| v.as_i64())
+        else {
+            continue;
+        };
+        if retracted {
+            dead.push(v);
+        } else {
+            live.push(v);
+        }
+    }
+    let now = now_ms();
+    let mut n = 0;
+    for v in &dead {
+        if live.contains(v) {
+            continue;
+        }
+        n += tx.execute(
+            "UPDATE card_revisions SET retracted_at = ?3 \
+             WHERE character = ?1 AND version = ?2 AND retracted_at IS NULL",
+            params![character, v, now],
+        )?;
+    }
+    for v in &live {
+        n += tx.execute(
+            "UPDATE card_revisions SET retracted_at = NULL \
+             WHERE character = ?1 AND version = ?2 AND retracted_at IS NOT NULL",
+            params![character, v],
+        )?;
+    }
+    Ok(n)
+}
+
 /// 把一个字段写成给定的值（`None` = 列默认值 / 删掉关系行）。
 fn apply_value(
     tx: &Transaction<'_>,
@@ -478,6 +641,13 @@ fn apply_value(
     field: &str,
     value: Option<&Json>,
 ) -> rusqlite::Result<()> {
+    if table == T_MEMORIES {
+        return super::repo::apply_memory_value(tx, session, row_key, value);
+    }
+    if table == T_CARD_REVS {
+        //  卡片修订不按值写回，按流水重新标记藏起的版本（见 `recompute_keys`）。
+        return Ok(());
+    }
     let now = now_ms().to_string();
     if table == T_RELS {
         let Some((owner, target)) = split_rel_key(row_key) else {
@@ -665,6 +835,9 @@ fn recompute_value(
 }
 
 fn current_value(tx: &Transaction<'_>, session: &str, key: &Key) -> rusqlite::Result<Option<Json>> {
+    if key.0 == T_MEMORIES {
+        return super::repo::read_memory_value(tx, &key.1);
+    }
     if key.0 == T_RELS {
         return match split_rel_key(&key.1) {
             Some((o, t)) => read_relationship(tx, session, o, t),
@@ -686,6 +859,19 @@ fn same(
     want: &Option<Json>,
 ) -> rusqlite::Result<bool> {
     let now = current_value(tx, session, key)?;
+    if key.0 == T_MEMORIES {
+        //  「这一条不存在」写回来是软删：按状态比，不比修订。
+        let status = |v: &Option<Json>| {
+            v.as_ref()
+                .and_then(|v| v.get("status"))
+                .and_then(Json::as_str)
+                .map(str::to_string)
+        };
+        return Ok(match want {
+            None => now.is_none() || status(&now).as_deref() == Some("SoftDeleted"),
+            Some(_) => &now == want,
+        });
+    }
     if &now == want {
         return Ok(true);
     }
@@ -720,14 +906,34 @@ fn recompute_keys(
 ) -> rusqlite::Result<()> {
     let mut restated: Vec<String> = Vec::new();
     for key in keys {
+        if key.0 == T_CARD_REVS {
+            if sync_card_versions(tx, &key.1)? > 0 {
+                report.changed_fields += 1;
+                if !report.cards.contains(&key.1) {
+                    report.cards.push(key.1.clone());
+                }
+            }
+            continue;
+        }
         let Some(want) = recompute_value(tx, session, key)? else {
             continue;
         };
         if same(tx, session, key, &want)? {
+            if key.0 == T_MEMORIES {
+                //  值没变（之后的写入挡住了），但只被撤回流水写出的那一版修订
+                //  仍要收起有效编号：界面按有效修订列历史。
+                apply_value(tx, session, &key.0, &key.1, &key.2, want.as_ref())?;
+            }
             continue;
         }
         apply_value(tx, session, &key.0, &key.1, &key.2, want.as_ref())?;
         report.changed_fields += 1;
+        if key.0 == T_MEMORIES {
+            report.memories += 1;
+        }
+        if key.0 == T_STATES && key.2 == "card_instance" && !report.cards.contains(&key.1) {
+            report.cards.push(key.1.clone());
+        }
         if key.0 == T_STATES && key.2 == "position" && !report.moved.contains(&key.1) {
             report.moved.push(key.1.clone());
         }

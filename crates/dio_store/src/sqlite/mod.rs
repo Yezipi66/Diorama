@@ -1301,9 +1301,22 @@ impl SqliteCharacterMemoryRepository {
         character: &dio_core::session::CharacterId,
         instance: &CardInstance,
     ) -> Result<(), String> {
-        let conn = self
-            .conn()
-            .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
+        self.save_card_instance_by(session, character, instance, &StateSource::user())
+    }
+
+    /// [`Self::save_card_instance`] with its journal source (v48).
+    ///
+    /// The instance is one journaled field (`card_instance`): a long-term
+    /// evaluation's save is retracted as a whole when any turn its accepted
+    /// candidates cited is deleted, and the instance falls back to the last
+    /// save still standing. `save_card_instance` is the owner's write.
+    pub fn save_card_instance_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        character: &dio_core::session::CharacterId,
+        instance: &CardInstance,
+        source: &StateSource,
+    ) -> Result<(), String> {
         let card_json = serde_json::to_string(&instance.card).map_err(|e| {
             format!("character_states: cannot serialize the card instance for {character}: {e}")
         })?;
@@ -1311,24 +1324,35 @@ impl SqliteCharacterMemoryRepository {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        conn.execute(
-            "INSERT INTO character_states (session, character, instance_card_json, \
-             instance_base_version, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT(session, character) DO UPDATE SET \
-               instance_card_json = excluded.instance_card_json, \
-               instance_base_version = excluded.instance_base_version, \
-               updated_at = excluded.updated_at",
-            params![
+        self.write_tx(|conn| {
+            let captured = state_journal::capture_state(
+                conn,
                 session.as_str(),
                 character.as_str(),
-                card_json,
-                i64::try_from(instance.base_version).unwrap_or(i64::MAX),
-                now.to_string(),
-            ],
-        )
-        .map_err(|e| StoreError::Sqlite(e.to_string()).to_string())?;
-        Ok(())
+                &[state_journal::StateField::CardInstance],
+            )
+            .map_err(sq)?;
+            conn.execute(
+                "INSERT INTO character_states (session, character, instance_card_json, \
+                 instance_base_version, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(session, character) DO UPDATE SET \
+                   instance_card_json = excluded.instance_card_json, \
+                   instance_base_version = excluded.instance_base_version, \
+                   updated_at = excluded.updated_at",
+                params![
+                    session.as_str(),
+                    character.as_str(),
+                    card_json,
+                    i64::try_from(instance.base_version).unwrap_or(i64::MAX),
+                    now.to_string(),
+                ],
+            )
+            .map_err(sq)?;
+            state_journal::commit(conn, session.as_str(), captured, source).map_err(sq)?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
     }
 
     /// Read back one session's card instance for a character, or `None` when
