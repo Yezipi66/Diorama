@@ -65,9 +65,10 @@ fn echo_engine(c: &Cast) -> DioEngine {
     let (session, stream) = ChatSession::start_with(request, move |_, _, source, out, _| {
         writeln!(out, "session:    story_00000001  (new story)").unwrap();
         let mut n = 0;
-        while let Spoken::Line(line) = source.next_line("> ", out).map_err(|e| {
-            dio_app::AppError::Io(e.to_string())
-        })? {
+        while let Spoken::Line(line) = source
+            .next_line("> ", out)
+            .map_err(|e| dio_app::AppError::Io(e.to_string()))?
+        {
             n += 1;
             writeln!(out, "@busy 1").unwrap();
             writeln!(out, "@speaker {me} 轮到店员").unwrap();
@@ -125,7 +126,10 @@ fn a_round_comes_back_as_typed_events() {
     let ended = next_of(&engine, "ended");
     assert_eq!(ended["reason"], "finished");
     assert_eq!(ended["recorded_turns"], 1);
-    assert!(engine.poll(Duration::from_millis(50)).is_none(), "nothing after ended");
+    assert!(
+        engine.poll(Duration::from_millis(50)).is_none(),
+        "nothing after ended"
+    );
 }
 
 #[test]
@@ -133,8 +137,14 @@ fn bad_commands_are_answered_not_crashed() {
     let c = cast();
     let engine = echo_engine(&c);
     assert_eq!(engine.send("not json")["error"]["code"], "bad_command");
-    assert_eq!(engine.send(r#"{"type":"fly"}"#)["error"]["code"], "unknown_command");
-    assert_eq!(engine.send(r#"{"type":"say"}"#)["error"]["code"], "bad_command");
+    assert_eq!(
+        engine.send(r#"{"type":"fly"}"#)["error"]["code"],
+        "unknown_command"
+    );
+    assert_eq!(
+        engine.send(r#"{"type":"say"}"#)["error"]["code"],
+        "bad_command"
+    );
     assert_eq!(
         engine.send(r#"{"type":"say","text":"a\nb"}"#)["error"]["code"],
         "bad_command"
@@ -148,7 +158,10 @@ fn cancel_ends_the_conversation() {
     let engine = echo_engine(&c);
     assert_eq!(engine.send(r#"{"type":"cancel"}"#)["ok"], true);
     assert_eq!(next_of(&engine, "ended")["reason"], "cancelled");
-    assert_eq!(engine.send(r#"{"type":"say","text":"x"}"#)["error"]["code"], "closed");
+    assert_eq!(
+        engine.send(r#"{"type":"say","text":"x"}"#)["error"]["code"],
+        "closed"
+    );
 }
 
 #[test]
@@ -159,15 +172,18 @@ fn the_c_surface_reports_versions_and_start_errors() {
         assert_eq!(dio_protocol_version(), PROTOCOL_VERSION);
 
         // 协议版本对不上：拒绝开局，错误 JSON 写进 error_out。
-        let req = CString::new(r#"{"protocol":99,"cards_dir":"/x","user":"user_00000001"}"#)
-            .unwrap();
+        let req =
+            CString::new(r#"{"protocol":99,"cards_dir":"/x","user":"user_00000001"}"#).unwrap();
         let mut err = ptr::null_mut();
         let engine = dio_engine_start(req.as_ptr(), &mut err);
         assert!(engine.is_null());
         assert!(!err.is_null());
         let text: Value = serde_json::from_str(CStr::from_ptr(err).to_str().unwrap()).unwrap();
         assert_eq!(text["error"]["code"], "start_failed");
-        assert!(text["error"]["message"].as_str().unwrap().contains("protocol 99"));
+        assert!(text["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("protocol 99"));
         dio_string_free(err);
 
         // 不认识的字段同样拒绝：拼错的键不能被悄悄忽略。

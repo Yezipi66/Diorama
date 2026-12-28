@@ -253,7 +253,10 @@ pub fn known_bodies<S>(repo: &S, scope: &CharacterMemoryScope) -> Result<Vec<Str
 where
     S: ActiveMemoryHeadSource,
 {
-    Ok(known_heads(repo, scope)?.into_iter().map(|(_, body)| body).collect())
+    Ok(known_heads(repo, scope)?
+        .into_iter()
+        .map(|(_, body)| body)
+        .collect())
 }
 
 /// [`known_bodies`] 带上每条的记忆 id：给模型看的编号就是这里的下标，
@@ -554,7 +557,10 @@ where
 
     // Step 3: ask.
     let known_with_ids = known_heads(repo, &scope)?;
-    let known: Vec<String> = known_with_ids.iter().map(|(_, body)| body.clone()).collect();
+    let known: Vec<String> = known_with_ids
+        .iter()
+        .map(|(_, body)| body.clone())
+        .collect();
     let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
     // feat/llm-tools Phase 7: the caller supplies this scope's unconsumed
     // chat marks (the generic `S` has no marks store; the concrete SQLite
@@ -677,7 +683,11 @@ where
             .and_then(|t| known_with_ids.iter().find(|(_, b)| b.trim() == t.trim()))
             .map(|(id, _)| id.clone())
             .or_else(|| {
-                crate::memory_merge::update_target(&proposal.body, proposal.replaces, &known_with_ids)
+                crate::memory_merge::update_target(
+                    &proposal.body,
+                    proposal.replaces,
+                    &known_with_ids,
+                )
             });
         match bind(proposal, &segment, character, prompt_version, vocab_version) {
             Some(mut raw) => match target {

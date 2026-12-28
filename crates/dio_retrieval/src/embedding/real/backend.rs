@@ -604,7 +604,10 @@ mod tests {
         let contract = build_contract(spec, &fixture_assets()).expect("bge contract must build");
         assert_eq!(contract.output_dimension(), 512);
         assert_eq!(contract.preprocessing().pooling, Pooling::Cls);
-        assert_eq!(contract.preprocessing().query_prefix, "为这个句子生成表示以用于检索相关文章:");
+        assert_eq!(
+            contract.preprocessing().query_prefix,
+            "为这个句子生成表示以用于检索相关文章:"
+        );
         assert_eq!(contract.preprocessing().document_prefix, "");
     }
 
@@ -620,17 +623,20 @@ mod tests {
         assert_eq!(spec.document_prefix, "passage: ");
         assert_eq!(spec.tokenizer_id, "intfloat/multilingual-e5-small");
         assert_eq!(spec.tokenizer_revision, E5_SMALL_TOKENIZER_REVISION);
-        assert_eq!(
-            spec.compatibility,
-            OutputCompatibilityProfile::E5DenseF32V1
-        );
+        assert_eq!(spec.compatibility, OutputCompatibilityProfile::E5DenseF32V1);
 
         let metadata = build_metadata(spec, fixture_assets().fingerprint().clone());
         assert_eq!(metadata.dimension, 384);
         assert_eq!(metadata.config.pooling, Pooling::Mean);
         assert_eq!(metadata.config.query_prefix, "query: ");
         assert_eq!(metadata.config.document_prefix, "passage: ");
-        assert_eq!(metadata.config.tokenizer_id, "intfloat/multilingual-e5-small");
-        assert_eq!(metadata.config.tokenizer_revision, E5_SMALL_TOKENIZER_REVISION);
+        assert_eq!(
+            metadata.config.tokenizer_id,
+            "intfloat/multilingual-e5-small"
+        );
+        assert_eq!(
+            metadata.config.tokenizer_revision,
+            E5_SMALL_TOKENIZER_REVISION
+        );
     }
 }

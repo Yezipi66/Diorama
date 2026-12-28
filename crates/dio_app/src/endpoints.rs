@@ -163,6 +163,7 @@ pub struct Registry {
     #[serde(default = "current_version")]
     pub version: u32,
     #[serde(default)]
+    /// 已登记的端点，按用户排的顺序。
     pub endpoints: Vec<EndpointEntry>,
 }
 
@@ -181,7 +182,9 @@ pub enum RegistryError {
     /// holds a credential, and silently continuing would leave the user
     /// believing it is protected.
     InsecurePermissions(PathBuf),
+    /// 读写文件失败；带系统给的原因。
     Io(String),
+    /// 文件内容解析失败；带解析器给的原因。
     Parse(String),
     /// Written by a newer version than this one understands.
     FutureVersion(u32),
@@ -193,7 +196,11 @@ impl std::fmt::Display for RegistryError {
             Self::NoConfigRoot => write!(f, "配置目录无法确定"),
             Self::NotAFile(p) => write!(f, "{} 不是常规文件", p.display()),
             Self::InsecurePermissions(p) => {
-                write!(f, "{} 的权限比 0600 宽（其中有密钥），已拒绝读取", p.display())
+                write!(
+                    f,
+                    "{} 的权限比 0600 宽（其中有密钥），已拒绝读取",
+                    p.display()
+                )
             }
             Self::Io(e) => write!(f, "{e}"),
             Self::Parse(e) => write!(f, "端点文件解析失败：{e}"),
@@ -274,7 +281,8 @@ impl Registry {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| RegistryError::Io(e.to_string()))?;
         }
-        let text = serde_json::to_string_pretty(self).map_err(|e| RegistryError::Io(e.to_string()))?;
+        let text =
+            serde_json::to_string_pretty(self).map_err(|e| RegistryError::Io(e.to_string()))?;
         let tmp = path.with_extension("json.tmp");
 
         #[cfg(unix)]
@@ -736,7 +744,9 @@ pub fn project(registry: &Registry, bindings: &[LaneBinding]) -> Projection {
             .filter(|e| lane.accepts(e.kind));
         env.push((
             lane.env_endpoint().to_string(),
-            entry.map(|e| trim_url(&e.base_url)).filter(|u| !u.is_empty()),
+            entry
+                .map(|e| trim_url(&e.base_url))
+                .filter(|u| !u.is_empty()),
         ));
         // The model is only meaningful with an endpoint to ask.
         let model = entry.and_then(|_| {
@@ -765,7 +775,10 @@ pub fn project(registry: &Registry, bindings: &[LaneBinding]) -> Projection {
 /// a text lane pointed at a ComfyUI server, say — instead of saving a lane
 /// that would silently not run.
 #[must_use]
-pub fn first_kind_mismatch(registry: &Registry, bindings: &[LaneBinding]) -> Option<(Lane, String)> {
+pub fn first_kind_mismatch(
+    registry: &Registry,
+    bindings: &[LaneBinding],
+) -> Option<(Lane, String)> {
     bindings.iter().find_map(|binding| {
         let entry = registry.find(&binding.endpoint_id)?;
         (!binding.lane.accepts(entry.kind)).then(|| (binding.lane, entry.name.clone()))
@@ -880,7 +893,8 @@ pub fn probe_decision_models(base_url: &str, api_key: &str) -> Result<Vec<String
     }
     let response = request.send().map_err(|e| e.to_string())?;
     let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+    {
         return Ok(Vec::new());
     }
     if !status.is_success() {
@@ -1071,14 +1085,27 @@ mod tests {
             (same.clone(), "sk-1".to_string()),
             (same.clone(), "sk-1".to_string()),
             ("".to_string(), "".to_string()),
-            ("https://openrouter.ai/api/v1".to_string(), "sk-or".to_string()),
+            (
+                "https://openrouter.ai/api/v1".to_string(),
+                "sk-or".to_string(),
+            ),
             (same, "sk-1".to_string()),
         ];
         assert_eq!(reg.adopt_legacy(&lanes), 2);
         assert_eq!(reg.endpoints.len(), 2);
         // The key came along, once.
-        assert_eq!(reg.find_by_url("https://api.openai.com/v1").unwrap().api_key, "sk-1");
-        assert_eq!(reg.find_by_url("https://openrouter.ai/api/v1").unwrap().api_key, "sk-or");
+        assert_eq!(
+            reg.find_by_url("https://api.openai.com/v1")
+                .unwrap()
+                .api_key,
+            "sk-1"
+        );
+        assert_eq!(
+            reg.find_by_url("https://openrouter.ai/api/v1")
+                .unwrap()
+                .api_key,
+            "sk-or"
+        );
     }
 
     #[test]
@@ -1095,7 +1122,10 @@ mod tests {
         let mut reg = Registry::default();
         reg.upsert(entry("A", "https://a/v1/"));
         assert!(reg.find_by_url("https://a/v1").is_some());
-        assert_eq!(reg.adopt_legacy(&[("https://a/v1".into(), String::new())]), 0);
+        assert_eq!(
+            reg.adopt_legacy(&[("https://a/v1".into(), String::new())]),
+            0
+        );
     }
 
     #[test]
@@ -1128,7 +1158,10 @@ mod tests {
     #[test]
     fn names_come_from_the_host() {
         assert_eq!(name_from_url("https://api.openai.com/v1"), "api.openai.com");
-        assert_eq!(name_from_url("http://127.0.0.1:11434/v1"), "127.0.0.1:11434");
+        assert_eq!(
+            name_from_url("http://127.0.0.1:11434/v1"),
+            "127.0.0.1:11434"
+        );
         assert_eq!(name_from_url("  https://a.example/  "), "a.example");
         assert_eq!(name_from_url(""), "未命名端点");
     }
@@ -1163,7 +1196,11 @@ mod tests {
     }
 
     fn env_of<'a>(projection: &'a Projection, key: &str) -> Option<&'a Option<String>> {
-        projection.env.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        projection
+            .env
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 
     #[test]
@@ -1213,7 +1250,10 @@ mod tests {
         );
 
         // `None` 是删键，不是空串：空串会被读成一个地址，删键才是「没有配置」。
-        assert_eq!(env_of(&projection, "DIORAMA_DIRECTOR_ENDPOINT"), Some(&None));
+        assert_eq!(
+            env_of(&projection, "DIORAMA_DIRECTOR_ENDPOINT"),
+            Some(&None)
+        );
         assert_eq!(
             env_of(&projection, "DIORAMA_DIRECTOR_MODEL"),
             Some(&None),
@@ -1237,10 +1277,7 @@ mod tests {
 
         assert_eq!(projection.env.len(), 3, "只提交了一路，就只写这一路");
         assert!(
-            projection
-                .env
-                .iter()
-                .all(|(k, _)| k.contains("STATE")),
+            projection.env.iter().all(|(k, _)| k.contains("STATE")),
             "别的路的键一个都不写，否则保存连接会把没显示的页改掉"
         );
         assert_eq!(
@@ -1410,10 +1447,18 @@ mod tests {
         assert!(text.contains(r#""kind":"sdwebui""#), "{text}");
         let back: Registry = serde_json::from_str(&text).expect("parse");
         assert_eq!(back, reg);
-        for kind in [EndpointKind::OpenAi, EndpointKind::ComfyUi, EndpointKind::SdWebUi] {
+        for kind in [
+            EndpointKind::OpenAi,
+            EndpointKind::ComfyUi,
+            EndpointKind::SdWebUi,
+        ] {
             assert_eq!(EndpointKind::parse(kind.id()), Some(kind));
         }
-        assert_eq!(EndpointKind::parse("comfy"), None, "打错的词不能落成默认类型");
+        assert_eq!(
+            EndpointKind::parse("comfy"),
+            None,
+            "打错的词不能落成默认类型"
+        );
     }
 
     #[test]
@@ -1449,7 +1494,10 @@ mod tests {
             env_of(&projection, "DIORAMA_PORTRAIT_TIMEOUT_SECS"),
             Some(&Some("300".to_string()))
         );
-        assert_eq!(projection.keys, vec![(Lane::Portrait, Some("tok".to_string()))]);
+        assert_eq!(
+            projection.keys,
+            vec![(Lane::Portrait, Some("tok".to_string()))]
+        );
     }
 
     #[test]
@@ -1463,7 +1511,10 @@ mod tests {
                 timeout_secs: None,
             }],
         );
-        assert_eq!(env_of(&projection, "DIORAMA_PORTRAIT_ENDPOINT"), Some(&None));
+        assert_eq!(
+            env_of(&projection, "DIORAMA_PORTRAIT_ENDPOINT"),
+            Some(&None)
+        );
         assert_eq!(env_of(&projection, "DIORAMA_PORTRAIT_KIND"), Some(&None));
         assert_eq!(projection.keys, vec![(Lane::Portrait, None)]);
     }
@@ -1496,7 +1547,11 @@ mod tests {
 
     #[test]
     fn the_portrait_lane_accepts_every_kind_and_needs_a_model_only_on_openai() {
-        for kind in [EndpointKind::OpenAi, EndpointKind::ComfyUi, EndpointKind::SdWebUi] {
+        for kind in [
+            EndpointKind::OpenAi,
+            EndpointKind::ComfyUi,
+            EndpointKind::SdWebUi,
+        ] {
             assert!(Lane::Portrait.accepts(kind));
         }
         assert!(Lane::Portrait.requires_model(EndpointKind::OpenAi));
@@ -1511,7 +1566,10 @@ mod tests {
     fn the_old_portrait_url_becomes_a_comfyui_endpoint_once() {
         let mut reg = registry_with(&[("OpenAI", "https://api.openai.com/v1", "sk")]);
         assert!(reg.adopt_legacy_portrait("http://127.0.0.1:8188/", ""));
-        assert!(!reg.adopt_legacy_portrait("http://127.0.0.1:8188", ""), "幂等");
+        assert!(
+            !reg.adopt_legacy_portrait("http://127.0.0.1:8188", ""),
+            "幂等"
+        );
         assert!(!reg.adopt_legacy_portrait("  ", ""), "空地址不收");
         assert_eq!(reg.endpoints.len(), 2);
         let comfy = reg.find_by_url("http://127.0.0.1:8188").expect("adopted");

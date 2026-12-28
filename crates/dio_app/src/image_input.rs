@@ -127,10 +127,7 @@ fn character_floor(turns: &[TurnRecord], character: &CharacterId, rounds: usize)
 /// 丢掉而不是发一张「附件不可用」的假图：模型看不见图就会按文本猜，而文本里
 /// 写着「看看这张」—— 那比没有图更糟。调用方负责把这个事实告诉用户（本函数
 /// 只返回成功的那部分与失败清单）。
-pub fn read_images(
-    root: &Path,
-    items: &[TurnAttachment],
-) -> (Vec<ImagePart>, Vec<String>) {
+pub fn read_images(root: &Path, items: &[TurnAttachment]) -> (Vec<ImagePart>, Vec<String>) {
     let mut images = Vec::new();
     let mut failures = Vec::new();
     for attachment in items {
@@ -198,7 +195,10 @@ pub fn stage(
     let sha256 = {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
-        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     };
     let relative = format!("attachments/{session}/{sha256}.{extension}");
     let absolute = root.join(&relative);
@@ -247,8 +247,7 @@ pub fn data_url(root: &Path, relative: &str) -> Result<String, String> {
         Some("gif") => "image/gif",
         _ => return Err(format!("不是已知的图片类型：{relative}")),
     };
-    let bytes = std::fs::read(root.join(relative))
-        .map_err(|e| format!("读取图片失败：{e}"))?;
+    let bytes = std::fs::read(root.join(relative)).map_err(|e| format!("读取图片失败：{e}"))?;
     Ok(format!(
         "data:{media};base64,{}",
         crate::base64::encode(&bytes)
@@ -276,7 +275,12 @@ mod tests {
         )
     }
 
-    fn say(repo: &mut SqliteCharacterMemoryRepository, who: &str, kind: SourceType, body: &str) -> String {
+    fn say(
+        repo: &mut SqliteCharacterMemoryRepository,
+        who: &str,
+        kind: SourceType,
+        body: &str,
+    ) -> String {
         repo.append_turn(
             NewTurn::new(SessionId::new(SESSION), CharacterId::new(who), kind, body).expect("turn"),
         )
@@ -300,10 +304,14 @@ mod tests {
     }
 
     fn turns(repo: &SqliteCharacterMemoryRepository) -> Vec<TurnRecord> {
-        repo.recent_turns(&SessionId::new(SESSION), 50).expect("turns")
+        repo.recent_turns(&SessionId::new(SESSION), 50)
+            .expect("turns")
     }
 
-    fn map(repo: &SqliteCharacterMemoryRepository, turns: &[TurnRecord]) -> HashMap<String, Vec<TurnAttachment>> {
+    fn map(
+        repo: &SqliteCharacterMemoryRepository,
+        turns: &[TurnRecord],
+    ) -> HashMap<String, Vec<TurnAttachment>> {
         let ids: Vec<_> = turns.iter().map(|t| t.id.clone()).collect();
         repo.attachments_for_turns(&ids).expect("attachments")
     }
@@ -325,7 +333,10 @@ mod tests {
         let picked = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 5 },
+            ReplayConfig {
+                mode: ImageReplayMode::UserRounds,
+                rounds: 5,
+            },
             &attachments,
         );
         // 7 条用户发言里最近 5 条带图：序号 2..6。
@@ -345,7 +356,10 @@ mod tests {
         let picked = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 0 },
+            ReplayConfig {
+                mode: ImageReplayMode::UserRounds,
+                rounds: 0,
+            },
             &map(&r, &all),
         );
         assert!(picked.is_empty());
@@ -371,13 +385,19 @@ mod tests {
         let by_user = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 5 },
+            ReplayConfig {
+                mode: ImageReplayMode::UserRounds,
+                rounds: 5,
+            },
             &attachments,
         );
         let by_character = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ImageReplayMode::CharacterRounds, rounds: 5 },
+            ReplayConfig {
+                mode: ImageReplayMode::CharacterRounds,
+                rounds: 5,
+            },
             &attachments,
         );
         assert_eq!(by_user.len(), 5, "用户轮 5：只剩最后五句");
@@ -402,7 +422,10 @@ mod tests {
         let picked = pick_replay(
             &all,
             &CharacterId::new(CHAR),
-            ReplayConfig { mode: ImageReplayMode::UserRounds, rounds: 5 },
+            ReplayConfig {
+                mode: ImageReplayMode::UserRounds,
+                rounds: 5,
+            },
             &map(&r, &all),
         );
         assert_eq!(
@@ -416,8 +439,15 @@ mod tests {
     #[test]
     fn staging_writes_the_image_under_the_session() {
         let dir = tempdir().expect("dir");
-        let staged = stage(dir.path(), "story_00000001", &[1, 2, 3], "image/png", 640, 480)
-            .expect("stage");
+        let staged = stage(
+            dir.path(),
+            "story_00000001",
+            &[1, 2, 3],
+            "image/png",
+            640,
+            480,
+        )
+        .expect("stage");
         assert_eq!(staged.width, 640);
         assert!(
             staged.path.starts_with("attachments/story_00000001/"),
@@ -428,8 +458,15 @@ mod tests {
         assert!(dir.path().join(&staged.path).exists(), "文件真的写下去了");
 
         // 同一张图再贴一次：同一个路径，不写第二份。
-        let again = stage(dir.path(), "story_00000001", &[1, 2, 3], "image/png", 640, 480)
-            .expect("stage");
+        let again = stage(
+            dir.path(),
+            "story_00000001",
+            &[1, 2, 3],
+            "image/png",
+            640,
+            480,
+        )
+        .expect("stage");
         assert_eq!(again.path, staged.path);
     }
 
@@ -451,13 +488,23 @@ mod tests {
     #[test]
     fn a_staged_image_reads_back_as_a_data_url() {
         let dir = tempdir().expect("dir");
-        let staged = stage(dir.path(), "story_00000001", &[0u8, 1, 2, 3], "image/png", 1, 1)
-            .expect("stage");
+        let staged = stage(
+            dir.path(),
+            "story_00000001",
+            &[0u8, 1, 2, 3],
+            "image/png",
+            1,
+            1,
+        )
+        .expect("stage");
         let url = data_url(dir.path(), &staged.path).expect("read");
         assert!(url.starts_with("data:image/png;base64,"), "{url}");
         assert_eq!(
             url,
-            format!("data:image/png;base64,{}", crate::base64::encode(&[0u8, 1, 2, 3]))
+            format!(
+                "data:image/png;base64,{}",
+                crate::base64::encode(&[0u8, 1, 2, 3])
+            )
         );
     }
 
@@ -503,6 +550,9 @@ mod tests {
         assert!(failures.is_empty());
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].media_type, "image/png");
-        assert_eq!(images[0].data_base64, crate::base64::encode(&[0u8, 1, 2, 3]));
+        assert_eq!(
+            images[0].data_base64,
+            crate::base64::encode(&[0u8, 1, 2, 3])
+        );
     }
 }

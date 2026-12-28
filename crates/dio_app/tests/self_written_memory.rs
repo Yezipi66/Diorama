@@ -170,7 +170,7 @@ impl Fixture {
             card_request_available: &false,
 
             player: None,
-    }
+        }
     }
 
     /// The memories currently in `who`'s head, oldest first.

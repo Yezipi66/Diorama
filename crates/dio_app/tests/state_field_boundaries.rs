@@ -199,7 +199,7 @@ impl Fixture {
             card_request_available: &false,
 
             player: None,
-    }
+        }
     }
 
     /// Render the painter's base prompt through the real pipeline.

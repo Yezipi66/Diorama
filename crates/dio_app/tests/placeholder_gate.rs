@@ -70,7 +70,8 @@ fn cast() -> ReferableCast {
 fn a_reference_to_someone_in_the_candidate_set_is_kept_verbatim() {
     let (body, audit) = audit_placeholders(
         "（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。",
-        &cast(), None,
+        &cast(),
+        None,
     );
     assert_eq!(body, "（合上簿子）{{char_00000002:药师}}抬眼看了你一眼。");
     assert_eq!(audit.kept, 1);
@@ -114,7 +115,8 @@ fn an_invented_id_is_degraded_to_plain_text() {
 fn a_mixed_sentence_keeps_what_it_may_and_degrades_what_it_may_not() {
     let (body, audit) = audit_placeholders(
         "{{char_00000002:药师}}和{{char_00000003:陌生人}}一起站在门外。",
-        &cast(), None,
+        &cast(),
+        None,
     );
     assert_eq!(body, "{{char_00000002:药师}}和陌生人一起站在门外。");
     assert_eq!(audit.kept, 1);
@@ -504,7 +506,8 @@ fn the_prompt_carries_the_section_about_referring_to_others() {
 /// 模型照样 100% 犯，所以这一层必须兜住。
 #[test]
 fn a_line_leading_reference_with_a_colon_is_stripped() {
-    let (body, audit) = audit_placeholders("{{char_00000002:药师}}：我把伞递了过来。", &cast(), None);
+    let (body, audit) =
+        audit_placeholders("{{char_00000002:药师}}：我把伞递了过来。", &cast(), None);
     assert_eq!(body, "我把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 1);
 }
@@ -517,7 +520,8 @@ fn a_line_leading_reference_with_a_colon_is_stripped() {
 fn a_line_leading_prefix_naming_someone_else_is_stripped_too() {
     let (body, audit) = audit_placeholders(
         "{{char_00000003:陌生人}}：（我把琴往膝上搁稳，没动那根没松开的弦）\n我没说话。",
-        &cast(), None,
+        &cast(),
+        None,
     );
     assert!(
         !body.starts_with("{{char_00000003:陌生人}}"),
@@ -567,7 +571,8 @@ fn stripping_a_prefix_does_not_change_the_tier() {
     let mut tally = PlaceholderTally::default();
     let (_, audit) = audit_placeholders(
         "{{char_00000002:药师}}：我把伞递了过来，{{char_00000001:画师}}看见了。",
-        &cast(), None,
+        &cast(),
+        None,
     );
     tally.record(&audit);
     assert_eq!(
@@ -582,7 +587,8 @@ fn stripping_a_prefix_does_not_change_the_tier() {
 fn two_leading_prefixes_are_both_stripped() {
     let (body, audit) = audit_placeholders(
         "{{char_00000001:画师}}：{{char_00000002:药师}}：把伞递了过来。",
-        &cast(), None,
+        &cast(),
+        None,
     );
     assert_eq!(body, "把伞递了过来。");
     assert_eq!(audit.prefixes_stripped, 2);
@@ -601,10 +607,7 @@ fn a_leading_prefix_of_the_speaker_himself_is_stripped() {
         &cast,
         Some("加百列"),
     );
-    assert!(
-        !body.contains("加百列："),
-        "说话人自己的前缀要剥掉：{body}"
-    );
+    assert!(!body.contains("加百列："), "说话人自己的前缀要剥掉：{body}");
     assert!(body.contains("喏，手续齐全"), "正文保留：{body}");
     assert_eq!(audit.prefixes_stripped, 1);
 }
@@ -618,11 +621,7 @@ fn a_leading_prefix_of_someone_else_is_stripped_too() {
     cast.add(CharacterId::new("char_00000001"), "加百列", false);
     cast.add(CharacterId::new("char_00000002"), "米迦勒", false);
 
-    let (body, audit) = audit_placeholders(
-        "米迦勒：手续我担着。",
-        &cast,
-        Some("加百列"),
-    );
+    let (body, audit) = audit_placeholders("米迦勒：手续我担着。", &cast, Some("加百列"));
     assert!(!body.contains("米迦勒："), "别人的前缀也剥：{body}");
     assert!(body.contains("手续我担着"), "只剥标记，内容保留：{body}");
     assert_eq!(audit.prefixes_stripped, 1);
@@ -635,10 +634,6 @@ fn an_unknown_name_is_still_kept() {
     let mut cast = ReferableCast::empty();
     cast.add(CharacterId::new("char_00000001"), "加百列", false);
 
-    let (body, _) = audit_placeholders(
-        "船长：开船！\n加百列应了一声。",
-        &cast,
-        Some("加百列"),
-    );
+    let (body, _) = audit_placeholders("船长：开船！\n加百列应了一声。", &cast, Some("加百列"));
     assert!(body.contains("船长："), "未知名字保留：{body}");
 }

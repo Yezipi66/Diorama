@@ -57,7 +57,9 @@ pub struct HttpWriteConfig {
     pub timeout: Duration,
     /// Sampling policy; `None` keeps the provider default for each field.
     pub temperature: Option<f32>,
+    /// `top_p`; `None` keeps the provider default.
     pub top_p: Option<f32>,
+    /// Reply token cap; `None` keeps the provider default.
     pub max_tokens: Option<u32>,
     /// Which lane (hub role) this model serves; labels the optional usage log.
     pub lane: Option<String>,

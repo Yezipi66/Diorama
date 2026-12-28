@@ -39,30 +39,47 @@ pub const MAX_SOURCE_CHARS: usize = 24_000;
 
 /// 一句原文渲染成「名字：正文」。
 fn line_text(speaker: &CharacterId, body: &str, names: &CastNames) -> String {
-    let name = names
-        .get(speaker)
-        .map(str::to_owned)
-        .unwrap_or_else(|| if speaker.is_user() { "玩家".to_owned() } else { speaker.as_str().to_owned() });
+    let name = names.get(speaker).map(str::to_owned).unwrap_or_else(|| {
+        if speaker.is_user() {
+            "玩家".to_owned()
+        } else {
+            speaker.as_str().to_owned()
+        }
+    });
     format!("{name}：{}", body.trim())
 }
 
 /// 整段原文，超长时截中间。
 #[must_use]
 pub fn render_source(lines: &[ChapterLine], names: &CastNames) -> String {
-    let all: Vec<String> = lines.iter().map(|l| line_text(&l.speaker, &l.body, names)).collect();
+    let all: Vec<String> = lines
+        .iter()
+        .map(|l| line_text(&l.speaker, &l.body, names))
+        .collect();
     let joined = all.join("\n");
     if joined.chars().count() <= MAX_SOURCE_CHARS {
         return joined;
     }
     let half = MAX_SOURCE_CHARS / 2;
     let head: String = joined.chars().take(half).collect();
-    let tail: String = joined.chars().rev().take(half).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = joined
+        .chars()
+        .rev()
+        .take(half)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("{head}\n……（中间略）……\n{tail}")
 }
 
 /// 上帝视角的原文：默认去掉私语、剥掉心声；`include_private` 时原样。
 #[must_use]
-pub fn god_view(lines: Vec<ChapterLine>, privacy: &TurnPrivacy, include_private: bool) -> Vec<ChapterLine> {
+pub fn god_view(
+    lines: Vec<ChapterLine>,
+    privacy: &TurnPrivacy,
+    include_private: bool,
+) -> Vec<ChapterLine> {
     if include_private {
         return lines;
     }
@@ -147,7 +164,10 @@ pub fn draft_unified_memory(
     for id in cast {
         user.push_str(&format!("- {}\n", dio_llm::prompt::placeholder(id, names)));
     }
-    user.push_str(&format!("\n【这一段经过】\n{}", render_source(lines, names)));
+    user.push_str(&format!(
+        "\n【这一段经过】\n{}",
+        render_source(lines, names)
+    ));
     ask(model, &system, &user)
 }
 
@@ -168,7 +188,12 @@ pub fn save_unified(
     }
     crate::self_write::check_body(body).map_err(|e| format!("这条记忆的写法读不懂：{e}"))?;
     let existing = repo
-        .chapter_memory_links(session, Some(chapter), Some(character), Some(ChapterMemoryMode::Unified))
+        .chapter_memory_links(
+            session,
+            Some(chapter),
+            Some(character),
+            Some(ChapterMemoryMode::Unified),
+        )
         .map_err(|e| e.to_string())?;
     let scope = CharacterMemoryScope::new(session.clone(), character.clone());
     let alive: Vec<MemoryId> = repo
@@ -210,7 +235,11 @@ pub fn save_unified(
                 session.as_str(),
                 character.as_str()
             );
-            let source = SourceRef::new(session.clone(), OutputAttemptId::new(key.clone()), character.clone());
+            let source = SourceRef::new(
+                session.clone(),
+                OutputAttemptId::new(key.clone()),
+                character.clone(),
+            );
             let write = ForceWrite::new(scope, content, WriteAuthority::SlashCommand, vec![source]);
             let result = repo
                 .force_write(write, ForceWriteIdempotencyKey::new(key))
@@ -218,8 +247,14 @@ pub fn save_unified(
             (result.memory, false)
         }
     };
-    repo.link_chapter_memory(chapter, id.as_str(), character, ChapterMemoryMode::Unified, include_private)
-        .map_err(|e| e.to_string())?;
+    repo.link_chapter_memory(
+        chapter,
+        id.as_str(),
+        character,
+        ChapterMemoryMode::Unified,
+        include_private,
+    )
+    .map_err(|e| e.to_string())?;
     Ok((id, updated))
 }
 
@@ -233,7 +268,11 @@ pub struct EachOutcome {
 }
 
 /// 这个角色此刻的视角：经过的场景、现在的位置、私密记录、是不是一屋。
-pub fn trail_for(repo: &SqliteCharacterMemoryRepository, session: &SessionId, character: &CharacterId) -> SceneTrail {
+pub fn trail_for(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    character: &CharacterId,
+) -> SceneTrail {
     let stops = repo.scene_trail(session, character).unwrap_or_default();
     let present = repo
         .all_character_states(session)
@@ -313,7 +352,9 @@ pub fn draft_each<M: WriteModel + ?Sized>(
         names,
     };
     crate::world_activity::record_llm_activity();
-    let extraction = model.extract(&request).map_err(|e| format!("写入模型出错：{e}"))?;
+    let extraction = model
+        .extract(&request)
+        .map_err(|e| format!("写入模型出错：{e}"))?;
 
     let mut out = Vec::new();
     for proposal in extraction.proposals {
@@ -328,7 +369,11 @@ pub fn draft_each<M: WriteModel + ?Sized>(
             .iter()
             .filter_map(|i| segment.get(*i).map(|t| t.id.clone()))
             .collect();
-        out.push(EachDraft { body: trimmed, target, cites });
+        out.push(EachDraft {
+            body: trimmed,
+            target,
+            cites,
+        });
     }
     Ok(out)
 }
@@ -382,12 +427,27 @@ pub fn save_each(
                 let mut sources: Vec<SourceRef> = item
                     .cites
                     .iter()
-                    .map(|t| SourceRef::new(session.clone(), OutputAttemptId::new(t.as_str()), character.clone()))
+                    .map(|t| {
+                        SourceRef::new(
+                            session.clone(),
+                            OutputAttemptId::new(t.as_str()),
+                            character.clone(),
+                        )
+                    })
                     .collect();
                 if sources.is_empty() {
-                    sources.push(SourceRef::new(session.clone(), OutputAttemptId::new(key.clone()), character.clone()));
+                    sources.push(SourceRef::new(
+                        session.clone(),
+                        OutputAttemptId::new(key.clone()),
+                        character.clone(),
+                    ));
                 }
-                let write = ForceWrite::new(scope.clone(), content, WriteAuthority::SlashCommand, sources);
+                let write = ForceWrite::new(
+                    scope.clone(),
+                    content,
+                    WriteAuthority::SlashCommand,
+                    sources,
+                );
                 let result = repo
                     .force_write(write, ForceWriteIdempotencyKey::new(key))
                     .map_err(|e| format!("写入记忆失败：{e}"))?;
@@ -396,8 +456,14 @@ pub fn save_each(
         }
     }
     for id in out.created.iter().chain(out.updated.iter()) {
-        repo.link_chapter_memory(chapter, id.as_str(), character, ChapterMemoryMode::Each, false)
-            .map_err(|e| e.to_string())?;
+        repo.link_chapter_memory(
+            chapter,
+            id.as_str(),
+            character,
+            ChapterMemoryMode::Each,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(out)
 }
@@ -456,7 +522,11 @@ pub fn with_write_chat<R>(
 ) -> Result<R, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_chat_model_with(&dio_llm::Role::write(), dio_llm::ThinkingPolicy::Off, Some(settings.write_sampling.request_options()))
+        .http_chat_model_with(
+            &dio_llm::Role::write(),
+            dio_llm::ThinkingPolicy::Off,
+            Some(settings.write_sampling.request_options()),
+        )
         .map_err(|e| e.to_string())?;
     f(&model)
 }
@@ -483,7 +553,10 @@ pub fn draft_each_with_settings(
 ) -> Result<Vec<EachDraft>, String> {
     let hub = settings.build_hub().map_err(|e| e.to_string())?;
     let model = hub
-        .http_write_model_with(&dio_llm::Role::write(), Some(settings.write_sampling.request_options()))
+        .http_write_model_with(
+            &dio_llm::Role::write(),
+            Some(settings.write_sampling.request_options()),
+        )
         .map_err(|e| e.to_string())?;
     draft_each(repo, &model, session, chapter, character, card, names)
 }
@@ -499,7 +572,15 @@ pub fn draft_each_with_settings(
     card: Option<&CharacterCard>,
     names: &CastNames,
 ) -> Result<Vec<EachDraft>, String> {
-    draft_each(repo, &dio_llm::StubWriteModel::new(), session, chapter, character, card, names)
+    draft_each(
+        repo,
+        &dio_llm::StubWriteModel::new(),
+        session,
+        chapter,
+        character,
+        card,
+        names,
+    )
 }
 
 #[cfg(test)]
@@ -542,7 +623,10 @@ mod tests {
     #[test]
     fn a_long_source_is_cut_in_the_middle() {
         let long = "字".repeat(MAX_SOURCE_CHARS);
-        let lines = vec![line("T-1", "char_00000001", &long), line("T-2", "char_00000001", "尾巴")];
+        let lines = vec![
+            line("T-1", "char_00000001", &long),
+            line("T-2", "char_00000001", "尾巴"),
+        ];
         let text = render_source(&lines, &CastNames::empty());
         assert!(text.contains("中间略"));
         assert!(text.ends_with("尾巴"));

@@ -8,33 +8,51 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 后端打印的一行模型通道状态（`● 名字 状态`）。
 #[derive(Debug, Clone, Serialize)]
 pub struct LLMStatus {
+    /// 通道名。
     pub name: String,
+    /// `idle` / `working` / `error` / `degraded` / `inactive`。
     pub status: String,
+    /// 排队数；行里不带，恒为 0。
     pub queue_depth: u32,
+    /// 最近一次调用；行里不带，恒为 `None`。
     pub last_call: Option<String>,
+    /// 错误次数；行里不带，恒为 0。
     pub error_count: u32,
 }
 
+/// `=== 角色状态 ===` 块解析出的世界快照。
 #[derive(Debug, Clone, Serialize)]
 pub struct WorldState {
+    /// 当前场景。
     pub scene: String,
+    /// 当前章节。
     pub chapter: String,
+    /// 在场角色。
     pub characters: Vec<WorldCharacter>,
 }
 
+/// 世界快照里的一个角色。
 #[derive(Debug, Clone, Serialize)]
 pub struct WorldCharacter {
+    /// 角色名。
     pub name: String,
+    /// 所在地点。
     pub location: String,
+    /// 状态描述。
     pub health: String,
 }
 
+/// 一条收齐的发言（`chat-output` 事件）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatOutput {
+    /// 正文，含续行。
     pub text: String,
+    /// 说话人名字；用户发言或旁白为 `None`。
     pub character_name: Option<String>,
+    /// 落库的 turn id（来自紧挨着的 `@turn`）。
     pub turn_id: Option<String>,
     /// 说话角色的 id（char_xxx）。用户发言为 None。
     ///
@@ -61,6 +79,7 @@ pub struct ChatOutput {
 pub struct AttachmentRef {
     /// 相对 store 根的路径（`attachments/<session>/<sha>.<ext>`）。
     pub path: String,
+    /// MIME 类型，如 `image/png`。
     pub media_type: String,
     /// 像素宽；未知为 0（前端据此决定占位比例）。
     pub width: u32,
@@ -68,8 +87,10 @@ pub struct AttachmentRef {
     pub height: u32,
 }
 
+/// `@speaker` 行：导演选出了下一位说话人（`speaker-change` 事件）。
 #[derive(Debug, Clone, Serialize)]
 pub struct SpeakerChangeEvent {
+    /// 说话角色的 id。
     pub character_id: String,
     /// The director's reason for picking this speaker, when there is one.
     ///
@@ -91,6 +112,7 @@ pub struct SpeakerChangeEvent {
 /// 限流和失败则如实说出错误与是否在重试。格式见 `dio_app::chat` 的 `PHASE`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SpeakerPhaseEvent {
+    /// 说话角色的 id。
     pub character_id: String,
     /// `female` / `male` / `neutral` / `unspecified`。
     pub gender: String,
@@ -126,6 +148,7 @@ pub fn parse_phase(rest: &str) -> Option<SpeakerPhaseEvent> {
 /// 角色正文里会读成台词，而它根本不是任何人说的。
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatNoteEvent {
+    /// 状态行原文。
     pub text: String,
 }
 
@@ -135,6 +158,7 @@ pub struct ChatNoteEvent {
 /// 多给一个字段就是多一个会过期的状态。
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatBusyEvent {
+    /// `true` = 模型正在回答。
     pub busy: bool,
 }
 
@@ -153,18 +177,23 @@ pub struct CardProposalEvent {
 /// 流式回复的新增文本；`reset` 表示服务端重说或中止，前端丢弃临时半句。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatStreamEvent {
+    /// 说话角色的 id。
     #[serde(default)]
     pub character_id: String,
+    /// 说话角色的名字。
     #[serde(default)]
     pub character_name: String,
+    /// 新增的文本。
     #[serde(default)]
     pub text: String,
+    /// `true` = 丢弃已收到的半句。
     #[serde(default)]
     pub reset: bool,
 }
 
 // --- Output Parser ---
 
+/// 解析一行模型通道状态；不是 `●`/`○` 开头的行回 `None`。
 pub fn parse_llm_status(line: &str) -> Option<LLMStatus> {
     let line = line.trim();
     if !line.starts_with('●') && !line.starts_with('○') {
@@ -192,6 +221,7 @@ pub fn parse_llm_status(line: &str) -> Option<LLMStatus> {
     })
 }
 
+/// 从输出里找最后一个 `=== 角色状态 ===` 块并解析；没有就是 `None`。
 pub fn parse_world_state(output: &str) -> Option<WorldState> {
     // Find the LAST occurrence of the marker to avoid stale entries
     let marker_pos = output.rfind("=== 角色状态 ===")?;
@@ -324,6 +354,7 @@ pub struct ChatProtocol {
 }
 
 impl ChatProtocol {
+    /// 空解析器。
     pub fn new() -> Self {
         Self::default()
     }
@@ -386,7 +417,7 @@ impl ChatProtocol {
         //  只认后端会写的三种来源；认不出的行不猜，免得前端把普通提案当成
         //  导演提案去暂停对话。
         if let Some(rest) = line.strip_prefix("@card-proposal ") {
-            let mut parts = rest.trim().split_whitespace();
+            let mut parts = rest.split_whitespace();
             let id = parts.next().unwrap_or("");
             let caller = parts.next().unwrap_or("");
             let known = matches!(caller, "chat" | "director" | "user");
@@ -525,8 +556,7 @@ impl ChatProtocol {
         // emitting a record that names a job that does not exist. The queue is
         // durable — a dropped line costs a poll, not a lost outcome.
         if let Some(rest) = line.strip_prefix("@bg-job ") {
-            if let Ok(event) =
-                serde_json::from_str::<crate::bg_jobs::BgJobOutcomeDto>(rest.trim())
+            if let Ok(event) = serde_json::from_str::<crate::bg_jobs::BgJobOutcomeDto>(rest.trim())
             {
                 effects.push(ChatLineEffect::BgJob(event));
             }
@@ -591,7 +621,6 @@ impl ChatProtocol {
             .collect()
     }
 }
-
 
 /// 把一条 `[name] text` 台词行转成 `ChatOutput`，并消费掉待用的 speaker id。
 ///

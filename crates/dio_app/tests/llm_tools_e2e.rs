@@ -619,7 +619,12 @@ fn next_director_decision_waits_for_exact_state_settlement_but_not_write_jobs() 
     let started = Instant::now();
     say_with_models(
         &f,
-        &["--session", "e2e_state_barrier", "--state-quiet-rounds", "0"],
+        &[
+            "--session",
+            "e2e_state_barrier",
+            "--state-quiet-rounds",
+            "0",
+        ],
         "第一轮\n继续\n/quit\n",
         &model,
         Some(Box::new(director)),
@@ -666,7 +671,12 @@ fn a_rate_limited_state_settlement_does_not_end_the_conversation() {
 
     let result = try_say_with_models(
         &f,
-        &["--session", "e2e_state_trouble", "--state-quiet-rounds", "0"],
+        &[
+            "--session",
+            "e2e_state_trouble",
+            "--state-quiet-rounds",
+            "0",
+        ],
         "第一轮\n继续\n/quit\n",
         &model,
         None,
@@ -706,7 +716,12 @@ fn a_failed_settlement_stays_on_the_queue_for_replay() {
 
     try_say_with_models(
         &f,
-        &["--session", "e2e_state_trouble_kept", "--state-quiet-rounds", "0"],
+        &[
+            "--session",
+            "e2e_state_trouble_kept",
+            "--state-quiet-rounds",
+            "0",
+        ],
         "第一轮\n/quit\n",
         &model,
         None,
@@ -1087,8 +1102,6 @@ fn a_cross_character_proposal_is_staged_then_lands_on_approval() {
         changes[0].reason
     );
     assert_eq!(changes[0].health, "Injured", "the after value lands");
-    let quiet = repo
-        .quiet_rounds(&session)
-        .expect("quiet counter");
+    let quiet = repo.quiet_rounds(&session).expect("quiet counter");
     assert_eq!(quiet, 0, "approval resets the quiet-round counter");
 }

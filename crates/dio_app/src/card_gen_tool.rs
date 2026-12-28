@@ -67,7 +67,9 @@ pub fn stage(
     caller: crate::card_gen::ProposalCaller,
     position: Option<&dio_core::session::position::CharacterPosition>,
 ) -> Result<String, String> {
-    stage_with_hints(cards_dir, session, intent, importance, caller, position, None, None)
+    stage_with_hints(
+        cards_dir, session, intent, importance, caller, position, None, None,
+    )
 }
 
 /// 同 [`stage`]，带名字与种族提示（选角层给的）。
@@ -371,17 +373,16 @@ mod tests {
         let cards = dir.path().join("cards");
         std::fs::create_dir_all(&cards).expect("cards dir");
         let cards_dir = cards.to_str().expect("utf8").to_owned();
-        let card: dio_core::character_card::CharacterCard = serde_json::from_value(
-            serde_json::json!({
+        let card: dio_core::character_card::CharacterCard =
+            serde_json::from_value(serde_json::json!({
                 "schema_version": dio_core::character_card::CARD_SCHEMA_VERSION,
                 "core": {
                     "name": "苏晚",
                     "species": "人类",
                     "core_identity": "渡口等人的人"
                 }
-            }),
-        )
-        .expect("card");
+            }))
+            .expect("card");
         let roster = vec![(
             self_id.clone(),
             card,

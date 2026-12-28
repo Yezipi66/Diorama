@@ -120,30 +120,47 @@ pub const ENV_IMAGE_REPLAY_ROUNDS: &str = "DIORAMA_IMAGE_REPLAY_ROUNDS";
 /// 出厂轮数：5 轮的下限式过滤。
 pub const DEFAULT_IMAGE_REPLAY_ROUNDS: usize = 5;
 
+/// 对话回复是否走 SSE 流式；`0`/`1`。
 pub const ENV_CHAT_STREAMING: &str = "DIORAMA_CHAT_STREAMING";
 /// 对话通道采样参数：未配置时不发送。
 pub const ENV_CHAT_TEMPERATURE: &str = "DIORAMA_CHAT_TEMPERATURE";
+/// 对话通道 top_p。
 pub const ENV_CHAT_TOP_P: &str = "DIORAMA_CHAT_TOP_P";
+/// 对话通道单次回复的 token 上限。
 pub const ENV_CHAT_MAX_TOKENS: &str = "DIORAMA_CHAT_MAX_TOKENS";
+/// 写作通道 temperature。
 pub const ENV_WRITE_TEMPERATURE: &str = "DIORAMA_WRITE_TEMPERATURE";
+/// 写作通道 top_p。
 pub const ENV_WRITE_TOP_P: &str = "DIORAMA_WRITE_TOP_P";
+/// 写作通道 token 上限。
 pub const ENV_WRITE_MAX_TOKENS: &str = "DIORAMA_WRITE_MAX_TOKENS";
+/// 导演通道 temperature。
 pub const ENV_DIRECTOR_TEMPERATURE: &str = "DIORAMA_DIRECTOR_TEMPERATURE";
+/// 导演通道 top_p。
 pub const ENV_DIRECTOR_TOP_P: &str = "DIORAMA_DIRECTOR_TOP_P";
+/// 导演通道 token 上限。
 pub const ENV_DIRECTOR_MAX_TOKENS: &str = "DIORAMA_DIRECTOR_MAX_TOKENS";
+/// 状态通道 temperature。
 pub const ENV_STATE_TEMPERATURE: &str = "DIORAMA_STATE_TEMPERATURE";
+/// 状态通道 top_p。
 pub const ENV_STATE_TOP_P: &str = "DIORAMA_STATE_TOP_P";
+/// 状态通道 token 上限。
 pub const ENV_STATE_MAX_TOKENS: &str = "DIORAMA_STATE_MAX_TOKENS";
+/// 造卡通道 temperature。
 pub const ENV_CARD_TEMPERATURE: &str = "DIORAMA_CARD_TEMPERATURE";
+/// 造卡通道 top_p。
 pub const ENV_CARD_TOP_P: &str = "DIORAMA_CARD_TOP_P";
+/// 造卡通道 token 上限。
 pub const ENV_CARD_MAX_TOKENS: &str = "DIORAMA_CARD_MAX_TOKENS";
 
 /// 采样设置解析：留空/非法一律 `None`（不发字段），范围按服务端惯例约束。
 fn parse_temperature(raw: Option<String>) -> Option<f32> {
-    raw.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
+    raw.and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
 }
 fn parse_top_p(raw: Option<String>) -> Option<f32> {
-    raw.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+    raw.and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 fn parse_max_tokens(raw: Option<String>) -> Option<u32> {
     raw.and_then(|v| v.parse::<u32>().ok()).filter(|v| *v > 0)
@@ -648,7 +665,7 @@ impl ImageReplayMode {
 
     /// 从配置值读；不认识的一律按默认（用户轮）。
     #[must_use]
-    pub fn from_str(value: &str) -> Self {
+    pub fn from_config(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "character" => Self::CharacterRounds,
             _ => Self::UserRounds,
@@ -659,8 +676,11 @@ impl ImageReplayMode {
 /// One text lane's optional sampling overrides. `None` never reaches the wire.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LaneSampling {
+    /// `temperature`；`None` 不发送。
     pub temperature: Option<f32>,
+    /// `top_p`；`None` 不发送。
     pub top_p: Option<f32>,
+    /// 单次回复的 token 上限；`None` 不发送。
     pub max_tokens: Option<u32>,
 }
 
@@ -688,6 +708,7 @@ impl LaneSampling {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// 引擎一次运行要用的全部配置。由 `env.conf`、环境变量或宿主（ABI 的启动请求）填好后交给引擎，引擎自己不再去读别处。
 pub struct Settings {
     /// OpenAI-compatible base URL for the write role.
     pub write_endpoint: String,
@@ -754,12 +775,17 @@ pub struct Settings {
     pub chat_streaming: bool,
     /// 对话通道采样参数；`None` = 不发送。
     pub chat_temperature: Option<f32>,
+    /// 对话通道 top_p；`None` = 不发送。
     pub chat_top_p: Option<f32>,
+    /// 对话通道 token 上限；`None` = 不发送。
     pub chat_max_tokens: Option<u32>,
     /// Per-lane sampling overrides for the non-chat text lanes.
     pub write_sampling: LaneSampling,
+    /// 导演通道采样参数。
     pub director_sampling: LaneSampling,
+    /// 状态通道采样参数。
     pub state_sampling: LaneSampling,
+    /// 造卡通道采样参数。
     pub card_sampling: LaneSampling,
     /// Whether the card lane may think. Off by default, like `chat_thinking`.
     pub card_thinking: bool,
@@ -1114,6 +1140,7 @@ impl Settings {
     }
 
     #[cfg(feature = "llm-http")]
+    /// 对话通道这一次请求的采样与流式设置。
     pub fn chat_request_options(&self) -> dio_llm::backend::http_chat::ChatRequestOptions {
         dio_llm::backend::http_chat::ChatRequestOptions {
             temperature: self.chat_temperature,
@@ -1213,7 +1240,9 @@ impl Settings {
             // 不设上限：更早的发言已经被窗口裁掉，再写一个上限等于把窗口大小
             // 抄一份到图片设置里，两份迟早对不上（owner 明确过）。
             image_replay_mode: var(ENV_IMAGE_REPLAY_MODE)
-                .map_or(ImageReplayMode::UserRounds, |v| ImageReplayMode::from_str(&v)),
+                .map_or(ImageReplayMode::UserRounds, |v| {
+                    ImageReplayMode::from_config(&v)
+                }),
             image_replay_rounds: var(ENV_IMAGE_REPLAY_ROUNDS)
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(DEFAULT_IMAGE_REPLAY_ROUNDS),
@@ -1223,14 +1252,15 @@ impl Settings {
             card_tool_enabled: var(ENV_CARD_TOOL_ENABLED)
                 .map_or(true, |v| v.eq_ignore_ascii_case("true")),
             // 缺键与写错都按「开」：一个打错的词不该悄悄关掉一整路模型。
-            state_enabled: var(ENV_STATE_ENABLED).map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
+            state_enabled: var(ENV_STATE_ENABLED)
+                .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_enabled: var(ENV_DIRECTOR_ENABLED)
                 .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_endpoint: var(ENV_DIRECTOR_ENDPOINT),
             director_economy_mode: var(ENV_DIRECTOR_ECONOMY_MODE)
-                .map_or(false, |v| v.eq_ignore_ascii_case("true")),
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
             as_triggers_reply: var(ENV_AS_TRIGGERS_REPLY)
-                .map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             note_slot_enabled: var(ENV_NOTE_SLOT)
                 .map_or(true, |v| !v.trim().eq_ignore_ascii_case("false")),
             director_model: var(ENV_DIRECTOR_MODEL),
@@ -1303,7 +1333,8 @@ impl Settings {
                 .map(|f| f.trim().to_ascii_lowercase())
                 .filter(|f| !f.is_empty())
                 .unwrap_or(d.tts_format.clone()),
-            tts_autoplay: var(ENV_TTS_AUTOPLAY).map_or(false, |v| v.trim().eq_ignore_ascii_case("true")),
+            tts_autoplay: var(ENV_TTS_AUTOPLAY)
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             // Zero is ignored rather than clamped to 1. Clamping would make
             // a typo (`DIORAMA_DIVERGENCE_THRESHOLD=`) evaluate every character
             // every single round, which looks like a working feature and costs a
@@ -2063,7 +2094,10 @@ mod tests {
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| (*v).to_owned())
         });
-        assert_eq!(s.portrait_endpoint.as_deref(), Some("http://127.0.0.1:7860"));
+        assert_eq!(
+            s.portrait_endpoint.as_deref(),
+            Some("http://127.0.0.1:7860")
+        );
         assert_eq!(s.portrait_kind, EndpointKind::SdWebUi);
         assert_eq!(s.portrait_model.as_deref(), Some("anything-v5"));
         assert_eq!(s.portrait_timeout, Some(Duration::from_secs(240)));
@@ -2078,9 +2112,8 @@ mod tests {
         assert_eq!(legacy.portrait_kind, EndpointKind::ComfyUi);
         assert_eq!(legacy.portrait_model, None);
         assert_eq!(legacy.portrait_timeout, None);
-        let typo = Settings::from_lookup(&|name| {
-            (name == ENV_PORTRAIT_KIND).then(|| "comfy".to_owned())
-        });
+        let typo =
+            Settings::from_lookup(&|name| (name == ENV_PORTRAIT_KIND).then(|| "comfy".to_owned()));
         assert_eq!(typo.portrait_kind, EndpointKind::ComfyUi);
     }
 
@@ -2232,9 +2265,18 @@ mod tests {
             (ENV_DECAY_FACTOR, "DIORAMA_DECAY_FACTOR"),
             (ENV_DIRECTOR_API_KIND, "DIORAMA_DIRECTOR_API_KIND"),
             (ENV_DIRECTOR_DECIDE_RATIO, "DIORAMA_DIRECTOR_DECIDE_RATIO"),
-            (ENV_DIRECTOR_NAMED_THRESHOLD, "DIORAMA_DIRECTOR_NAMED_THRESHOLD"),
-            (ENV_DIRECTOR_NEW_CHAR_THRESHOLD, "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD"),
-            (ENV_DIRECTOR_NEW_CHAR_COOLDOWN, "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN"),
+            (
+                ENV_DIRECTOR_NAMED_THRESHOLD,
+                "DIORAMA_DIRECTOR_NAMED_THRESHOLD",
+            ),
+            (
+                ENV_DIRECTOR_NEW_CHAR_THRESHOLD,
+                "DIORAMA_DIRECTOR_NEW_CHAR_THRESHOLD",
+            ),
+            (
+                ENV_DIRECTOR_NEW_CHAR_COOLDOWN,
+                "DIORAMA_DIRECTOR_NEW_CHAR_COOLDOWN",
+            ),
             (
                 ENV_SEMANTIC_RECALL_THRESHOLD,
                 "DIORAMA_SEMANTIC_RECALL_THRESHOLD",
@@ -2478,13 +2520,13 @@ export DIORAMA_CARD_TOOL_ENABLED=\"on\"
         let existing = "export DIORAMA_CHAT_MODEL=\"old\"\nexport DIORAMA_WORLD_NAME=\"keep\"\n";
         let updates = vec![
             ("DIORAMA_CHAT_MODEL".to_owned(), None),
-            (
-                "DIORAMA_HISTORY_WINDOW".to_owned(),
-                Some("25".to_owned()),
-            ),
+            ("DIORAMA_HISTORY_WINDOW".to_owned(), Some("25".to_owned())),
         ];
         let merged = EnvConf::merge(existing, &updates);
-        assert!(!merged.contains("DIORAMA_CHAT_MODEL"), "None removes the key");
+        assert!(
+            !merged.contains("DIORAMA_CHAT_MODEL"),
+            "None removes the key"
+        );
         assert!(
             merged.contains("export DIORAMA_WORLD_NAME=\"keep\""),
             "untouched key survives"
@@ -2653,7 +2695,13 @@ export DIORAMA_UNRESOLVED_NAME=\"查无此人\"
     fn lane_switches_default_on_and_only_an_exact_false_turns_them_off() {
         let base = Settings::default();
         assert!(base.state_enabled && base.director_enabled);
-        for (raw, want) in [("false", false), ("FALSE", false), (" false ", false), ("true", true), ("off", true)] {
+        for (raw, want) in [
+            ("false", false),
+            ("FALSE", false),
+            (" false ", false),
+            ("true", true),
+            ("off", true),
+        ] {
             let s = Settings::from_lookup(&|name: &str| {
                 (name == ENV_STATE_ENABLED || name == ENV_DIRECTOR_ENABLED).then(|| raw.to_owned())
             });

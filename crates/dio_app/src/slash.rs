@@ -827,22 +827,52 @@ pub struct ArgSpec {
 }
 
 const fn arg(name: &'static str, kind: ArgKind) -> ArgSpec {
-    ArgSpec { name, kind, optional: false, choices: &[], rest: false }
+    ArgSpec {
+        name,
+        kind,
+        optional: false,
+        choices: &[],
+        rest: false,
+    }
 }
 const fn opt(name: &'static str, kind: ArgKind) -> ArgSpec {
-    ArgSpec { name, kind, optional: true, choices: &[], rest: false }
+    ArgSpec {
+        name,
+        kind,
+        optional: true,
+        choices: &[],
+        rest: false,
+    }
 }
 const fn choice(name: &'static str, choices: &'static [&'static str], optional: bool) -> ArgSpec {
-    ArgSpec { name, kind: ArgKind::Choice, optional, choices, rest: false }
+    ArgSpec {
+        name,
+        kind: ArgKind::Choice,
+        optional,
+        choices,
+        rest: false,
+    }
 }
 const fn rest(name: &'static str, optional: bool) -> ArgSpec {
-    ArgSpec { name, kind: ArgKind::Text, optional, choices: &[], rest: true }
+    ArgSpec {
+        name,
+        kind: ArgKind::Text,
+        optional,
+        choices: &[],
+        rest: true,
+    }
 }
 
 /// 健康档的中文词，与 [`parse_health_word`] 认的一致。
 pub const HEALTH_WORDS: &[&str] = &["正常", "受伤", "昏迷", "沉睡", "死亡"];
 
-const HEALTH: ArgSpec = ArgSpec { name: "健康", kind: ArgKind::Health, optional: false, choices: HEALTH_WORDS, rest: false };
+const HEALTH: ArgSpec = ArgSpec {
+    name: "健康",
+    kind: ArgKind::Health,
+    optional: false,
+    choices: HEALTH_WORDS,
+    rest: false,
+};
 
 /// 一条命令的元数据 + 解析器归属。前端提示 / help / 报错文案全读这里。
 pub struct SlashMeta {
@@ -1048,9 +1078,18 @@ pub fn resolve_names(line: &str, index: &[NameEntry]) -> Result<String, String> 
             _ => {
                 let list: Vec<String> = hits
                     .iter()
-                    .map(|n| format!("{}（{}）", n.names.first().cloned().unwrap_or_default(), n.id))
+                    .map(|n| {
+                        format!(
+                            "{}（{}）",
+                            n.names.first().cloned().unwrap_or_default(),
+                            n.id
+                        )
+                    })
                     .collect();
-                return Err(format!("⚠ 「{token}」对应多个角色：{}，改用 id", list.join("、")));
+                return Err(format!(
+                    "⚠ 「{token}」对应多个角色：{}，改用 id",
+                    list.join("、")
+                ));
             }
         }
     }
@@ -1275,11 +1314,26 @@ mod tests {
 
     fn idx() -> Vec<NameEntry> {
         vec![
-            NameEntry { id: "char_00000001".into(), names: vec!["林雪".into(), "小雪".into()] },
-            NameEntry { id: "char_00000002".into(), names: vec!["林老板".into()] },
-            NameEntry { id: "char_00000003".into(), names: vec!["乐师".into()] },
-            NameEntry { id: "char_00000004".into(), names: vec!["乐师".into()] },
-            NameEntry { id: "user_00000001".into(), names: vec!["阿周".into()] },
+            NameEntry {
+                id: "char_00000001".into(),
+                names: vec!["林雪".into(), "小雪".into()],
+            },
+            NameEntry {
+                id: "char_00000002".into(),
+                names: vec!["林老板".into()],
+            },
+            NameEntry {
+                id: "char_00000003".into(),
+                names: vec!["乐师".into()],
+            },
+            NameEntry {
+                id: "char_00000004".into(),
+                names: vec!["乐师".into()],
+            },
+            NameEntry {
+                id: "user_00000001".into(),
+                names: vec!["阿周".into()],
+            },
         ]
     }
 
@@ -1297,8 +1351,14 @@ mod tests {
 
     #[test]
     fn ids_and_unknown_words_pass_through() {
-        assert_eq!(resolve_names("/heal char_00000002 受伤", &idx()).unwrap(), "/heal char_00000002 受伤");
-        assert_eq!(resolve_names("/heal 无名 受伤", &idx()).unwrap(), "/heal 无名 受伤");
+        assert_eq!(
+            resolve_names("/heal char_00000002 受伤", &idx()).unwrap(),
+            "/heal char_00000002 受伤"
+        );
+        assert_eq!(
+            resolve_names("/heal 无名 受伤", &idx()).unwrap(),
+            "/heal 无名 受伤"
+        );
         assert_eq!(resolve_names("你好", &idx()).unwrap(), "你好");
     }
 
@@ -1312,13 +1372,19 @@ mod tests {
 
     #[test]
     fn a_player_slot_only_matches_players() {
-        assert_eq!(resolve_names("/follow 林雪", &idx()).unwrap(), "/follow 林雪");
+        assert_eq!(
+            resolve_names("/follow 林雪", &idx()).unwrap(),
+            "/follow 林雪"
+        );
     }
 
     #[test]
     fn a_shared_name_asks_for_the_id() {
         let err = resolve_names("/manifest 乐师", &idx()).unwrap_err();
-        assert!(err.contains("char_00000003") && err.contains("char_00000004"), "{err}");
+        assert!(
+            err.contains("char_00000003") && err.contains("char_00000004"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1328,7 +1394,11 @@ mod tests {
             .map(|m| SlashGroup::ALL.iter().position(|g| *g == m.group).unwrap())
             .collect();
         assert!(order.windows(2).all(|w| w[0] <= w[1]), "{order:?}");
-        let dto = all().iter().find(|m| m.name == SlashName::Move).unwrap().to_dto();
+        let dto = all()
+            .iter()
+            .find(|m| m.name == SlashName::Move)
+            .unwrap()
+            .to_dto();
         assert_eq!(dto.group, "角色");
         assert_eq!(dto.args[0].kind, ArgKind::Character);
         assert_eq!(dto.args[1].kind, ArgKind::Location);

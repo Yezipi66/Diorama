@@ -58,16 +58,22 @@ pub struct ImportSegment {
     pub section: &'static str,
     /// 0 = 这个字段的第一段。
     pub index: usize,
+    /// 这一段的原文。
     pub text: String,
 }
 
 /// 精修产出的结构化字段（已合并、去重、截断）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RefinedFields {
+    /// 一句话的核心身份。
     pub core_identity: String,
+    /// 核心性格，一条一项。
     pub core_personality: Vec<String>,
+    /// 行事原则。
     pub core_principles: Vec<String>,
+    /// 角色定位锚点（1-2 项）。
     pub role_anchors: Vec<String>,
+    /// 长期目标。
     pub long_term_goals: Vec<String>,
 }
 
@@ -155,8 +161,8 @@ pub fn parse_refinement(raw: &str) -> Result<RefinedFields, String> {
     if end < start {
         return Err("JSON 对象不完整".to_string());
     }
-    let value: Value = serde_json::from_str(&text[start..=end])
-        .map_err(|e| format!("JSON 解析失败：{e}"))?;
+    let value: Value =
+        serde_json::from_str(&text[start..=end]).map_err(|e| format!("JSON 解析失败：{e}"))?;
     let object = value.as_object().ok_or("顶层必须是 JSON 对象")?;
     let string_of = |key: &str| -> String {
         object
@@ -478,10 +484,7 @@ mod tests {
                 segment.text.chars().count() <= SEGMENT_CHAR_BUDGET,
                 "每段不得超过预算"
             );
-            assert!(
-                segment.text.ends_with('九'),
-                "切块应停在整行边界"
-            );
+            assert!(segment.text.ends_with('九'), "切块应停在整行边界");
         }
     }
 
@@ -526,7 +529,11 @@ mod tests {
         let (fields, attempts) = refine(&model, &dto("设定", "沉静")).unwrap();
         assert_eq!(attempts, vec![3, 1]);
         assert!(fields.core_identity.contains("身份"));
-        assert_eq!(fields.core_personality.len(), 3, "两段合并去重后取上限内条目");
+        assert_eq!(
+            fields.core_personality.len(),
+            3,
+            "两段合并去重后取上限内条目"
+        );
     }
 
     #[test]

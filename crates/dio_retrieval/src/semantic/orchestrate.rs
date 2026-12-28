@@ -43,7 +43,11 @@ pub struct ScorePolicy {
 
 impl ScorePolicy {
     pub fn score(self, raw_cosine: f32) -> f32 {
-        if self.square { raw_cosine * raw_cosine } else { raw_cosine }
+        if self.square {
+            raw_cosine * raw_cosine
+        } else {
+            raw_cosine
+        }
     }
 
     pub fn admits(self, raw_cosine: f32) -> bool {
@@ -59,7 +63,10 @@ impl ScorePolicy {
 }
 
 /// e5 compresses cosine into [0.80, 0.95]; squaring spreads to [0.64, 0.90].
-pub const E5_SCORE_POLICY: ScorePolicy = ScorePolicy { square: true, threshold: 0.75 };
+pub const E5_SCORE_POLICY: ScorePolicy = ScorePolicy {
+    square: true,
+    threshold: 0.75,
+};
 /// bge separates cleanly on raw cosine; squaring would crush correct matches
 /// below any sensible threshold.
 ///
@@ -70,12 +77,19 @@ pub const E5_SCORE_POLICY: ScorePolicy = ScorePolicy { square: true, threshold: 
 /// "a wrong recall is worse than no recall", and 0.5 is the widest zero-false
 /// point. 0.30 squared also yields zero false recalls but only 14/15 positives
 /// and a much narrower margin, so raw cosine is kept.
-pub const BGE_SCORE_POLICY: ScorePolicy = ScorePolicy { square: false, threshold: 0.5 };
+pub const BGE_SCORE_POLICY: ScorePolicy = ScorePolicy {
+    square: false,
+    threshold: 0.5,
+};
 
 /// Pick the score policy from the adapter's model identity. Unknown models get
 /// the historical e5 policy rather than silently changing behaviour.
 pub fn score_policy_for(model_id: &str) -> ScorePolicy {
-    if model_id == "BAAI/bge-small-zh-v1.5" { BGE_SCORE_POLICY } else { E5_SCORE_POLICY }
+    if model_id == "BAAI/bge-small-zh-v1.5" {
+        BGE_SCORE_POLICY
+    } else {
+        E5_SCORE_POLICY
+    }
 }
 use crate::error::B6cError;
 use crate::lexical;
@@ -427,6 +441,7 @@ mod score_policy_tests {
         // Scores measured against the real bge-small-zh model (see
         // tests/bge_latency_probe.rs). Under the historical e5 policy these
         // were ALL rejected after squaring — a silent retrieval failure.
+        #[allow(clippy::approx_constant)] // 实测分数，恰好接近 π/4
         let correct = [0.7853f32, 0.6586, 0.6836];
         for s in correct {
             assert!(
@@ -452,15 +467,30 @@ mod score_policy_tests {
         for s in survives {
             assert!(E5_SCORE_POLICY.admits(s), "e5 score {s} must still survive");
         }
-        assert_eq!(E5_SCORE_POLICY, ScorePolicy { square: true, threshold: 0.75 });
-        assert_eq!(BGE_SCORE_POLICY, ScorePolicy { square: false, threshold: 0.5 });
+        assert_eq!(
+            E5_SCORE_POLICY,
+            ScorePolicy {
+                square: true,
+                threshold: 0.75
+            }
+        );
+        assert_eq!(
+            BGE_SCORE_POLICY,
+            ScorePolicy {
+                square: false,
+                threshold: 0.5
+            }
+        );
     }
 
     #[test]
     fn policy_follows_model_identity() {
         assert_eq!(score_policy_for("BAAI/bge-small-zh-v1.5"), BGE_SCORE_POLICY);
         // Unknown and the historical e5 model both keep the old behaviour.
-        assert_eq!(score_policy_for("intfloat/multilingual-e5-small"), E5_SCORE_POLICY);
+        assert_eq!(
+            score_policy_for("intfloat/multilingual-e5-small"),
+            E5_SCORE_POLICY
+        );
         assert_eq!(score_policy_for("some-future-model"), E5_SCORE_POLICY);
     }
 

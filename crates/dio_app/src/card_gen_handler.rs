@@ -16,8 +16,8 @@ use dio_llm::{ChatModel, ChatRequest, ToolCallRequest, ToolDefinition, ToolResul
 
 use crate::card_gen::{CardProposal, ProposalCaller};
 use crate::card_gen_tools::CardGenTool;
-use crate::prompt_templates::{template, CARD_SYSTEM};
 use crate::card_pending::PendingStore;
+use crate::prompt_templates::{template, CARD_SYSTEM};
 
 /// The terminal write tool: called exactly once, ends the loop.
 const WRITE_CARD_TOOL: &str = "write_new_character_card";
@@ -227,7 +227,11 @@ pub fn generate_card_with_settings<T: CardGenTool>(
         .build_hub()
         .map_err(|e| CardGenError::Llm(format!("cannot build the model hub: {e}")))?;
     let model = hub
-        .http_chat_model_with(&dio_llm::Role::card(), settings.card_thinking_policy(), Some(settings.card_sampling.request_options()))
+        .http_chat_model_with(
+            &dio_llm::Role::card(),
+            settings.card_thinking_policy(),
+            Some(settings.card_sampling.request_options()),
+        )
         .map_err(|e| match e {
             dio_llm::HubError::UnknownRole(_) => CardGenError::Llm(
                 "card role not configured: set DIORAMA_CARD_ENDPOINT and DIORAMA_CARD_MODEL"
@@ -557,9 +561,7 @@ fn normalize_expiry_policy(body: &mut serde_json::Value) {
         let lower = raw.trim().to_ascii_lowercase();
         let normalized = match lower.as_str() {
             "manual" => Some(serde_json::json!("Manual")),
-            "on_first_relationship_memory" => {
-                Some(serde_json::json!("OnFirstRelationshipMemory"))
-            }
+            "on_first_relationship_memory" => Some(serde_json::json!("OnFirstRelationshipMemory")),
             _ => lower
                 .strip_prefix("after_turns:")
                 .and_then(|n| n.trim().parse::<u32>().ok())
@@ -641,9 +643,8 @@ fn is_flat_argument(name: &str) -> bool {
 fn normalize_card_value(raw: serde_json::Value) -> Result<serde_json::Value, CardGenError> {
     let body = match raw {
         serde_json::Value::Object(_) => raw,
-        serde_json::Value::String(text) => serde_json::from_str(&text).map_err(|e| {
-            CardGenError::Validation(format!("card 参数的 JSON 文本无法解析：{e}"))
-        })?,
+        serde_json::Value::String(text) => serde_json::from_str(&text)
+            .map_err(|e| CardGenError::Validation(format!("card 参数的 JSON 文本无法解析：{e}")))?,
         other => {
             let shown = serde_json::to_string(&other).unwrap_or_default();
             return Err(CardGenError::Validation(format!(
@@ -661,9 +662,7 @@ fn normalize_card_value(raw: serde_json::Value) -> Result<serde_json::Value, Car
 
 /// 把扁平工具参数组装成卡体。模型只填字段，`schema_version` 和结构由这里补，
 /// 少一层嵌套就少一次「整张卡被写成字符串」的机会。
-fn card_body_from_arguments(
-    write: &ToolCallRequest,
-) -> Result<serde_json::Value, CardGenError> {
+fn card_body_from_arguments(write: &ToolCallRequest) -> Result<serde_json::Value, CardGenError> {
     let mut has_flat = false;
     for key in write.arguments.keys() {
         if matches!(
@@ -1208,10 +1207,8 @@ mod tests {
         let mut call = flat_write_call();
         call.arguments
             .insert("cold_start_enabled".to_owned(), serde_json::json!(true));
-        call.arguments.insert(
-            "relationship_premise".to_owned(),
-            serde_json::json!("旧识"),
-        );
+        call.arguments
+            .insert("relationship_premise".to_owned(), serde_json::json!("旧识"));
 
         let error = complete(
             &call,
@@ -1242,7 +1239,9 @@ mod tests {
         .expect_err("an array is not a card");
 
         assert!(
-            error.to_string().contains("card 参数必须是 JSON 对象或对象的 JSON 文本"),
+            error
+                .to_string()
+                .contains("card 参数必须是 JSON 对象或对象的 JSON 文本"),
             "unexpected error: {error}"
         );
     }
@@ -1583,10 +1582,7 @@ mod tests {
     fn a_bad_body_is_returned_to_the_model_and_a_corrected_one_is_staged() {
         let (_dir, pending) = store();
         let mut bad = minimal_body();
-        bad["core"]
-            .as_object_mut()
-            .expect("core")
-            .remove("species");
+        bad["core"].as_object_mut().expect("core").remove("species");
         let model = StubModel::new(vec![
             Ok(ChatReply::calls(vec![write_call(bad, None)])),
             Ok(ChatReply::calls(vec![write_call(minimal_body(), None)])),
@@ -1705,11 +1701,9 @@ mod tests {
         assert!(required.contains(&"relationship_premise"), "{required:?}");
         assert!(required.contains(&"expiry_policy"), "{required:?}");
         assert!(required.contains(&"portrait_prompt"), "{required:?}");
-        assert!(
-            write.parameters["properties"]["expiry_policy"]["oneOf"]
-                .as_array()
-                .is_some()
-        );
+        assert!(write.parameters["properties"]["expiry_policy"]["oneOf"]
+            .as_array()
+            .is_some());
     }
 
     #[test]

@@ -729,11 +729,26 @@ pub fn all() -> Vec<&'static TemplateSpec> {
     // 按通道排：对话、导演、状态、写入、角色卡；写入通道的在 `dio_llm` 里。
     let mut prompts: Vec<&'static TemplateSpec> = Vec::new();
     for lane in ["chat", "director", "state"] {
-        prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some(lane)));
+        prompts.extend(
+            LOCAL_TEMPLATES
+                .iter()
+                .copied()
+                .filter(|s| lane_of(s.id) == Some(lane)),
+        );
     }
     prompts.extend(dio_llm::prompt::TEMPLATES.iter().copied());
-    prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some("write")));
-    prompts.extend(LOCAL_TEMPLATES.iter().copied().filter(|s| lane_of(s.id) == Some("card")));
+    prompts.extend(
+        LOCAL_TEMPLATES
+            .iter()
+            .copied()
+            .filter(|s| lane_of(s.id) == Some("write")),
+    );
+    prompts.extend(
+        LOCAL_TEMPLATES
+            .iter()
+            .copied()
+            .filter(|s| lane_of(s.id) == Some("card")),
+    );
     prompts
 }
 
@@ -741,15 +756,23 @@ pub fn all() -> Vec<&'static TemplateSpec> {
 /// template is edited next to the endpoint and knobs that use it.
 pub fn lane_of(id: &str) -> Option<&'static str> {
     match id {
-        "chat_handshake" | "chat_role_contract" | "chat_response_policy"
-        | "chat_output_format" | "draft_reply" | "reply_rewrite" => Some("chat"),
+        "chat_handshake"
+        | "chat_role_contract"
+        | "chat_response_policy"
+        | "chat_output_format"
+        | "draft_reply"
+        | "reply_rewrite" => Some("chat"),
         // 三处共用，挂在对话下面：对话用得最多。
         "tool_protocol" => Some("chat"),
         "director_system" => Some("director"),
         id if id.starts_with("director_decide_") => Some("director"),
         "state_system" | "long_term_system" => Some("state"),
-        "write_judge" | "memory_extraction" | "memory_summary" | "role_world_reading"
-        | "chapter_summary" | "chapter_unified_memory" => Some("write"),
+        "write_judge"
+        | "memory_extraction"
+        | "memory_summary"
+        | "role_world_reading"
+        | "chapter_summary"
+        | "chapter_unified_memory" => Some("write"),
         "card_system" | "card_cast_brief" | "card_import" => Some("card"),
         // AI 建世界走角色卡通道（`Role::card`），提示词也挂在那条通道下面。
         id if id.starts_with("world_plan_") => Some("card"),
@@ -812,11 +835,7 @@ mod tests {
     #[test]
     fn every_prompt_belongs_to_a_model_lane() {
         for spec in all() {
-            assert!(
-                lane_of(spec.id).is_some(),
-                "{} has no lane",
-                spec.id
-            );
+            assert!(lane_of(spec.id).is_some(), "{} has no lane", spec.id);
         }
     }
 
@@ -832,7 +851,11 @@ mod tests {
             ("response_policy", &CHAT_RESPONSE_POLICY),
             ("output_format_contract", &CHAT_OUTPUT_FORMAT),
         ] {
-            assert_eq!(scaffold["system"][key]["node"].as_str(), Some(spec.builtin), "{key}");
+            assert_eq!(
+                scaffold["system"][key]["node"].as_str(),
+                Some(spec.builtin),
+                "{key}"
+            );
         }
     }
 

@@ -672,10 +672,8 @@ fn count_protocol_closes(line: &str) -> i32 {
 /// Bilingual-ready: the section is Chinese today; the wording is kept in
 /// one function so a future i18n layer has a single place to swap.
 pub fn render_tools_section(specs: &[ToolSpec]) -> String {
-    let mut out = crate::prompt_templates::template::render(
-        &crate::prompt_templates::TOOL_PROTOCOL,
-        &[],
-    );
+    let mut out =
+        crate::prompt_templates::template::render(&crate::prompt_templates::TOOL_PROTOCOL, &[]);
     for spec in specs {
         out.push_str(&format!("- **{}**: {}\n", spec.name, spec.description));
         if !spec.params.is_empty() {

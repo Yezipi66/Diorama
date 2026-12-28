@@ -156,7 +156,7 @@ impl Fixture {
             card_request_available: &false,
 
             player: None,
-    }
+        }
     }
 
     /// 把画师搬到某个位置，然后扫四周。

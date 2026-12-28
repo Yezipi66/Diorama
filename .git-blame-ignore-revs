@@ -1,0 +1,5 @@
+# git blame 跳过的纯排版提交。本地用：git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub 网页的 blame 会自动读这个文件。
+
+# style: cargo fmt 全仓（2026-12-27）
+5e11f96e230fff4b2d921c82df6cdfd391101dc3

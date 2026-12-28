@@ -37,7 +37,11 @@ fn comparable(body: &str) -> Vec<char> {
     }
     out.push_str(rest);
     out.chars()
-        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation() && !"，。、！？；：「」『』（）—…“”‘’".contains(*c))
+        .filter(|c| {
+            !c.is_whitespace()
+                && !c.is_ascii_punctuation()
+                && !"，。、！？；：「」『』（）—…“”‘’".contains(*c)
+        })
         .collect()
 }
 
@@ -65,7 +69,11 @@ pub fn similarity(a: &str, b: &str) -> f64 {
     //  一条把另一条整个包进去（旧事 + 新进展）时 Jaccard 会被长度拉低；短的那条
     //  够长（≥ 6 个二元组）才看包含度，并打个折，免得「苏晚很累」这种短句吞掉一切。
     let shorter = x.len().min(y.len());
-    let contained = if shorter >= 6 { inter / shorter as f64 * 0.75 } else { 0.0 };
+    let contained = if shorter >= 6 {
+        inter / shorter as f64 * 0.75
+    } else {
+        0.0
+    };
     jaccard.max(contained)
 }
 
@@ -73,7 +81,11 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 ///
 /// `known` 是给模型看过的那一组（编号就是它在这里的下标）。
 #[must_use]
-pub fn update_target(body: &str, replaces: Option<usize>, known: &[(MemoryId, String)]) -> Option<MemoryId> {
+pub fn update_target(
+    body: &str,
+    replaces: Option<usize>,
+    known: &[(MemoryId, String)],
+) -> Option<MemoryId> {
     if let Some(i) = replaces {
         if let Some((id, _)) = known.get(i) {
             return Some(id.clone());
@@ -99,14 +111,23 @@ mod tests {
 
     fn known() -> Vec<(MemoryId, String)> {
         vec![
-            (MemoryId::new("M-1"), "{{char_00000002:苏晚}}在雨夜收留了{{user_00000001:旅人}}。".into()),
-            (MemoryId::new("M-2"), "{{char_00000002:苏晚}}讨厌下棋。".into()),
+            (
+                MemoryId::new("M-1"),
+                "{{char_00000002:苏晚}}在雨夜收留了{{user_00000001:旅人}}。".into(),
+            ),
+            (
+                MemoryId::new("M-2"),
+                "{{char_00000002:苏晚}}讨厌下棋。".into(),
+            ),
         ]
     }
 
     #[test]
     fn a_stated_replacement_wins() {
-        assert_eq!(update_target("全新的事", Some(1), &known()), Some(MemoryId::new("M-2")));
+        assert_eq!(
+            update_target("全新的事", Some(1), &known()),
+            Some(MemoryId::new("M-2"))
+        );
     }
 
     #[test]
@@ -117,7 +138,10 @@ mod tests {
     #[test]
     fn a_near_duplicate_updates_the_old_one() {
         let body = "{{char_00000002:苏晚}}在雨夜收留了{{user_00000001:旅人}}，还给了一碗热汤。";
-        assert_eq!(update_target(body, None, &known()), Some(MemoryId::new("M-1")));
+        assert_eq!(
+            update_target(body, None, &known()),
+            Some(MemoryId::new("M-1"))
+        );
     }
 
     #[test]

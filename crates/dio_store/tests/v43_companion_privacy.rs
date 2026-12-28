@@ -11,6 +11,7 @@ fn open(path: &std::path::Path) -> SqliteCharacterMemoryRepository {
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants)] // 版本号是常量，这条就是守住它不回退
 fn the_schema_is_at_v43() {
     assert!(SCHEMA_VERSION >= 43);
 }

@@ -470,10 +470,7 @@ impl MultiCharSpec {
 /// 放在这里而不是调用方各自拼：导入新角色、重启引擎与命令行用的是**同一个**
 /// 格式，两处各拼一遍就会有一处忘了带位置。
 #[must_use]
-pub fn format_character_spec(
-    character_id: &str,
-    position: Option<&CharacterPosition>,
-) -> String {
+pub fn format_character_spec(character_id: &str, position: Option<&CharacterPosition>) -> String {
     let Some(position) = position.filter(|p| p.is_placed()) else {
         return character_id.to_owned();
     };
@@ -521,8 +518,7 @@ impl ChatArgs {
                 "--session" => session = Some(crate::value_after(args, i, "--session")?),
                 "--window" => window = Some(crate::value_after(args, i, "--window")?),
                 "--state-quiet-rounds" => {
-                    state_quiet_rounds =
-                        Some(crate::value_after(args, i, "--state-quiet-rounds")?)
+                    state_quiet_rounds = Some(crate::value_after(args, i, "--state-quiet-rounds")?)
                 }
                 "--store" => store = Some(crate::value_after(args, i, "--store")?),
                 "--dump" => dump = Some(crate::value_after(args, i, "--dump")?),
@@ -1056,9 +1052,15 @@ fn phase_target_gender(
 pub(crate) fn chat_error_label(error: &dio_llm::ChatModelError) -> String {
     use dio_llm::ChatModelError as E;
     match error {
-        E::Rejected { status: Some(429), .. } => "限流（HTTP 429）".to_owned(),
-        E::Rejected { status: Some(s), .. } if *s >= 500 => format!("服务端出错（HTTP {s}）"),
-        E::Rejected { status: Some(s), .. } => format!("请求被拒（HTTP {s}）"),
+        E::Rejected {
+            status: Some(429), ..
+        } => "限流（HTTP 429）".to_owned(),
+        E::Rejected {
+            status: Some(s), ..
+        } if *s >= 500 => format!("服务端出错（HTTP {s}）"),
+        E::Rejected {
+            status: Some(s), ..
+        } => format!("请求被拒（HTTP {s}）"),
         E::Rejected { status: None, .. } => "请求被拒".to_owned(),
         E::Transport(_) => "网络中断或超时".to_owned(),
         E::EmptyReply => "模型返回了空回复".to_owned(),
@@ -1391,60 +1393,74 @@ where
         }
 
         #[cfg(feature = "llm-http")]
-        let w_model = Some(hub.http_write_model_with(&Role::write(), Some(settings.write_sampling.request_options()))?);
+        let w_model = Some(hub.http_write_model_with(
+            &Role::write(),
+            Some(settings.write_sampling.request_options()),
+        )?);
         #[cfg(not(feature = "llm-http"))]
         let w_model = Some(hub.meter(&Role::write(), StubWriteModel::new())?);
 
         //  Phase 3: Director LLM is required for multi-character mode
         #[cfg(feature = "llm-http")]
-        let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> =
-            if settings.director_enabled
-                && settings.director_endpoint.is_some()
-                && settings.director_model.is_some()
-            {
-                if settings.director_api_kind == crate::config::DirectorApiKind::Decision {
-                    //  决策模型接口：与对话接口共用端点、模型与密钥。
-                    use dio_llm::hub::KeyStore;
-                    let key = dio_llm::hub::ChainKeyStore::standard()
-                        .lookup(&Role::director())
-                        .ok()
-                        .flatten();
-                    let endpoint = settings.director_endpoint.as_deref().unwrap_or_default();
-                    let model = settings.director_model.as_deref().unwrap_or_default();
-                    let timeout = settings
-                        .director_timeout
-                        .unwrap_or(std::time::Duration::from_secs(30));
-                    match crate::director_decider::HttpDecisionBackend::new(
-                        endpoint,
-                        model,
-                        key.as_ref(),
-                        timeout,
-                    ) {
-                        Ok(backend) => {
-                            let mut director = crate::director_decider::DeciderDirector::new(
-                                backend,
-                                crate::director_decider::DeciderTuning::from_settings(&settings),
-                            );
-                            //  选角层走角色卡那一路：判定要新人后，先由它写清来者是谁。
-                            //  角色卡一路没配就不接（反正也车不了卡）。
-                            if let Ok(card_model) = settings.build_hub().and_then(|hub| {
-                                hub.http_chat_model_with(&Role::card(), settings.card_thinking_policy(), Some(settings.card_sampling.request_options()))
-                            }) {
-                                director = director.with_cast_writer(Box::new(
-                                    crate::director_cast::ModelCastWriter::new(card_model),
-                                ));
-                            }
-                            Some(Box::new(director))
+        let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = if settings
+            .director_enabled
+            && settings.director_endpoint.is_some()
+            && settings.director_model.is_some()
+        {
+            if settings.director_api_kind == crate::config::DirectorApiKind::Decision {
+                //  决策模型接口：与对话接口共用端点、模型与密钥。
+                use dio_llm::hub::KeyStore;
+                let key = dio_llm::hub::ChainKeyStore::standard()
+                    .lookup(&Role::director())
+                    .ok()
+                    .flatten();
+                let endpoint = settings.director_endpoint.as_deref().unwrap_or_default();
+                let model = settings.director_model.as_deref().unwrap_or_default();
+                let timeout = settings
+                    .director_timeout
+                    .unwrap_or(std::time::Duration::from_secs(30));
+                match crate::director_decider::HttpDecisionBackend::new(
+                    endpoint,
+                    model,
+                    key.as_ref(),
+                    timeout,
+                ) {
+                    Ok(backend) => {
+                        let mut director = crate::director_decider::DeciderDirector::new(
+                            backend,
+                            crate::director_decider::DeciderTuning::from_settings(settings),
+                        );
+                        //  选角层走角色卡那一路：判定要新人后，先由它写清来者是谁。
+                        //  角色卡一路没配就不接（反正也车不了卡）。
+                        if let Ok(card_model) = settings.build_hub().and_then(|hub| {
+                            hub.http_chat_model_with(
+                                &Role::card(),
+                                settings.card_thinking_policy(),
+                                Some(settings.card_sampling.request_options()),
+                            )
+                        }) {
+                            director = director.with_cast_writer(Box::new(
+                                crate::director_cast::ModelCastWriter::new(card_model),
+                            ));
                         }
-                        Err(e) => {
-                            writeln!(out, "@note ⚠ 导演决策接口不可用：{e}，回退到 round-robin 模式")
-                                .map_err(io_failed)?;
-                            None
-                        }
+                        Some(Box::new(director))
                     }
-                } else {
+                    Err(e) => {
+                        writeln!(
+                            out,
+                            "@note ⚠ 导演决策接口不可用：{e}，回退到 round-robin 模式"
+                        )
+                        .map_err(io_failed)?;
+                        None
+                    }
+                }
+            } else {
                 match settings.build_hub() {
-                    Ok(hub) => match hub.http_chat_model_with(&Role::director(), ThinkingPolicy::Off, Some(settings.director_sampling.request_options())) {
+                    Ok(hub) => match hub.http_chat_model_with(
+                        &Role::director(),
+                        ThinkingPolicy::Off,
+                        Some(settings.director_sampling.request_options()),
+                    ) {
                         Ok(metered) => {
                             Some(Box::new(crate::director_llm::HttpDirectorLlm::new(metered)))
                         }
@@ -1463,46 +1479,49 @@ where
                         None
                     }
                 }
-                }
-            } else {
-                None
-            };
+            }
+        } else {
+            None
+        };
         #[cfg(not(feature = "llm-http"))]
         let director_llm: Option<Box<dyn crate::director_llm::DirectorLlm>> = None;
 
         //  Phase 4: State LLM for world/character state evolution
         #[cfg(feature = "llm-http")]
-        let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
-            if settings.state_enabled
-                && settings.state_endpoint.is_some()
-                && settings.state_model.is_some()
-            {
-                match settings.build_hub() {
-                    Ok(hub) => match hub.http_chat_model_with(&Role::state(), ThinkingPolicy::Off, Some(settings.state_sampling.request_options())) {
-                        Ok(metered) => {
-                            Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered)))
-                        }
-                        Err(_) => {
-                            writeln!(
-                                out,
-                                "@note ⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
-                            )
-                            .map_err(io_failed)?;
-                            None
-                        }
-                    },
-                    Err(e) => {
+        let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = if settings.state_enabled
+            && settings.state_endpoint.is_some()
+            && settings.state_model.is_some()
+        {
+            match settings.build_hub() {
+                Ok(hub) => match hub.http_chat_model_with(
+                    &Role::state(),
+                    ThinkingPolicy::Off,
+                    Some(settings.state_sampling.request_options()),
+                ) {
+                    Ok(metered) => {
+                        Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered)))
+                    }
+                    Err(_) => {
                         writeln!(
                             out,
-                            "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发"
+                            "@note ⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
                         )
                         .map_err(io_failed)?;
                         None
                     }
+                },
+                Err(e) => {
+                    writeln!(
+                        out,
+                        "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发"
+                    )
+                    .map_err(io_failed)?;
+                    None
                 }
-            } else {
-                None
-            };
+            }
+        } else {
+            None
+        };
         #[cfg(not(feature = "llm-http"))]
         let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
 
@@ -1561,7 +1580,10 @@ where
     // the whole point of `Hub` is that "which model answers a write" is settled
     // in one place rather than by whichever object happened to be nearby.
     #[cfg(feature = "llm-http")]
-    let writer = hub.http_write_model_with(&Role::write(), Some(settings.write_sampling.request_options()))?;
+    let writer = hub.http_write_model_with(
+        &Role::write(),
+        Some(settings.write_sampling.request_options()),
+    )?;
     #[cfg(not(feature = "llm-http"))]
     let writer = hub.meter(&Role::write(), StubWriteModel::new())?;
 
@@ -1732,37 +1754,38 @@ where
 
     // State LLM — single-character is a special case of multi-character, state changes also need evaluation
     #[cfg(feature = "llm-http")]
-    let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> =
-        if settings.state_enabled
-                && settings.state_endpoint.is_some()
-                && settings.state_model.is_some()
-            {
-            match settings.build_hub() {
-                Ok(hub) => match hub.http_chat_model_with(&Role::state(), ThinkingPolicy::Off, Some(settings.state_sampling.request_options())) {
-                    Ok(metered) => {
-                        Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered)))
-                    }
-                    Err(_) => {
-                        writeln!(
-                            out,
-                            "@note ⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
-                        )
-                        .map_err(io_failed)?;
-                        None
-                    }
-                },
-                Err(e) => {
+    let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = if settings.state_enabled
+        && settings.state_endpoint.is_some()
+        && settings.state_model.is_some()
+    {
+        match settings.build_hub() {
+            Ok(hub) => match hub.http_chat_model_with(
+                &Role::state(),
+                ThinkingPolicy::Off,
+                Some(settings.state_sampling.request_options()),
+            ) {
+                Ok(metered) => Some(Box::new(crate::state_llm_http::HttpStateLlm::new(metered))),
+                Err(_) => {
                     writeln!(
                         out,
-                        "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发"
+                        "@note ⚠ State LLM 不可用，状态更新将仅通过 /heal /move 命令触发"
                     )
                     .map_err(io_failed)?;
                     None
                 }
+            },
+            Err(e) => {
+                writeln!(
+                    out,
+                    "@note ⚠ 无法构建 State Hub: {e}，状态更新将仅通过命令触发"
+                )
+                .map_err(io_failed)?;
+                None
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
     #[cfg(not(feature = "llm-http"))]
     let state_llm: Option<Box<dyn crate::state_llm::StateLlm>> = None;
 
@@ -2226,7 +2249,10 @@ fn no_reply_notice(
 /// 「接着它往下」，不让他们回头去答更早的用户话。台词照抄一遍，是为了只读
 /// 「当前输入」的模型也知道刚发生了什么。
 pub(crate) fn as_reply_cue(name: &str, line: &str) -> String {
-    format!("（{name}刚说：「{}」。顺着眼下的情形接下去，不必回头去答更早的话。）", line.trim())
+    format!(
+        "（{name}刚说：「{}」。顺着眼下的情形接下去，不必回头去答更早的话。）",
+        line.trim()
+    )
 }
 
 /// 从窗口里去掉「本轮正在回答的用户话」：按**行**、不按位置。
@@ -2435,7 +2461,8 @@ where
 
     //  处的隔音开关（v46）：开场先换上这个世界的，别带着上一个世界的。
     dio_core::session::position::set_open_places(
-        repo.open_place_paths(resolved.session.as_str()).unwrap_or_default(),
+        repo.open_place_paths(resolved.session.as_str())
+            .unwrap_or_default(),
     );
     // Bind all characters, restoring state from DB if available.
     //
@@ -3022,7 +3049,8 @@ where
             //  runner 已经起来，提交的结算会被它消费。提交成功才清标记；
             //  失败留给下次重启再试。队列没开成（None）就留着标记不动。
             let marker = deferred_settlement_marker_path(&repo, &resolved.session);
-            if let (Some(marker), Some(queue)) = (marker.filter(|p| p.exists()), bg_queue.as_mut()) {
+            if let (Some(marker), Some(queue)) = (marker.filter(|p| p.exists()), bg_queue.as_mut())
+            {
                 match settle_deferred_on_startup(
                     &repo,
                     &resolved.session,
@@ -3067,11 +3095,13 @@ where
             .chain(persona.card.core.aliases.iter().cloned())
             .collect(),
     })
-    .chain(characters.iter().map(|(id, card, ..)| slash::NameEntry {
-        id: id.to_string(),
-        names: std::iter::once(card.core.name.clone())
-            .chain(card.core.aliases.iter().cloned())
-            .collect(),
+    .chain(characters.iter().map(|(id, card, ..)| {
+        slash::NameEntry {
+            id: id.to_string(),
+            names: std::iter::once(card.core.name.clone())
+                .chain(card.core.aliases.iter().cloned())
+                .collect(),
+        }
     }))
     .collect();
 
@@ -3141,13 +3171,12 @@ where
         let held_before = crate::card_gate::active(&pending_store, &resolved.session)
             .map_err(|e| AppError::Io(format!("cannot read card proposals: {e}")))?;
         if held_before.is_some() && !said.starts_with(crate::card_gate::RESOLVE_PREFIX) {
-            writeln!(out, "@note 角色卡提案待处理，保存或拒绝提案后恢复对话。").map_err(io_failed)?;
+            writeln!(out, "@note 角色卡提案待处理，保存或拒绝提案后恢复对话。")
+                .map_err(io_failed)?;
             continue;
         }
-        let known_proposals: std::collections::HashSet<String> = held_before
-            .iter()
-            .map(|p| p.id.clone())
-            .collect();
+        let known_proposals: std::collections::HashSet<String> =
+            held_before.iter().map(|p| p.id.clone()).collect();
 
         //  附件声明：`\u{1}attach {json}`。不是发言 —— 不写库、不推进轮次，
         //  只是把图暂存到下一条用户发言上。解析失败只说一句并丢掉这一行：
@@ -3204,7 +3233,9 @@ where
                 .map_err(io_failed)?;
                 //  随身关系：`/status` 是主人的视角（operator），当事双方之外
                 //  的规矩管的是角色的提示词，不管主人。
-                let bond = repo.load_companion_state(&resolved.session, id).unwrap_or_default();
+                let bond = repo
+                    .load_companion_state(&resolved.session, id)
+                    .unwrap_or_default();
                 let mut parts: Vec<String> = Vec::new();
                 if let Some(u) = &bond.follow {
                     parts.push(format!("追随 {u}"));
@@ -3212,7 +3243,11 @@ where
                 if let Some(u) = &bond.reside {
                     parts.push(format!(
                         "寄宿于 {u}（{}）",
-                        if bond.manifested { "已现身" } else { "未现身" }
+                        if bond.manifested {
+                            "已现身"
+                        } else {
+                            "未现身"
+                        }
                     ));
                 }
                 if bond.may_leave {
@@ -3444,7 +3479,8 @@ where
                         writeln!(out, "（注入对话: {}）", inject).map_err(io_failed)?;
                     }
                 } else {
-                    writeln!(out, "@note ⚠ 角色 {} 不在当前会话中", target_id_str).map_err(io_failed)?;
+                    writeln!(out, "@note ⚠ 角色 {} 不在当前会话中", target_id_str)
+                        .map_err(io_failed)?;
                 }
             } else {
                 writeln!(out, "@note ⚠ 无效的角色 ID (格式: char_00000001)").map_err(io_failed)?;
@@ -3842,9 +3878,18 @@ where
             } else {
                 writeln!(out, "━━━ 待审核状态提议 ━━━").map_err(io_failed)?;
                 for q in &pending {
-                    writeln!(out, "#{} {} → {} / {}：{} → {}（提议人 {}）", q.id,
-                        q.proposed_by, q.target_id, q.field, q.before_value,
-                        q.after_value, q.reason).map_err(io_failed)?;
+                    writeln!(
+                        out,
+                        "#{} {} → {} / {}：{} → {}（提议人 {}）",
+                        q.id,
+                        q.proposed_by,
+                        q.target_id,
+                        q.field,
+                        q.before_value,
+                        q.after_value,
+                        q.reason
+                    )
+                    .map_err(io_failed)?;
                 }
             }
             continue;
@@ -3867,17 +3912,23 @@ where
             let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
             match q.field.as_str() {
                 "health" => {
-                    let health = crate::chat_tools::parse_health_status(&after).ok_or_else(|| {
-                        AppError::Turn(format!("无效健康值：{after}"))
-                    })?;
-                    kernel.set_health(&target, health)
+                    let health = crate::chat_tools::parse_health_status(&after)
+                        .ok_or_else(|| AppError::Turn(format!("无效健康值：{after}")))?;
+                    kernel
+                        .set_health(&target, health)
                         .map_err(|e| AppError::Turn(format!("无法设置健康：{e}")))?;
                     repo.save_character_state(&resolved.session, &target, None, Some(health))
                         .map_err(|e| AppError::Turn(format!("无法保存健康：{e}")))?;
                     if let Ok(pos) = kernel.position(&target) {
                         repo.append_state_history_at(
-                            &resolved.session, &target, health, &pos, &reason, at_seq,
-                        ).map_err(|e| AppError::Turn(format!("无法记录状态历史：{e}")))?;
+                            &resolved.session,
+                            &target,
+                            health,
+                            &pos,
+                            &reason,
+                            at_seq,
+                        )
+                        .map_err(|e| AppError::Turn(format!("无法记录状态历史：{e}")))?;
                     }
                     if dio_core::session::position::is_communicative(health) {
                         director.add_character(target.clone());
@@ -3888,22 +3939,31 @@ where
                 "position" => {
                     let parts: Vec<&str> = after.split('/').collect();
                     if parts.len() < 3 || parts.iter().take(3).any(|p| p.trim().is_empty()) {
-                        writeln!(out, "（位置须写成 界/域/场 或 界/域/场/处）").map_err(io_failed)?;
+                        writeln!(out, "（位置须写成 界/域/场 或 界/域/场/处）")
+                            .map_err(io_failed)?;
                         continue;
                     }
                     let mut pos = CharacterPosition::new(parts[0], parts[1], parts[2]);
                     if parts.len() == 4 {
                         pos = pos.with_detail(parts[3]);
                     }
-                    kernel.set_position(&target, pos.clone())
+                    kernel
+                        .set_position(&target, pos.clone())
                         .map_err(|e| AppError::Turn(format!("无法移动：{e}")))?;
                     repo.save_character_state(&resolved.session, &target, Some(&pos), None)
                         .map_err(|e| AppError::Turn(format!("无法保存位置：{e}")))?;
-                    let health = kernel.health(&target)
+                    let health = kernel
+                        .health(&target)
                         .unwrap_or(dio_core::session::position::HealthStatus::Normal);
                     repo.append_state_history_at(
-                        &resolved.session, &target, health, &pos, &reason, at_seq,
-                    ).map_err(|e| AppError::Turn(format!("无法记录位置历史：{e}")))?;
+                        &resolved.session,
+                        &target,
+                        health,
+                        &pos,
+                        &reason,
+                        at_seq,
+                    )
+                    .map_err(|e| AppError::Turn(format!("无法记录位置历史：{e}")))?;
                 }
                 _ => {
                     writeln!(out, "（不支持的提议字段）").map_err(io_failed)?;
@@ -3935,15 +3995,14 @@ where
                 field: q.field.clone(),
             };
             let transcript = current_turns(&repo, &resolved.session).unwrap_or_default();
-            let mut payload = state_settlement_payload(
-                &resolved.session, &characters, &transcript,
-            );
-            payload["proposal"] = serde_json::to_value(&proposal)
-                .unwrap_or(serde_json::Value::Null);
+            let mut payload = state_settlement_payload(&resolved.session, &characters, &transcript);
+            payload["proposal"] =
+                serde_json::to_value(&proposal).unwrap_or(serde_json::Value::Null);
             match bg_queue.as_mut() {
                 Some(queue) => {
                     if let Err(e) = queue.submit(
-                        dio_bg_queue::JobKind::StateLlm, payload,
+                        dio_bg_queue::JobKind::StateLlm,
+                        payload,
                         Some(settings.state_max_retries),
                     ) {
                         writeln!(out, "（提交状态模型审理失败：{e}）").map_err(io_failed)?;
@@ -4491,7 +4550,8 @@ where
                 .iter()
                 .find(|(id, _, _, _)| id.as_str() == wanted)
             else {
-                writeln!(out, "@note 没有这个角色：{wanted}。用法：/as <角色> <台词>").map_err(io_failed)?;
+                writeln!(out, "@note 没有这个角色：{wanted}。用法：/as <角色> <台词>")
+                    .map_err(io_failed)?;
                 continue;
             };
 
@@ -4573,7 +4633,10 @@ where
             };
             writeln!(out, "{BUSY_ON}").map_err(io_failed)?;
             after_as = Some(actor.clone());
-            redone = Some((as_reply_cue(&card.core.name, line), TurnId::new(user_turn_id)));
+            redone = Some((
+                as_reply_cue(&card.core.name, line),
+                TurnId::new(user_turn_id),
+            ));
             rejudge_now = true;
         }
 
@@ -4632,12 +4695,16 @@ where
                                 .map_err(io_failed)?;
                         }
                         Extracted::Declined(why) => {
-                            writeln!(out, "@note …{character} 回想过了，这一段没有值得记的（{why}）")
-                                .map_err(io_failed)?;
+                            writeln!(
+                                out,
+                                "@note …{character} 回想过了，这一段没有值得记的（{why}）"
+                            )
+                            .map_err(io_failed)?;
                         }
                         Extracted::NotDue | Extracted::Stale => {}
                         other => {
-                            writeln!(out, "@note …{character} 回想: {other:?}").map_err(io_failed)?;
+                            writeln!(out, "@note …{character} 回想: {other:?}")
+                                .map_err(io_failed)?;
                         }
                     },
                     crate::bg_jobs::BgJobOutcome::WriteTrouble {
@@ -4692,7 +4759,8 @@ where
                         }
                     }
                     crate::bg_jobs::BgJobOutcome::StateTrouble { error, .. } => {
-                        writeln!(out, "@note …世界变化检测失败（将重试）: {error}").map_err(io_failed)?;
+                        writeln!(out, "@note …世界变化检测失败（将重试）: {error}")
+                            .map_err(io_failed)?;
                     }
                     // The settlement's result was discarded: the conversation it
                     // read was replaced while it was running, so the state
@@ -4700,8 +4768,11 @@ where
                     // exists. Nothing is applied, and the queue has already
                     // queued a replacement against the new text.
                     crate::bg_jobs::BgJobOutcome::Superseded { .. } => {
-                        writeln!(out, "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）")
-                            .map_err(io_failed)?;
+                        writeln!(
+                            out,
+                            "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）"
+                        )
+                        .map_err(io_failed)?;
                     }
                     //  debt-2 phases 7 and 8: a long-term evaluation finished
                     // and its accepted candidates were applied. The chat loop
@@ -4746,7 +4817,8 @@ where
                         }
                     }
                     crate::bg_jobs::BgJobOutcome::LongTermTrouble { error, .. } => {
-                        writeln!(out, "@note …长期评估失败（将重试）: {error}").map_err(io_failed)?;
+                        writeln!(out, "@note …长期评估失败（将重试）: {error}")
+                            .map_err(io_failed)?;
                     }
                     //  A role-world settled. Reported rather than silent
                     // because it changes what every later turn is rendered with:
@@ -4771,19 +4843,26 @@ where
                     crate::bg_jobs::BgJobOutcome::RoleWorldTrouble {
                         character, error, ..
                     } => {
-                        writeln!(out, "@note …{character} 的世界理解生成失败（将重试）: {error}")
-                            .map_err(io_failed)?;
+                        writeln!(
+                            out,
+                            "@note …{character} 的世界理解生成失败（将重试）: {error}"
+                        )
+                        .map_err(io_failed)?;
                     }
                     //  Stage 1d: a card proposal was staged. Reported because
                     // the character asked for somebody new and the user is
                     // waiting to approve them; the proposal itself is read from
                     // the pending store by the approval surface.
                     crate::bg_jobs::BgJobOutcome::CardGenDone { .. } => {
-                        writeln!(out, "@note …一张新的角色卡已生成，等待你在「车卡提案」里审批")
-                            .map_err(io_failed)?;
+                        writeln!(
+                            out,
+                            "@note …一张新的角色卡已生成，等待你在「车卡提案」里审批"
+                        )
+                        .map_err(io_failed)?;
                     }
                     crate::bg_jobs::BgJobOutcome::CardGenTrouble { error, .. } => {
-                        writeln!(out, "@note …车卡生成失败（将重试）: {error}").map_err(io_failed)?;
+                        writeln!(out, "@note …车卡生成失败（将重试）: {error}")
+                            .map_err(io_failed)?;
                     }
                 }
             }
@@ -4958,8 +5037,11 @@ where
         }
         //  上下文里要拿掉的那一行：重答时是被重答的用户话；代演后接话时什么都
         //  不拿 —— 旧的用户话留在原处，当前输入是接话提示。
-        let context_answering: Option<TurnId> =
-            if after_as.is_some() { None } else { answering.clone() };
+        let context_answering: Option<TurnId> = if after_as.is_some() {
+            None
+        } else {
+            answering.clone()
+        };
         //  The line this round is answering, and where each candidate stood
         //  **when it was said**. Both are read once per user turn, not once per
         //  selection: the trail is a history query, and repeating it inside the
@@ -4977,7 +5059,8 @@ where
             .unwrap_or(false);
         //  处的隔音开关（v46）：场景页随时能改，每个用户回合刷新一次。
         dio_core::session::position::set_open_places(
-            repo.open_place_paths(resolved.session.as_str()).unwrap_or_default(),
+            repo.open_place_paths(resolved.session.as_str())
+                .unwrap_or_default(),
         );
         let listening_trails: std::collections::HashMap<CharacterId, dio_core::memory::SceneTrail> =
             match user_echo.as_ref() {
@@ -5178,7 +5261,9 @@ where
                 //  其余本世界角色（不在场或听不见）：只给选角层核对旧识，不进对话。
                 let offstage: Vec<_> = characters
                     .iter()
-                    .filter(|(id, ..)| !able_ids.contains(id) && !bystanders.iter().any(|b| &b.0 == id))
+                    .filter(|(id, ..)| {
+                        !able_ids.contains(id) && !bystanders.iter().any(|b| &b.0 == id)
+                    })
                     .map(|(id, card, _, _)| (id.clone(), card.clone()))
                     .collect();
                 llm.set_offstage(&offstage);
@@ -5190,8 +5275,12 @@ where
             //  她，三次都被判无效）。谁先接话由导演这一次决定。
             if !addressed_checked && !director_owns {
                 addressed_checked = true;
-                if current_mentions.is_empty() && characters.len() > 1 && !said_is_only_inner_voice {
-                    if let Some(llm) = director_llm.as_ref().filter(|_| !director_degraded_this_turn) {
+                if current_mentions.is_empty() && characters.len() > 1 && !said_is_only_inner_voice
+                {
+                    if let Some(llm) = director_llm
+                        .as_ref()
+                        .filter(|_| !director_degraded_this_turn)
+                    {
                         let candidates: Vec<_> = characters
                             .iter()
                             .filter(|(id, _, _, _)| able_ids.contains(id))
@@ -5272,7 +5361,9 @@ where
                 //  一次说完不需要额外约束它：mention 只在回合第一次迭代生效，
                 //  那时还没人说过话。
                 director.decide_responder(&current_mentions, &known, &mut rng)
-            } else if (!director_owns && !force_next_selection && !director.should_continue(&mut rng))
+            } else if (!director_owns
+                && !force_next_selection
+                && !director.should_continue(&mut rng))
                 || !director.within_hard_cap()
             {
                 // Decay says stop → hand the mic back to the user
@@ -5409,14 +5500,14 @@ where
                         llm.decide(&candidates, &recent_turns, &said_for_director, card_gen)
                     })
                     .and_then(|id| {
-                            if able_ids.contains(&id) {
-                                Ok(id)
-                            } else {
-                                Err(crate::director_llm::DirectorError::InvalidResponse(
-                                    format!("{} has already spoken in this turn", id.as_str()),
-                                ))
-                            }
-                        });
+                        if able_ids.contains(&id) {
+                            Ok(id)
+                        } else {
+                            Err(crate::director_llm::DirectorError::InvalidResponse(
+                                format!("{} has already spoken in this turn", id.as_str()),
+                            ))
+                        }
+                    });
                     // 导演刚登记了一张提案：这一回合停在半空，通知宿主后回到等
                     // 输入处。用户行已经在库里，角色行还没有 —— 这就是暂停的形状。
                     if let Some(held) = crate::card_gate::active(&pending_store, &resolved.session)
@@ -5458,7 +5549,9 @@ where
                         }
                         //  掌握话筒时，答非所问不重试：重试三次再轮转，正是那一轮
                         //  「同一个人被点三次、最后轮到别人」的来路。
-                        Err(crate::director_llm::DirectorError::InvalidResponse(msg)) if director_owns => {
+                        Err(crate::director_llm::DirectorError::InvalidResponse(msg))
+                            if director_owns =>
+                        {
                             last_err_msg = msg.clone();
                             director_invalid = Some(msg);
                             break;
@@ -5543,7 +5636,8 @@ where
                         match &director_result {
                             Some(id) => format!("selected {}", id.as_str()),
                             None if director_yielded => "player".to_string(),
-                            None if director_invalid.is_some() => format!("invalid: {last_err_msg}"),
+                            None if director_invalid.is_some() =>
+                                format!("invalid: {last_err_msg}"),
                             None => format!("failed after {max_retries} attempts: {last_err_msg}"),
                         }
                     ));
@@ -6047,8 +6141,12 @@ where
                 .map(|(id, _)| id.clone())
                 .collect();
 
-            let retrieval_query =
-                RetrievalQuery::new(memory_scope, &said_for_target, cooldown_memory_ids, penalty_memory_ids);
+            let retrieval_query = RetrievalQuery::new(
+                memory_scope,
+                &said_for_target,
+                cooldown_memory_ids,
+                penalty_memory_ids,
+            );
 
             //  feat/worldview slice 5: read the character's current reading once
             // per turn, before the render, and hand it to whichever branch runs.
@@ -6254,7 +6352,7 @@ where
             // model answers, so nothing at this point in the loop knows the turn
             // id yet — and minting one here instead would invent a turn that
             // never happened in the transcript.
-            let mut pending_attributions: Vec<RetrievalAttribution> = Vec::new();
+            let pending_attributions: Vec<RetrievalAttribution>;
             let mut render = match embedding {
                 Ok(e5) => {
                     let alpha_outcome =
@@ -6382,7 +6480,10 @@ where
             //  正在回答的那条之后，它的 user 发言序号就是 `to_messages` 里 user
             //  消息的序号 —— 图因此能挂回它当时那句话。
             let replay_config = crate::image_input::ReplayConfig::from_settings(settings);
-            let image_root = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+            let image_root = path
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_path_buf();
             let index_turns: Vec<dio_core::transcript::TurnRecord> = visible
                 .iter()
                 .filter(|t| context_answering.as_ref() != Some(&t.id))
@@ -6390,9 +6491,7 @@ where
                 .collect();
             let index_ids: Vec<dio_core::transcript::TurnId> =
                 index_turns.iter().map(|t| t.id.clone()).collect();
-            let attachments = repo
-                .attachments_for_turns(&index_ids)
-                .unwrap_or_default();
+            let attachments = repo.attachments_for_turns(&index_ids).unwrap_or_default();
             let mut images_by_user: Vec<(usize, Vec<dio_llm::ImagePart>)> = Vec::new();
             for (index, items) in crate::image_input::pick_replay(
                 &index_turns,
@@ -6544,10 +6643,13 @@ where
                         segments.push(dio_core::render::RenderedSegment {
                             label: "director.must_speak".into(),
                             text: if leak_retry {
-                                format!("{LEAK_RETRY_NOW}{}", must_speak_now_as(
-                                    reference_names.label_for(&target_character).unwrap_or(""),
-                                    target_character.as_str(),
-                                ))
+                                format!(
+                                    "{LEAK_RETRY_NOW}{}",
+                                    must_speak_now_as(
+                                        reference_names.label_for(&target_character).unwrap_or(""),
+                                        target_character.as_str(),
+                                    )
+                                )
                             } else {
                                 must_speak_now_as(
                                     reference_names.label_for(&target_character).unwrap_or(""),
@@ -6571,7 +6673,11 @@ where
                         let note_slot_on = settings.note_slot_enabled;
                         for seg in segments.iter_mut().filter(|_| note_slot_on) {
                             if matches!(seg.speaker, Some(TurnSpeaker::Character { .. })) {
-                                seg.text = format!("{}\n\n{}", seg.text.trim_end(), crate::note_slot::EMPTY_NOTE_LINE);
+                                seg.text = format!(
+                                    "{}\n\n{}",
+                                    seg.text.trim_end(),
+                                    crate::note_slot::EMPTY_NOTE_LINE
+                                );
                             }
                         }
                         segments.push(dio_core::render::RenderedSegment {
@@ -6673,7 +6779,9 @@ where
                         let on_delta = |delta: &str| {
                             let mut accumulated = stream_text.borrow_mut();
                             accumulated.push_str(delta);
-                            if stream_suppressed.get() { return; }
+                            if stream_suppressed.get() {
+                                return;
+                            }
                             if !stream_visible.get() {
                                 let trimmed = accumulated.trim_start();
                                 if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -6690,7 +6798,9 @@ where
                                 }
                                 return;
                             }
-                            if delta.is_empty() { return; }
+                            if delta.is_empty() {
+                                return;
+                            }
                             //  只推「【记】」之前的部分；结尾半个「【」「【记」先扣着，
                             //  等下一段来了再判。
                             let mark = crate::note_slot::NOTE_MARK;
@@ -6705,7 +6815,9 @@ where
                                 }
                             };
                             let start = stream_emitted.get();
-                            if visible_end <= start { return; }
+                            if visible_end <= start {
+                                return;
+                            }
                             let piece = accumulated[start..visible_end].to_owned();
                             stream_emitted.set(visible_end);
                             stream_visible.set(true);
@@ -7154,15 +7266,16 @@ where
                         // 跨角色状态提议：只 stage，不落地。marker 换成短 ack，
                         // 回复落盘后才写 pending 表等主人审核。
                         if ok {
-                            if let Some(proposal) =
-                                crate::chat_tools::parse_state_proposal_marker(
-                                    &result, &target_character,
-                                )
-                            {
+                            if let Some(proposal) = crate::chat_tools::parse_state_proposal_marker(
+                                &result,
+                                &target_character,
+                            ) {
                                 answer!(
                                     true,
                                     crate::tool_call::render_tool_result(
-                                        call, true, "（提议已记录，等待主人审核）",
+                                        call,
+                                        true,
+                                        "（提议已记录，等待主人审核）",
                                     )
                                 );
                                 if !deferred_state_proposals.iter().any(|x| {
@@ -7495,8 +7608,7 @@ where
             );
             // 说话人显示名随行：行首「自己的名字：」是模型重复标注，剥掉。
             let speaker_label = referable.name_of(&target_character);
-            let (checked_body, audit) =
-                audit_placeholders(&reply.text, &referable, speaker_label);
+            let (checked_body, audit) = audit_placeholders(&reply.text, &referable, speaker_label);
             placeholder_tally.record(&audit);
 
             let character_turn = NewTurn::new(
@@ -7785,7 +7897,10 @@ where
                     .map(|(id, card, ..)| (id.as_str().to_owned(), card.core.name.clone()))
                     .chain(std::iter::once((
                         args.user.as_str().to_owned(),
-                        reference_names.label_for(&args.user).unwrap_or("").to_owned(),
+                        reference_names
+                            .label_for(&args.user)
+                            .unwrap_or("")
+                            .to_owned(),
                     )))
                     .collect();
                 let owner = target_character.clone();
@@ -7810,16 +7925,29 @@ where
                                 Some(name) if !name.trim().is_empty() => body.replace("玩家", name),
                                 _ => body,
                             };
-                            if known_bodies.iter().any(|k| crate::note_slot::is_near_duplicate(k, &body)) {
+                            if known_bodies
+                                .iter()
+                                .any(|k| crate::note_slot::is_near_duplicate(k, &body))
+                            {
                                 continue;
                             }
-                            let write = crate::self_write::SelfWrite { owner: owner.clone(), body: body.clone() };
-                            match crate::self_write::commit(&mut repo, &resolved.session, &write, recorded as u64) {
+                            let write = crate::self_write::SelfWrite {
+                                owner: owner.clone(),
+                                body: body.clone(),
+                            };
+                            match crate::self_write::commit(
+                                &mut repo,
+                                &resolved.session,
+                                &write,
+                                recorded as u64,
+                            ) {
                                 Ok(_) => {
                                     self_write_counter.record_write(&owner);
                                     known_bodies.push(body);
                                 }
-                                Err(e) => writeln!(out, "（这一件没有记住：{e}）").map_err(io_failed)?,
+                                Err(e) => {
+                                    writeln!(out, "（这一件没有记住：{e}）").map_err(io_failed)?
+                                }
                             }
                         }
                         crate::note_slot::Note::View { who, summary } => {
@@ -7836,7 +7964,11 @@ where
                             }
                             let unchanged = kernel
                                 .binding(&owner)
-                                .map(|b| b.relationships.iter().any(|r| r.target_id == target && r.summary == summary))
+                                .map(|b| {
+                                    b.relationships
+                                        .iter()
+                                        .any(|r| r.target_id == target && r.summary == summary)
+                                })
                                 .unwrap_or(false);
                             if unchanged {
                                 continue;
@@ -7844,12 +7976,20 @@ where
                             match kernel.set_relationship(&owner, &target, summary.clone()) {
                                 Ok(()) => {
                                     self_written_fields.push(DivergenceField::RelationshipState);
-                                    if let Err(e) = repo.save_relationship(&resolved.session, &owner, &target, &summary) {
-                                        writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
+                                    if let Err(e) = repo.save_relationship(
+                                        &resolved.session,
+                                        &owner,
+                                        &target,
+                                        &summary,
+                                    ) {
+                                        writeln!(out, "（关系未持久化：{e}）")
+                                            .map_err(io_failed)?;
                                     }
                                     let _ = repo.note_state_change(&resolved.session);
                                 }
-                                Err(e) => writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?,
+                                Err(e) => {
+                                    writeln!(out, "（关系未生效：{e}）").map_err(io_failed)?
+                                }
                             }
                         }
                         crate::note_slot::Note::Mood(mood) => {
@@ -7863,12 +8003,17 @@ where
                             match kernel.set_emotional_state(&owner, mood.clone()) {
                                 Ok(()) => {
                                     self_written_fields.push(DivergenceField::EmotionalState);
-                                    if let Err(e) = repo.save_emotional_state(&resolved.session, &owner, &mood) {
-                                        writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
+                                    if let Err(e) =
+                                        repo.save_emotional_state(&resolved.session, &owner, &mood)
+                                    {
+                                        writeln!(out, "（情绪未持久化：{e}）")
+                                            .map_err(io_failed)?;
                                     }
                                     let _ = repo.note_state_change(&resolved.session);
                                 }
-                                Err(e) => writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?,
+                                Err(e) => {
+                                    writeln!(out, "（情绪未生效：{e}）").map_err(io_failed)?
+                                }
                             }
                         }
                     }
@@ -8170,12 +8315,10 @@ where
         // NOT bump — submit clears to zero, so "triggered but nothing changed"
         // still counts as a change and the next trigger is a full five rounds
         // away. That is the owner's "不宜频繁重复触发".
-        let quiet_rounds = repo
-            .quiet_rounds(&resolved.session)
-            .unwrap_or_else(|e| {
-                eprintln!("⚠ 读取状态静默轮数失败：{e}");
-                0
-            });
+        let quiet_rounds = repo.quiet_rounds(&resolved.session).unwrap_or_else(|e| {
+            eprintln!("⚠ 读取状态静默轮数失败：{e}");
+            0
+        });
         let quiet_threshold = args
             .state_quiet_rounds
             .unwrap_or(crate::config::STATE_LLM_QUIET_ROUNDS);
@@ -8323,8 +8466,11 @@ where
                             format!("StateEvaluated: applied {applied} changes")
                         };
                         if fate == crate::state_llm::SettlementFate::Discarded {
-                            writeln!(out, "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）")
-                                .map_err(io_failed)?;
+                            writeln!(
+                                out,
+                                "@note …本次结算结果已丢弃（对话已被修改，将按新版本重算）"
+                            )
+                            .map_err(io_failed)?;
                         }
                         if applied > 0 {
                             record_world_settlement(&repo, &resolved.session);
@@ -8615,8 +8761,11 @@ where
                             role_world_counter.count(&id),
                         ) {
                             role_world_counter.restore(&id, interval.rounds());
-                            writeln!(out, "@note ⚠ {id} 的世界理解计数未能保存（下一轮重试）: {e}")
-                                .map_err(io_failed)?;
+                            writeln!(
+                                out,
+                                "@note ⚠ {id} 的世界理解计数未能保存（下一轮重试）: {e}"
+                            )
+                            .map_err(io_failed)?;
                         }
                     }
                     //  Deliberately *not* clearing, and deliberately not
@@ -8690,23 +8839,21 @@ where
                     Ok(outcome) => match &outcome {
                         crate::bg_jobs::BgJobOutcome::WriteDone {
                             character, result, ..
-                        } => {
-                            match result {
-                                Extracted::Committed { promoted, .. } => {
-                                    writeln!(out, "@note …{character} 记住了 {promoted} 条（尾扫）")
-                                        .map_err(io_failed)?;
-                                }
-                                Extracted::Declined(why) => {
-                                    writeln!(out, "@note …{character} 回想过了，这一段没有值得记的（{why}）（尾扫）")
-                                            .map_err(io_failed)?;
-                                }
-                                Extracted::NotDue | Extracted::Stale => {}
-                                other => {
-                                    writeln!(out, "@note …{character} 回想: {other:?}（尾扫）")
-                                        .map_err(io_failed)?;
-                                }
+                        } => match result {
+                            Extracted::Committed { promoted, .. } => {
+                                writeln!(out, "@note …{character} 记住了 {promoted} 条（尾扫）")
+                                    .map_err(io_failed)?;
                             }
-                        }
+                            Extracted::Declined(why) => {
+                                writeln!(out, "@note …{character} 回想过了，这一段没有值得记的（{why}）（尾扫）")
+                                            .map_err(io_failed)?;
+                            }
+                            Extracted::NotDue | Extracted::Stale => {}
+                            other => {
+                                writeln!(out, "@note …{character} 回想: {other:?}（尾扫）")
+                                    .map_err(io_failed)?;
+                            }
+                        },
                         crate::bg_jobs::BgJobOutcome::WriteTrouble {
                             character, error, ..
                         } => {
@@ -8876,27 +9023,35 @@ pub const DELETED_MARKER: &str = "deleted";
 /// Cancellation handles for model calls currently streaming. Tauri's cancel
 /// command flips these flags; the HTTP reader polls between chunks and drops
 /// the response, which actually closes the connection.
-static ACTIVE_STREAMS: std::sync::OnceLock<std::sync::Mutex<Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>>> = std::sync::OnceLock::new();
+type ActiveStreams = std::sync::Mutex<Vec<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>>;
+static ACTIVE_STREAMS: std::sync::OnceLock<ActiveStreams> = std::sync::OnceLock::new();
 static NEXT_STREAM_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 struct ActiveStreamGuard(u64);
 impl Drop for ActiveStreamGuard {
     fn drop(&mut self) {
         if let Some(slot) = ACTIVE_STREAMS.get() {
-            if let Ok(mut active) = slot.lock() { active.retain(|(id, _)| *id != self.0); }
+            if let Ok(mut active) = slot.lock() {
+                active.retain(|(id, _)| *id != self.0);
+            }
         }
     }
 }
 fn track_active_stream(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> ActiveStreamGuard {
     let id = NEXT_STREAM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    ACTIVE_STREAMS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-        .lock().unwrap_or_else(|e| e.into_inner()).push((id, flag));
+    ACTIVE_STREAMS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((id, flag));
     ActiveStreamGuard(id)
 }
 /// Called by the host's cancel button; signals in-flight streams to stop reading.
 pub fn cancel_active_stream() {
     if let Some(slot) = ACTIVE_STREAMS.get() {
         if let Ok(active) = slot.lock() {
-            for (_, flag) in active.iter() { flag.store(true, std::sync::atomic::Ordering::Relaxed); }
+            for (_, flag) in active.iter() {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 }
@@ -9472,7 +9627,9 @@ pub fn redo_round(
         let mut queue_failure = None;
         match open_queue_for(repo, session) {
             Ok(Some(mut queue)) => match queue.supersede_jobs_depending_on(&invalidated) {
-                Ok(superseded) => queue_outcome.superseded = superseded.iter().map(|j| j.id.clone()).collect(),
+                Ok(superseded) => {
+                    queue_outcome.superseded = superseded.iter().map(|j| j.id.clone()).collect()
+                }
                 Err(e) => {
                     queue_failure = Some(QueueFailure::NotInvalidated {
                         count: StrandedJobs::Unknown,
@@ -9557,7 +9714,9 @@ fn report_stranded<W: Write>(out: &mut W, stranded: &Option<QueueFailure>) -> Re
         QueueFailure::NotInvalidated {
             count: StrandedJobs::Count(n),
             ..
-        } => writeln!(out, "@note ⚠ 对话已改写，但有 {n} 个后台任务没能作废。").map_err(io_failed)?,
+        } => {
+            writeln!(out, "@note ⚠ 对话已改写，但有 {n} 个后台任务没能作废。").map_err(io_failed)?
+        }
         QueueFailure::NotInvalidated {
             count: StrandedJobs::Unknown,
             ..
@@ -9577,8 +9736,11 @@ fn report_stranded<W: Write>(out: &mut W, stranded: &Option<QueueFailure>) -> Re
             count, requeued, ..
         } => {
             if requeued.is_empty() {
-                writeln!(out, "@note ⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。")
-                    .map_err(io_failed)?
+                writeln!(
+                    out,
+                    "@note ⚠ 对话已改写，但有 {count} 个后台任务没能重新排队。"
+                )
+                .map_err(io_failed)?
             } else {
                 writeln!(
                     out,
@@ -9802,12 +9964,11 @@ pub fn invalidate_jobs_depending_on(
     }
 
     // 没有队列文件就是没有排队中的活儿，不是错误。
-    let Some(mut queue) = open_queue_for(repo, session).map_err(|why| {
-        QueueFailure::NotInvalidated {
+    let Some(mut queue) =
+        open_queue_for(repo, session).map_err(|why| QueueFailure::NotInvalidated {
             count: StrandedJobs::Unknown,
             why,
-        }
-    })?
+        })?
     else {
         return Ok(outcome);
     };
@@ -10132,7 +10293,8 @@ pub fn delete_turns(
     records.sort_by_key(|t| t.seq);
     let earliest = records[0].id.clone();
 
-    let is_message = |k: &SourceType| matches!(k, SourceType::UserMessage | SourceType::CharacterMessage);
+    let is_message =
+        |k: &SourceType| matches!(k, SourceType::UserMessage | SourceType::CharacterMessage);
     let selected_messages: Vec<&str> = records
         .iter()
         .filter(|t| is_message(&t.kind))
@@ -10179,7 +10341,9 @@ pub fn delete_turns(
             .as_deref()
             .is_some_and(|id| ids.iter().any(|d| d == id));
         if removed_last_round {
-            if let Some(path) = deferred_settlement_marker_path(repo, &session).filter(|p| p.exists()) {
+            if let Some(path) =
+                deferred_settlement_marker_path(repo, &session).filter(|p| p.exists())
+            {
                 report.deferred_cleared = std::fs::remove_file(&path).is_ok();
             }
         }
@@ -10997,7 +11161,10 @@ mod phase_and_leak_tests {
 
     #[test]
     fn a_reply_naming_a_tool_or_echoing_the_prompt_is_a_leak() {
-        assert!(leaks_prompt("先读自己的卡，再用 get_own_state 看状态。", TOOLS));
+        assert!(leaks_prompt(
+            "先读自己的卡，再用 get_own_state 看状态。",
+            TOOLS
+        ));
         assert!(leaks_prompt("现在请你作为米迦勒，对墨隐做出回应。", TOOLS));
         assert!(!leaks_prompt("（抬起头）这酒……是你酿的", TOOLS));
     }
@@ -11187,7 +11354,10 @@ mod tests {
             format_character_spec("char_00000002", Some(&CharacterPosition::new("", "", ""))),
             "char_00000002"
         );
-        assert_eq!(format_character_spec("char_00000002", None), "char_00000002");
+        assert_eq!(
+            format_character_spec("char_00000002", None),
+            "char_00000002"
+        );
         assert_eq!(
             MultiCharSpec {
                 character_id: CharacterId::new("char_00000002"),
@@ -11774,7 +11944,14 @@ mod tests {
             "找不到用户那条消息 → 旧判据说此刻听得见"
         );
         assert!(
-            heard_when_user_spoke(false, &character, Some(&record), None, Some(&here), Some(&here)),
+            heard_when_user_spoke(
+                false,
+                &character,
+                Some(&record),
+                None,
+                Some(&here),
+                Some(&here)
+            ),
             "没有轨迹 → 旧判据说此刻听得见"
         );
         let elsewhere = CharacterPosition::new("冥界", "渡口", "岸边");
@@ -11882,9 +12059,8 @@ mod tests {
         let record = a_user_line(5, "");
         let off_map = CharacterPosition::new("人间", "长安", "酒馆");
         let player = CharacterPosition::new("", "", "");
-        let trail = || {
-            dio_core::memory::SceneTrail::new(vec![(1, "人间/长安/酒馆".to_owned(), true)], "")
-        };
+        let trail =
+            || dio_core::memory::SceneTrail::new(vec![(1, "人间/长安/酒馆".to_owned(), true)], "");
 
         //  修之前的规则（不标一屋）：两条路都听不见。
         assert!(!can_answer_line(

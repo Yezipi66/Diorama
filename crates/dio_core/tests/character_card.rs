@@ -104,10 +104,9 @@ fn expression_extensions_roundtrip_without_losing_the_import_source() {
     });
     let mut card = parse(ENABLED);
     card.extensions.import_source_card = source["extensions"]["import_source_card"].clone().into();
-    card.extensions.expression_refs = serde_json::from_value(
-        source["extensions"]["expression_refs"].clone(),
-    )
-    .expect("expression refs");
+    card.extensions.expression_refs =
+        serde_json::from_value(source["extensions"]["expression_refs"].clone())
+            .expect("expression refs");
 
     let serialized = serde_json::to_value(&card).expect("serialize");
     assert_eq!(

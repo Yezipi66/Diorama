@@ -22,7 +22,7 @@ fn real_card_walks_the_whole_import_chain() {
     else {
         panic!("设置 DIORAMA_IMPORT_TEST_CARD 指向一张真实酒馆卡");
     };
-    let endpoint = std::env::var("DIORAMA_CARD_ENDPOINT").expect("卡通道端点未配置");
+    let _endpoint = std::env::var("DIORAMA_CARD_ENDPOINT").expect("卡通道端点未配置");
     assert!(
         std::env::var("DIORAMA_CARD_API_KEY").is_ok() || std::env::var("DIORAMA_CARD_KEY").is_ok(),
         "卡通道 API key 未配置"
@@ -85,12 +85,11 @@ fn real_card_walks_the_whole_import_chain() {
 
     // 链路断言：身份概述被模型重写过（不再是机械原文原样），性格列表非空。
     let refined_identity = core["core_identity"].as_str().unwrap_or_default();
+    assert!(!refined_identity.trim().is_empty(), "精修后的身份概述为空");
     assert!(
-        !refined_identity.trim().is_empty(),
-        "精修后的身份概述为空"
-    );
-    assert!(
-        core["core_personality"].as_array().is_some_and(|a| !a.is_empty()),
+        core["core_personality"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
         "精修后的性格列表为空"
     );
     // 源卡仍在提案里，机械回退与再导出都靠它。

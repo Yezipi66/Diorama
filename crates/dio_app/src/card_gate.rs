@@ -197,7 +197,12 @@ mod tests {
         }
     }
 
-    fn stage(pending: &PendingStore, caller: ProposalCaller, session: Option<&str>, at: i64) -> CardProposal {
+    fn stage(
+        pending: &PendingStore,
+        caller: ProposalCaller,
+        session: Option<&str>,
+        at: i64,
+    ) -> CardProposal {
         crate::card_gen::stage_draft(pending, &request(caller, session, at)).expect("stage")
     }
 
@@ -213,7 +218,12 @@ mod tests {
         stage(&pending, ProposalCaller::Chat, Some(other.as_str()), 2);
         assert_eq!(active(&pending, &session).expect("active"), None);
 
-        stage(&pending, ProposalCaller::Director, Some(session.as_str()), 3);
+        stage(
+            &pending,
+            ProposalCaller::Director,
+            Some(session.as_str()),
+            3,
+        );
         let held = active(&pending, &session).expect("active").expect("held");
         assert_eq!(held.caller, ProposalCaller::Director);
         assert!(!held.id.is_empty());
@@ -225,7 +235,12 @@ mod tests {
         let pending = PendingStore::new(dir.path().join("cards"));
         let session = SessionId::new("story_1");
         let older = stage(&pending, ProposalCaller::Chat, Some(session.as_str()), 1);
-        let newer = stage(&pending, ProposalCaller::Director, Some(session.as_str()), 9);
+        let newer = stage(
+            &pending,
+            ProposalCaller::Director,
+            Some(session.as_str()),
+            9,
+        );
 
         let held = active(&pending, &session).expect("active").expect("held");
         assert_eq!(held.id, newer.proposal_id);

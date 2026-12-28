@@ -92,7 +92,15 @@ mod tests {
 
     #[test]
     fn decode_round_trips_every_padding_case() {
-        for text in [b"".as_slice(), b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar"] {
+        for text in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+        ] {
             let encoded = encode(text);
             assert_eq!(super::decode(&encoded).expect("decode"), text, "{encoded}");
         }
