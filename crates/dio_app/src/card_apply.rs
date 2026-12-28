@@ -493,7 +493,18 @@ pub fn apply_evaluation_to_instance(
         refused: batch.refused.clone(),
     };
     let new_instance = CardInstance::new(instance.base_version, batch.card);
-    store.save_card_instance(session, character, &new_instance)?;
+    //  v48：来源是被采纳的候选引用的发言（证据窗口），删掉其中任何一条都撤回这次保存。
+    let evidence: Vec<String> = evaluation
+        .accepted
+        .iter()
+        .flat_map(|a| a.candidate.source_turn_ids.iter().cloned())
+        .collect();
+    store.save_card_instance_by(
+        session,
+        character,
+        &new_instance,
+        &dio_store::StateSource::new(dio_store::StateActor::Bg, evidence),
+    )?;
     clear_divergence_for_fields(store, session, character, &changed)?;
     Ok(InstanceApply {
         applied: Some(summary),

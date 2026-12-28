@@ -73,6 +73,8 @@ use dio_lorebook::lorebook::{
 };
 use rusqlite::{params, OptionalExtension, Transaction};
 
+use super::journal_world::{LORE_KEY, T_LORE, T_LORE_ENABLED};
+use super::state_journal::{self, StateSource};
 use super::{SqliteCharacterMemoryRepository, StoreError};
 
 fn store_err(e: LoreError) -> StoreError {
@@ -80,9 +82,11 @@ fn store_err(e: LoreError) -> StoreError {
 }
 
 /// The greatest version number present, or `None` for an unwritten world.
+///
+/// 只算露出的版本（v49）：写入被撤回的版本藏起（`retracted_at` 非空），不再是头。
 fn head_version(tx: &Transaction<'_>, session: &SessionId) -> Result<Option<u64>, StoreError> {
     tx.query_row(
-        "SELECT MAX(version) FROM lore_revisions WHERE session = ?1",
+        "SELECT MAX(version) FROM lore_revisions WHERE session = ?1 AND retracted_at IS NULL",
         params![session.as_str()],
         |row| row.get::<_, Option<i64>>(0),
     )
@@ -166,10 +170,19 @@ impl SqliteCharacterMemoryRepository {
         let lore_json = encode_lore(lore)?;
         let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let head = head_version(&tx, session)?;
-        let version = head.map_or(0, |h| h + 1);
+        //  版本号不复用（v49）：藏起的版本仍占着它的号，新版本取全部版本的最大号 + 1，
+        //  父版本是露出的头。没有撤回过时与旧做法一致。
+        let max_any: Option<i64> = tx
+            .query_row(
+                "SELECT MAX(version) FROM lore_revisions WHERE session = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        let version = max_any.map_or(0, |h| u64::try_from(h).unwrap_or_default() + 1);
         let parent = head;
         check_chain(version, parent, head)?;
 
@@ -184,6 +197,18 @@ impl SqliteCharacterMemoryRepository {
                 reason,
                 recorded_at
             ],
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        //  设定集的写入全部出自主人（`/lore set`、设定页、导入、回滚）：记 `user`，
+        //  值 = 版本号（v49）。现在没有由发言产生的设定集写入。
+        state_journal::append_row(
+            &tx,
+            session.as_str(),
+            T_LORE,
+            LORE_KEY,
+            parent.map(|p| serde_json::Value::from(p as i64)).as_ref(),
+            Some(&serde_json::Value::from(version as i64)),
+            &StateSource::user(),
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
@@ -204,7 +229,7 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         let raw: Option<String> = conn
             .query_row(
                 "SELECT lore_json FROM lore_revisions \
-                  WHERE session = ?1 ORDER BY version DESC LIMIT 1",
+                  WHERE session = ?1 AND retracted_at IS NULL ORDER BY version DESC LIMIT 1",
                 params![session.as_str()],
                 |row| row.get(0),
             )
@@ -226,7 +251,8 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         let conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
         let raw: Option<String> = conn
             .query_row(
-                "SELECT lore_json FROM lore_revisions WHERE session = ?1 AND version = ?2",
+                "SELECT lore_json FROM lore_revisions \
+                  WHERE session = ?1 AND version = ?2 AND retracted_at IS NULL",
                 params![session.as_str(), version as i64],
                 |row| row.get(0),
             )
@@ -245,7 +271,8 @@ impl LorebookStore for SqliteCharacterMemoryRepository {
         let mut stmt = conn
             .prepare(
                 "SELECT version, parent, lore_json, reason, recorded_at \
-                      FROM lore_revisions WHERE session = ?1 ORDER BY version ASC",
+                      FROM lore_revisions WHERE session = ?1 AND retracted_at IS NULL \
+                      ORDER BY version ASC",
             )
             .map_err(|e| LoreError::Store(e.to_string()))?;
         let rows = stmt
@@ -409,15 +436,23 @@ impl EnabledOverrideStore for SqliteCharacterMemoryRepository {
         entry_id: &str,
         enabled: bool,
     ) -> Result<(), LoreError> {
-        self.conn()
-            .map_err(|e| LoreError::Store(e.to_string()))?
-            .execute(
-                "INSERT INTO lore_entry_enabled (session, entry_id, enabled) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(session, entry_id) DO UPDATE SET enabled = excluded.enabled",
-                params![session.as_str(), entry_id, i64::from(enabled)],
-            )
-            .map(|_| ())
-            .map_err(|e| LoreError::Store(e.to_string()))
+        //  条目开关是主人在设定页上拨的：记 `user`（v49）。
+        let le = |e: rusqlite::Error| LoreError::Store(e.to_string());
+        let mut conn = self.conn().map_err(|e| LoreError::Store(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(le)?;
+        let captured = state_journal::capture_row(&tx, session.as_str(), T_LORE_ENABLED, entry_id)
+            .map_err(le)?;
+        tx.execute(
+            "INSERT INTO lore_entry_enabled (session, entry_id, enabled) VALUES (?1, ?2, ?3)
+             ON CONFLICT(session, entry_id) DO UPDATE SET enabled = excluded.enabled",
+            params![session.as_str(), entry_id, i64::from(enabled)],
+        )
+        .map_err(le)?;
+        state_journal::commit(&tx, session.as_str(), vec![captured], &StateSource::user())
+            .map_err(le)?;
+        tx.commit().map_err(le)
     }
 }
 

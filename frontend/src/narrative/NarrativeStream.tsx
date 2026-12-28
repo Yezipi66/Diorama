@@ -26,7 +26,8 @@ import {
 } from "../api";
 import { CreateChapterDialog, SummaryDialog } from "../world/ChapterDialogs";
 import type { ChapterDto, SessionRosterEntryDto } from "../api";
-import { cancelChatRound, deleteTurns, ttsStatus } from "../api";
+import { deleteConfirmCopy, deleteToast } from "./deleteCopy";
+import { cancelChatRound, deleteTurns, getSettings, ttsStatus } from "../api";
 import { useTtsPlayer } from "./tts/useTtsPlayer";
 import { speakerChoices } from "./speakerChoices";
 import { rosterName } from "../utils/roster";
@@ -121,8 +122,28 @@ export function NarrativeStream({
   // 多选后「建章节」：所选发言 → 建章节对话框 → 建好后直接预填摘要。
   const [chapterTurns, setChapterTurns] = useState<string[] | null>(null);
   const [summaryChapter, setSummaryChapter] = useState<ChapterDto | null>(null);
-  // 多选后「删除」：先确认（说明会不会回滚状态），再删。
+  // 多选后「删除」：先确认（说明会撤回哪些变化），再删。
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // 「撤回到此句」：选中此句之后的全部发言，走同一个删除确认（二次确认）。
+  const [rewinding, setRewinding] = useState(false);
+  // 删除时撤不撤状态（高级设置）；打开确认框时读一次，缺键按开。
+  const [retractMode, setRetractMode] = useState<"all" | "keep-place" | "off">("all");
+  useEffect(() => {
+    if (!confirmDelete) return;
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => getSettings())
+      .then((s) => {
+        if (cancelled) return;
+        if (s.retract_on_delete === false) setRetractMode("off");
+        else if (s.retract_positions === false) setRetractMode("keep-place");
+        else setRetractMode("all");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [confirmDelete]);
   const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (!sessionId) {
@@ -341,14 +362,6 @@ export function NarrativeStream({
   const selectedMessages = selected
     ? stream.messages.filter((m) => m.turn_id && selected.has(m.turn_id))
     : [];
-  //  与后端 `delete_turns` 同一判断：只看用户与角色发言，所选的是不是最后 N 条。
-  const deleteIsTail = (() => {
-    const isLine = (m: Message) => Boolean(m.turn_id) && (m.role === "user" || m.role === "character");
-    const lines = stream.messages.filter(isLine);
-    const picked = selectedMessages.filter(isLine);
-    if (picked.length === 0 || picked.length > lines.length) return false;
-    return lines.slice(lines.length - picked.length).every((m) => selected?.has(m.turn_id!));
-  })();
   const runDelete = async () => {
     if (!sessionId || selectedMessages.length === 0) return;
     setDeleting(true);
@@ -356,19 +369,14 @@ export function NarrativeStream({
       const ids = selectedMessages.map((m) => m.turn_id).filter((id): id is string => Boolean(id));
       const report = await deleteTurns(sessionId, ids);
       setSelected(null);
-      toast.success(
-        report.state_restored
-          ? `已删除 ${report.deleted} 条，角色状态已回到这段消息之前`
-          : report.tail
-            ? `已删除 ${report.deleted} 条；这段消息没有状态快照，角色状态保持现在的样子`
-            : `已删除 ${report.deleted} 条，角色状态保持现在的样子`,
-      );
+      toast.success(deleteToast(report));
       void stream.reload();
     } catch (e) {
       toast.error(`删除失败：${String(e)}`);
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
+      setRewinding(false);
     }
   };
 
@@ -666,6 +674,16 @@ export function NarrativeStream({
             setSelected(new Set(menu.message.turn_id ? [menu.message.turn_id] : []));
             setAnchor(menu.message.turn_id ?? null);
           }}
+          onRewind={(() => {
+            const after = messagesAfter(stream.messages, menu.message);
+            if (stream.generating || after.length === 0) return undefined;
+            return () => {
+              setSelected(new Set(after));
+              setAnchor(null);
+              setRewinding(true);
+              setConfirmDelete(true);
+            };
+          })()}
           onSpeak={
             tts.status?.enabled && menu.message.role === "character" && menu.message.character_id
               ? () => {
@@ -740,15 +758,25 @@ export function NarrativeStream({
       ) : null}
 
       {confirmDelete && selected && sessionId ? (
-        <AlertDialog open onOpenChange={(open) => (!open ? setConfirmDelete(false) : undefined)}>
+        <AlertDialog
+          open
+          onOpenChange={(open) => {
+            if (open) return;
+            setConfirmDelete(false);
+            if (rewinding) {
+              setRewinding(false);
+              setSelected(null);
+            }
+          }}
+        >
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>删除所选的 {selectedMessages.length} 条消息</AlertDialogTitle>
-              <AlertDialogDescription>
-                {deleteIsTail
-                  ? "所选消息一直连到最后一条：删除后角色状态回到这段消息之前的样子。"
-                  : "所选消息中间有跳过、或没选到最后一条：只删除消息，角色状态保持现在的样子。"}
-              </AlertDialogDescription>
+              <AlertDialogTitle>
+                {rewinding
+                  ? "撤回到此句：删除其后的 " + selectedMessages.length + " 条消息"
+                  : "删除所选的 " + selectedMessages.length + " 条消息"}
+              </AlertDialogTitle>
+              <AlertDialogDescription>{deleteConfirmCopy(retractMode)}</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>取消</AlertDialogCancel>
@@ -883,4 +911,14 @@ function SettlingNote({ text }: { text: string }) {
       <span className="not-italic tabular-nums text-micro opacity-70">{formatElapsed(seconds)}</span>
     </div>
   );
+}
+
+/** 「撤回到此句」：此句之后的全部发言（只认有 id 的用户与角色发言）。 */
+function messagesAfter(messages: Message[], from: Message): string[] {
+  const at = messages.findIndex((m) => m.id === from.id);
+  if (at < 0) return [];
+  return messages
+    .slice(at + 1)
+    .filter((m) => Boolean(m.turn_id) && (m.role === "user" || m.role === "character"))
+    .map((m) => m.turn_id as string);
 }

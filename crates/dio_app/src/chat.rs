@@ -1960,9 +1960,10 @@ fn state_settlement_payload(
 /// Warns and continues rather than failing the round: the settlement is a fact
 /// the header reads and no model reads, so losing it is worth an eprintln, not
 /// worth ending a conversation over.
-fn record_world_settlement(
+pub(crate) fn record_world_settlement(
     repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
     session: &SessionId,
+    source: &dio_store::StateSource,
 ) {
     // `current_round_index` is the round *in progress* — completed rounds plus
     // one — because a session with nothing typed yet is at the start of round
@@ -1984,7 +1985,7 @@ fn record_world_settlement(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    if let Err(e) = repo.record_settlement(session, round_index, &turn_id, at_ms) {
+    if let Err(e) = repo.record_settlement_by(session, round_index, &turn_id, at_ms, source) {
         eprintln!("⚠ 无法记录世界结算点（第 {round_index} 轮）: {e}");
     }
 }
@@ -2314,6 +2315,104 @@ fn sync_companions(
     moved
 }
 
+/// 把绑定角色的状态从库里读回 kernel（每轮开口前一次）。
+///
+/// kernel 是这个进程里的「现在」，库是持久的那一份；两者平时同写。不同写的
+/// 只有进程外的改动：桌面端删除发言时按流水撤回（契约 §五）、设置页的手改。
+/// 不读回的话，下一句回复的提示词还是删除之前的状态，而库已经回去了。
+///
+/// 只读回、不写库；读不到或 kernel 拒绝的就跳过 —— 下一轮还会再对一次。
+fn resync_kernel_from_store(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    kernel: &mut SessionKernel,
+    director: &mut MultiCharDirector,
+) {
+    let ids: Vec<CharacterId> = kernel.bound_characters().cloned().collect();
+    for id in &ids {
+        if let Ok(Some((health, position))) = repo.load_character_state(session, id) {
+            if kernel.health(id).ok() != Some(health) && kernel.set_health(id, health).is_ok() {
+                if dio_core::session::position::is_communicative(health) {
+                    director.add_character(id.clone());
+                } else {
+                    director.remove_character(id);
+                }
+            }
+            if position.is_placed() && kernel.position(id).ok().as_ref() != Some(&position) {
+                let _ = kernel.set_position(id, position);
+            }
+        }
+        if let Ok(stored) = repo.load_emotional_state(session, id) {
+            let live = kernel
+                .binding(id)
+                .ok()
+                .and_then(|b| b.emotional_state.clone());
+            if live != stored {
+                let _ = kernel.set_emotional_state(id, stored.unwrap_or_default());
+            }
+        }
+        if let Ok(Some(interior)) = repo.load_evolved_interior(session, id) {
+            let live = kernel.evolved_interior(id);
+            if live.as_ref() != Some(&interior.trimmed()) {
+                let _ = kernel.restore_evolved(id, Some(&interior));
+            }
+        }
+        if let Ok(stored) = repo.load_relationships(session, id) {
+            let live: Vec<(CharacterId, String)> = kernel
+                .binding(id)
+                .map(|b| {
+                    b.relationships
+                        .iter()
+                        .map(|r| (r.target_id.clone(), r.summary.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (target, _) in &live {
+                if !stored.iter().any(|r| &r.target_id == target) {
+                    let _ = kernel.remove_relationship(id, target);
+                }
+            }
+            for r in &stored {
+                if !live
+                    .iter()
+                    .any(|(t, s)| *t == r.target_id && *s == r.summary)
+                {
+                    let _ = kernel.set_relationship(id, &r.target_id, r.summary.clone());
+                }
+            }
+        }
+    }
+}
+
+/// 会话卡实例也从库里读回（v48）：删除发言撤回了长期评估存下的卡、桌面端手改了
+/// 卡，下一轮开口用的就是库里的那张。kernel 与角色表（下游读卡都从这里取）一起换。
+fn resync_instance_cards(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    kernel: &mut SessionKernel,
+    characters: &mut [(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+) {
+    for (id, card, ..) in characters.iter_mut() {
+        let Ok(Some(stored)) = repo.load_card_instance(session, id) else {
+            continue;
+        };
+        let live = kernel
+            .instance(id)
+            .ok()
+            .flatten()
+            .map(|i| i.content_hash.clone());
+        if live.as_deref() == Some(stored.content_hash.as_str()) {
+            continue;
+        }
+        if kernel
+            .replace_instance_card(id, stored.card.clone(), Some(stored.base_version))
+            .is_ok()
+        {
+            *card = stored.card;
+        }
+    }
+}
+
 /// Multi-character conversation loop.
 ///
 /// Runs a conversation where multiple characters share the same session.
@@ -2539,7 +2638,12 @@ where
                 let head = crate::card_apply::head_revision(&repo, id)
                     .map_err(|e| AppError::Turn(format!("cannot read the head of {id}: {e}")))?;
                 let instance = CardInstance::new(head.version, head.card);
-                if let Err(e) = repo.save_card_instance(&resolved.session, id, &instance) {
+                if let Err(e) = repo.save_card_instance_by(
+                    &resolved.session,
+                    id,
+                    &instance,
+                    &dio_store::StateSource::system(),
+                ) {
                     eprintln!("⚠ 无法持久化 {id} 的会话卡实例: {e}");
                 }
                 instance
@@ -2565,7 +2669,12 @@ where
             //  A fresh baseline is written straight away, so the *first* run
             // and the second agree about what this character's interior is.
             if let Some(interior) = kernel.evolved_interior(id) {
-                if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
+                if let Err(e) = repo.save_evolved_interior_by(
+                    &resolved.session,
+                    id,
+                    &interior,
+                    &dio_store::StateSource::system(),
+                ) {
                     eprintln!("⚠ 无法持久化 {id} 的性格基线: {e}");
                 }
             }
@@ -2584,7 +2693,12 @@ where
             .map_err(|e| AppError::Turn(format!("cannot backfill the interior of {id}: {e}")))?;
         if !backfilled.is_empty() {
             if let Some(interior) = kernel.evolved_interior(id) {
-                if let Err(e) = repo.save_evolved_interior(&resolved.session, id, &interior) {
+                if let Err(e) = repo.save_evolved_interior_by(
+                    &resolved.session,
+                    id,
+                    &interior,
+                    &dio_store::StateSource::system(),
+                ) {
                     eprintln!("⚠ 无法持久化 {id} 的补种字段: {e}");
                 }
             }
@@ -2593,7 +2707,7 @@ where
         // lane's perspective filter (visible_turns) has a position to filter
         // with. Without this row the filter fails open and every character
         // sees every turn — the omniscience Phase 1 exists to remove.
-        if let Err(e) = repo.save_character_state(
+        if let Err(e) = repo.save_character_state_by(
             &resolved.session,
             id,
             Some(
@@ -2602,6 +2716,7 @@ where
                     .map_err(|e| AppError::Turn(format!("cannot read position for {id}: {e}")))?,
             ),
             Some(health),
+            &dio_store::StateSource::system(),
         ) {
             eprintln!("⚠ 无法持久化角色状态到数据库: {e}");
         }
@@ -2662,11 +2777,12 @@ where
             .first()
             .map(|(_, _, pos, _)| pos.clone())
             .unwrap_or_else(|| CharacterPosition::new("", "", ""));
-        if let Err(e) = repo.save_character_state(
+        if let Err(e) = repo.save_character_state_by(
             &resolved.session,
             &args.user,
             Some(&seed),
             Some(dio_core::session::position::HealthStatus::Normal),
+            &dio_store::StateSource::system(),
         ) {
             eprintln!("⚠ 无法为用户写入位置行: {e}");
         }
@@ -3865,6 +3981,20 @@ where
             let target = dio_core::session::CharacterId::new(&q.target_id);
             let reason = format!("主人批准状态提议 #{}：{}", q.id, q.reason);
             let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
+            //  提议获批：这次写入的来源是提这条提议的那句回复（契约 §5.2）。
+            //  那句回复已经删了（撤回开关关着时提议会留在列表里）：主人照样能批，这次
+            //  写入不再挂来源，否则写闸会拒绝它（契约 §5.12）。
+            let proposal_turn: Vec<String> = [q.source_turn.clone()]
+                .into_iter()
+                .filter(|t| {
+                    !t.is_empty()
+                        && repo
+                            .dead_source_turns(std::slice::from_ref(t))
+                            .map_or(true, |dead| dead.is_empty())
+                })
+                .collect();
+            let approved_by =
+                dio_store::StateSource::new(dio_store::StateActor::Approved, proposal_turn);
             match q.field.as_str() {
                 "health" => {
                     let health = crate::chat_tools::parse_health_status(&after).ok_or_else(|| {
@@ -3872,8 +4002,14 @@ where
                     })?;
                     kernel.set_health(&target, health)
                         .map_err(|e| AppError::Turn(format!("无法设置健康：{e}")))?;
-                    repo.save_character_state(&resolved.session, &target, None, Some(health))
-                        .map_err(|e| AppError::Turn(format!("无法保存健康：{e}")))?;
+                    repo.save_character_state_by(
+                        &resolved.session,
+                        &target,
+                        None,
+                        Some(health),
+                        &approved_by,
+                    )
+                    .map_err(|e| AppError::Turn(format!("无法保存健康：{e}")))?;
                     if let Ok(pos) = kernel.position(&target) {
                         repo.append_state_history_at(
                             &resolved.session, &target, health, &pos, &reason, at_seq,
@@ -3897,9 +4033,16 @@ where
                     }
                     kernel.set_position(&target, pos.clone())
                         .map_err(|e| AppError::Turn(format!("无法移动：{e}")))?;
-                    repo.save_character_state(&resolved.session, &target, Some(&pos), None)
-                        .map_err(|e| AppError::Turn(format!("无法保存位置：{e}")))?;
-                    let health = kernel.health(&target)
+                    repo.save_character_state_by(
+                        &resolved.session,
+                        &target,
+                        Some(&pos),
+                        None,
+                        &approved_by,
+                    )
+                    .map_err(|e| AppError::Turn(format!("无法保存位置：{e}")))?;
+                    let health = kernel
+                        .health(&target)
                         .unwrap_or(dio_core::session::position::HealthStatus::Normal);
                     repo.append_state_history_at(
                         &resolved.session, &target, health, &pos, &reason, at_seq,
@@ -3911,7 +4054,8 @@ where
                 }
             }
             let _ = repo.note_state_change(&resolved.session);
-            repo.reject_pending_state_change(resolved.session.as_str(), id)
+            //  清掉提议与落地同来源：删掉那句回复，落地与「已处理」一起撤回（v49）。
+            repo.reject_pending_state_change_by(resolved.session.as_str(), id, &approved_by)
                 .map_err(|e| AppError::Turn(format!("无法清除提议：{e}")))?;
             writeln!(out, "✓ 已批准状态提议 #{}", id).map_err(io_failed)?;
             continue;
@@ -4218,6 +4362,16 @@ where
             };
             match redo_round(&mut repo, &resolved.session, &round, rest, false) {
                 Ok(outcome) => {
+                    //  撤下的那一轮带来的变化照删除一样撤回（契约 §5.4）。
+                    if let Err(e) = retract_turns(
+                        &repo,
+                        &resolved.session,
+                        &round.turn_ids(),
+                        RetractOnDelete::from_settings(settings),
+                        "重说这一轮：撤回撤下的那一轮带来的变化",
+                    ) {
+                        eprintln!("⚠ {e}");
+                    }
                     recorded += 1;
                     //  「对话变了」信号 —— 前端据此重拉历史，旧的那一轮才消失。
                     //
@@ -4297,6 +4451,16 @@ where
                 .body;
             match redo_round(&mut repo, &resolved.session, &round, &body, true) {
                 Ok(outcome) => {
+                    //  撤下的那一轮带来的变化照删除一样撤回（契约 §5.4）。
+                    if let Err(e) = retract_turns(
+                        &repo,
+                        &resolved.session,
+                        &round.turn_ids(),
+                        RetractOnDelete::from_settings(settings),
+                        "重说这一轮：撤回撤下的那一轮带来的变化",
+                    ) {
+                        eprintln!("⚠ {e}");
+                    }
                     recorded += 1;
                     //  「对话变了」信号 —— 前端据此重拉历史，旧的那一轮才消失。
                     //
@@ -4674,7 +4838,9 @@ where
                                 // nothing is a pass, not a change, and the
                                 // header would be reporting "last ran" as if
                                 // it were "last changed".
-                                record_world_settlement(&repo, &resolved.session);
+                                //  The settlement point itself is recorded by
+                                //  `apply_settlement`, with the settlement's
+                                //  own sources (v49).
                                 // Keep the director's rotation in sync with
                                 // any health changes the state LLM made.
                                 for (id, _, _, _) in &characters {
@@ -4815,6 +4981,10 @@ where
         //
         //  玩家可能是被设置页、地图审批或别的路径挪走的；不管是谁挪的，对齐
         //  都在这里发生一次。
+        //  库是现在的真相：删除发言撤回的状态、设置页的手改都只写库。每轮开口前
+        //  把绑定角色的健康、位置、心情、内在、关系从库里读回 kernel。
+        resync_kernel_from_store(&repo, &resolved.session, &mut kernel, &mut director);
+        resync_instance_cards(&repo, &resolved.session, &mut kernel, &mut characters);
         for (id, pos) in sync_companions(&repo, &resolved.session, &mut kernel) {
             writeln!(out, "→ {id} 跟到了 {}", pos.scene_path()).map_err(io_failed)?;
         }
@@ -6441,6 +6611,11 @@ where
             // immutable. `now` cancels the rest of the reply (a character
             // that just died does not finish the sentence); `after_reply`
             // waits until the turn is on disk.
+            //  流水的「从这里之后」：这一位回复落库之前写下的角色自改（工具、自述
+            //  移动、`timing=now`）还没有回复的 id，落库后按这个标记补上来源。
+            let journal_mark = repo
+                .state_journal_head(&resolved.session)
+                .unwrap_or(i64::MAX);
             let mut now_self_state: Option<crate::chat_tools::SelfStateAction> = None;
             let mut deferred_self_state: Option<crate::chat_tools::SelfStateAction> = None;
 
@@ -7251,6 +7426,10 @@ where
                         &action.character,
                         action.health,
                         &reason,
+                        &dio_store::StateSource::new(
+                            dio_store::StateActor::SelfWrite,
+                            Vec::<String>::new(),
+                        ),
                     ) {
                         Ok(changed) => {
                             if changed {
@@ -7265,6 +7444,15 @@ where
                             false
                         }
                     };
+                    //  这一位不会再有回复落库：它在这一轮里自己改的那几样，来源记成
+                    //  这一轮的用户发言（没有用户发言的回合就没有来源）。
+                    if let Some(line) = answering.as_ref() {
+                        let _ = repo.attach_state_journal_orphans(
+                            &resolved.session,
+                            journal_mark,
+                            line.as_str(),
+                        );
+                    }
                     // `timing=now` intentionally suppresses only this
                     // character's remaining model output. Persist the user's
                     // input once, then let the Director choose another live
@@ -7317,11 +7505,15 @@ where
                         Ok(dio_store::map_path::MapPath::Complete { .. }) => {
                             match kernel.set_position(&action.character, position.clone()) {
                                 Ok(()) => {
-                                    if let Err(e) = repo.save_character_state(
+                                    if let Err(e) = repo.save_character_state_by(
                                         &resolved.session,
                                         &action.character,
                                         Some(&position),
                                         None,
+                                        &dio_store::StateSource::new(
+                                            dio_store::StateActor::SelfWrite,
+                                            Vec::<String>::new(),
+                                        ),
                                     ) {
                                         eprintln!(
                                             "⚠ cannot persist the move of {}: {e}",
@@ -7382,7 +7574,9 @@ where
                             //  able to put the character somewhere, and a leaf
                             //  alone does not say where.
                             let path = format!("{}/{}/{}", action.realm, action.zone, action.scene);
-                            let queued = repo.add_pending_map_change(
+                            //  角色自己的请求，回复还没落库：记 `self`、暂无来源，回复落库后
+                            //  `attach_state_journal_orphans` 补上；这句回复被删时请求撤掉（v49）。
+                            let queued = repo.add_pending_map_change_by(
                                 resolved.session.as_str(),
                                 layer,
                                 "add",
@@ -7391,6 +7585,10 @@ where
                                 Some(action.reason.as_str()),
                                 "move",
                                 action.character.as_str(),
+                                &dio_store::StateSource::new(
+                                    dio_store::StateActor::SelfWrite,
+                                    Vec::<String>::new(),
+                                ),
                             );
                             match queued {
                                 Ok(id) => {
@@ -7510,6 +7708,16 @@ where
             let character_turn_id = repo
                 .append_turn(character_turn)
                 .map_err(|e| AppError::Memory(format!("cannot record the reply: {e}")))?;
+            //  回复落库之前写下的角色自改，来源补成这句回复（契约 §5.2）。
+            let _ = repo.attach_state_journal_orphans(
+                &resolved.session,
+                journal_mark,
+                character_turn_id.as_str(),
+            );
+            let own_source = dio_store::StateSource::new(
+                dio_store::StateActor::SelfWrite,
+                [character_turn_id.as_str()],
+            );
             //  隐身寄宿者的话是私语：只有宿主（与同住的寄宿者）听得见。按说完
             //  这一刻的状态判 —— 它可能刚在这一轮里用工具现身或隐去，所以重读
             //  一次库，而不是用本轮开头那份。
@@ -7612,6 +7820,7 @@ where
                     &action.character,
                     action.health,
                     &reason,
+                    &own_source,
                 ) {
                     Ok(true) => writeln!(
                         out,
@@ -7628,7 +7837,9 @@ where
             // 跨角色状态提议落地为待审核项。提议本身不是状态变更，
             // 所以这里不 note_state_change —— 只有主人批准落地时才重置计数。
             for proposal in std::mem::take(&mut deferred_state_proposals) {
-                if let Err(e) = repo.add_pending_state_change(
+                //  记下是哪一句提的（`source_turn` 列 + 流水来源）：这句回复被删，
+                //  提议从待审列表撤掉；批准落地后被删，那次写入撤回（v49）。
+                if let Err(e) = repo.add_pending_state_change_by(
                     resolved.session.as_str(),
                     proposal.target.as_str(),
                     proposal.field.as_str(),
@@ -7636,6 +7847,7 @@ where
                     &proposal.after,
                     &proposal.reason,
                     target_character.as_str(),
+                    &own_source,
                 ) {
                     eprintln!("⚠ 无法登记状态提议：{e}");
                 }
@@ -7653,11 +7865,12 @@ where
                 {
                     Ok(()) => {
                         self_written_fields.push(DivergenceField::RelationshipState);
-                        if let Err(e) = repo.save_relationship(
+                        if let Err(e) = repo.save_relationship_by(
                             &resolved.session,
                             &action.owner,
                             &action.target,
                             &action.summary,
+                            &own_source,
                         ) {
                             writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
                         }
@@ -7699,11 +7912,12 @@ where
                 let values = action.values.clone();
                 match kernel.set_evolved(&action.owner, action.field, values.clone()) {
                     Ok(()) => {
-                        if let Err(e) = repo.save_evolved_field(
+                        if let Err(e) = repo.save_evolved_field_by(
                             &resolved.session,
                             &action.owner,
                             action.field,
                             &values,
+                            &own_source,
                         ) {
                             writeln!(out, "（性格未持久化：{e}）").map_err(io_failed)?;
                         }
@@ -7727,11 +7941,12 @@ where
                     owner: action.owner.clone(),
                     body: action.body.clone(),
                 };
-                match crate::self_write::commit(
+                match crate::self_write::commit_from(
                     &mut repo,
                     &resolved.session,
                     &write,
                     recorded as u64,
+                    Some(character_turn_id.as_str()),
                 ) {
                     Ok(_) => {
                         //  M2: the character wrote, so it has not gone silent.
@@ -7762,10 +7977,11 @@ where
                 match kernel.set_emotional_state(&action.owner, action.emotional_state.clone()) {
                     Ok(()) => {
                         self_written_fields.push(DivergenceField::EmotionalState);
-                        if let Err(e) = repo.save_emotional_state(
+                        if let Err(e) = repo.save_emotional_state_by(
                             &resolved.session,
                             &action.owner,
                             &action.emotional_state,
+                            &own_source,
                         ) {
                             writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
                         }
@@ -7813,8 +8029,17 @@ where
                             if known_bodies.iter().any(|k| crate::note_slot::is_near_duplicate(k, &body)) {
                                 continue;
                             }
-                            let write = crate::self_write::SelfWrite { owner: owner.clone(), body: body.clone() };
-                            match crate::self_write::commit(&mut repo, &resolved.session, &write, recorded as u64) {
+                            let write = crate::self_write::SelfWrite {
+                                owner: owner.clone(),
+                                body: body.clone(),
+                            };
+                            match crate::self_write::commit_from(
+                                &mut repo,
+                                &resolved.session,
+                                &write,
+                                recorded as u64,
+                                Some(character_turn_id.as_str()),
+                            ) {
                                 Ok(_) => {
                                     self_write_counter.record_write(&owner);
                                     known_bodies.push(body);
@@ -7844,8 +8069,15 @@ where
                             match kernel.set_relationship(&owner, &target, summary.clone()) {
                                 Ok(()) => {
                                     self_written_fields.push(DivergenceField::RelationshipState);
-                                    if let Err(e) = repo.save_relationship(&resolved.session, &owner, &target, &summary) {
-                                        writeln!(out, "（关系未持久化：{e}）").map_err(io_failed)?;
+                                    if let Err(e) = repo.save_relationship_by(
+                                        &resolved.session,
+                                        &owner,
+                                        &target,
+                                        &summary,
+                                        &own_source,
+                                    ) {
+                                        writeln!(out, "（关系未持久化：{e}）")
+                                            .map_err(io_failed)?;
                                     }
                                     let _ = repo.note_state_change(&resolved.session);
                                 }
@@ -7863,8 +8095,14 @@ where
                             match kernel.set_emotional_state(&owner, mood.clone()) {
                                 Ok(()) => {
                                     self_written_fields.push(DivergenceField::EmotionalState);
-                                    if let Err(e) = repo.save_emotional_state(&resolved.session, &owner, &mood) {
-                                        writeln!(out, "（情绪未持久化：{e}）").map_err(io_failed)?;
+                                    if let Err(e) = repo.save_emotional_state_by(
+                                        &resolved.session,
+                                        &owner,
+                                        &mood,
+                                        &own_source,
+                                    ) {
+                                        writeln!(out, "（情绪未持久化：{e}）")
+                                            .map_err(io_failed)?;
                                     }
                                     let _ = repo.note_state_change(&resolved.session);
                                 }
@@ -8327,7 +8565,7 @@ where
                                 .map_err(io_failed)?;
                         }
                         if applied > 0 {
-                            record_world_settlement(&repo, &resolved.session);
+                            //  结算点由 `apply_settlement` 记下（同来源，v49）。
                             for (id, _, _, _) in &characters {
                                 if let Ok(health) = kernel.health(id) {
                                     if dio_core::session::position::is_communicative(health) {
@@ -8739,7 +8977,7 @@ where
                                     // drain settles a round that was deferred
                                     // behind a lane outage, and that round
                                     // changed the world too.
-                                    record_world_settlement(&repo, &resolved.session);
+                                    //  结算点由 `apply_settlement` 记下（v49）。
                                     writeln!(out, "@note {WORLD_CHANGED_PREFIX}{applied} 项状态已更新（尾扫）")
                                         .map_err(io_failed)?;
                                 }
@@ -8969,6 +9207,16 @@ pub fn regenerate_turn(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_id: &str,
 ) -> Result<(), String> {
+    regenerate_turn_with(repo, turn_id, RetractOnDelete::default())
+}
+
+/// [`regenerate_turn`]，按给定的撤回设置：重生成 = 删除这条回复 + 生成新的一条，
+/// 换下的回复带来的变化照删除一样撤回（契约 §5.4）。
+pub fn regenerate_turn_with(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+    retract: RetractOnDelete,
+) -> Result<(), String> {
     let id = TurnId::new(turn_id);
     // Confirm the turn exists
     let old_turn = repo
@@ -8982,6 +9230,13 @@ pub fn regenerate_turn(
 
     // The premise of every job that read this turn is gone.
     invalidate_jobs_depending_on(repo, &old_turn.session, &[old_turn.id.as_str().to_string()])?;
+    retract_turns(
+        repo,
+        &old_turn.session,
+        &[old_turn.id.as_str().to_string()],
+        retract,
+        "重新生成：撤回换下的回复带来的变化",
+    )?;
 
     Ok(())
 }
@@ -10061,6 +10316,15 @@ pub fn delete_turn(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_id: &str,
 ) -> Result<(), String> {
+    delete_turn_with(repo, turn_id, RetractOnDelete::default())
+}
+
+/// [`delete_turn`]，按给定的撤回设置（契约 §5.3）。
+pub fn delete_turn_with(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_id: &str,
+    retract: RetractOnDelete,
+) -> Result<(), String> {
     let id = TurnId::new(turn_id);
     // Confirm the turn exists
     let old_turn = repo
@@ -10074,6 +10338,13 @@ pub fn delete_turn(
 
     // The premise of every job that read this turn is gone.
     invalidate_jobs_depending_on(repo, &old_turn.session, &[old_turn.id.as_str().to_string()])?;
+    retract_turns(
+        repo,
+        &old_turn.session,
+        &[old_turn.id.as_str().to_string()],
+        retract,
+        "删除消息：撤回这条发言带来的变化",
+    )?;
 
     Ok(())
 }
@@ -10085,26 +10356,119 @@ pub struct DeleteReport {
     pub deleted: usize,
     /// 删除区段是不是「一路连到最后一条、中间没有跳过」。
     pub tail: bool,
-    /// 状态是否回滚到了删除区段第一条之前的快照。
+    /// 角色状态是否因为这次删除变了（撤回流水，或退回旧快照）。
     pub state_restored: bool,
+    /// 按流水重算后真的变了的字段数。
+    pub retracted: usize,
+    /// 删掉的发言名下没有流水（流水上线前的旧发言，或这些发言本来就没改过
+    /// 状态）。
+    pub unjournaled: bool,
     /// 是否撤掉了这一轮重跑留下的「待定稿」结算（#81.3）。
     pub deferred_cleared: bool,
 }
 
-/// 多选删除（作者 2026-12-17）。删除本身是软删除，后台任务照 [`delete_turn`]
-/// 作废；状态按删除区段的形状分两类处理：
+/// 删除发言时撤不撤它带来的变化（高级设置，契约 §5.3.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetractOnDelete {
+    /// 「删除发言时撤回它带来的变化」。关 = 只删发言，派生数据一律不动。
+    pub enabled: bool,
+    /// 「位置也一并撤回」。只在上一级开着时起作用。
+    pub positions: bool,
+}
+
+impl Default for RetractOnDelete {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            positions: true,
+        }
+    }
+}
+
+impl RetractOnDelete {
+    /// 从运行时设置读。
+    pub fn from_settings(settings: &crate::config::Settings) -> Self {
+        Self {
+            enabled: settings.retract_on_delete,
+            positions: settings.retract_positions,
+        }
+    }
+
+    /// 从 `env.conf` 的键值对读（桌面端的删除命令不经过聊天进程，自己读）。
+    /// 规则与 [`crate::config::Settings`] 相同：缺键与写错都按「开」。
+    pub fn from_entries(entries: &[(String, String)]) -> Self {
+        let on = |key: &str| {
+            entries
+                .iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map_or(true, |(_, v)| !v.trim().eq_ignore_ascii_case("false"))
+        };
+        Self {
+            enabled: on(crate::config::ENV_RETRACT_ON_DELETE),
+            positions: on(crate::config::ENV_RETRACT_POSITIONS),
+        }
+    }
+
+    /// 撤回要用的策略；关着时为 `None`。
+    pub fn policy(self) -> Option<dio_store::RetractPolicy> {
+        self.enabled.then_some(dio_store::RetractPolicy {
+            include_positions: self.positions,
+        })
+    }
+}
+
+/// 撤掉这几句发言带来的状态变化（契约 §5.3），再让追随者跟上玩家。
 ///
-/// * **连续到末尾**（选中的就是最后 N 条消息，中间没有跳过）：状态回到区段
-///   第一条消息落库之前的快照（`state_snapshots`）。区段包含最近一轮的用户
-///   发言时，那一轮重跑留下的「待定稿」结算一并撤掉 —— 那一轮已经不在了。
-///   没有快照（快照上线前的旧消息）时状态不动。
-/// * **跳跃式**（中间夹着没删的消息，或没删到最后一条）：只删消息，状态不动，
-///   待定稿照旧 —— 剩下的显示版仍会在用户继续时结算。
+/// 删除、`/retry` / `/edit` 撤下的那一轮、重生成换下的回复都走这里。返回
+/// `None` = 设置关着，什么都没动。
+pub fn retract_turns(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    turn_ids: &[String],
+    retract: RetractOnDelete,
+    reason: &str,
+) -> Result<Option<dio_store::RetractReport>, String> {
+    let Some(policy) = retract.policy() else {
+        return Ok(None);
+    };
+    let report = repo
+        .retract_turns(session, turn_ids, policy, reason)
+        .map_err(|e| format!("cannot retract the state these lines changed: {e}"))?;
+    //  追随者 / 寄宿者的位置由玩家推导，不记账：谁的位置被重算了，就再对齐一次。
+    if !report.moved.is_empty() {
+        if let Err(e) = crate::companion::reconcile_from_store(repo, session) {
+            eprintln!("⚠ 追随者没能跟上：{e}");
+        }
+    }
+    if report.changed_fields > 0 {
+        let _ = repo.note_state_change(session);
+    }
+    Ok(Some(report))
+}
+
+/// 多选删除（作者 2026-12-17；契约 §五 2026-12-27）。删除本身是软删除，后台任务照
+/// [`delete_turn`] 作废；状态按流水账撤回：
+///
+/// * 删掉的发言记过的账全部撤回，受影响的字段按剩余流水重算 —— 不论删的是
+///   末尾、中间还是跳着删，也不论先删哪句。主人手改不撤，但会挡住撤回。
+/// * 删掉的发言名下一条流水都没有、且删除连续到末尾时，退回旧做法：状态回到
+///   区段第一条之前的快照（只有流水上线前的旧发言有快照）。没有快照就不动。
+/// * 区段包含最近一轮的用户发言时，那一轮重跑留下的「待定稿」结算一并撤掉。
 ///
 /// 只认「用户发言 / 角色发言」两类做末尾判断：夹在末尾的系统行不算没删的消息。
 pub fn delete_turns(
     repo: &mut SqliteCharacterMemoryRepository,
     turn_ids: &[String],
+) -> Result<DeleteReport, String> {
+    delete_turns_with(repo, turn_ids, RetractOnDelete::default())
+}
+
+/// [`delete_turns`]，按给定的撤回设置。
+pub fn delete_turns_with(
+    repo: &mut SqliteCharacterMemoryRepository,
+    turn_ids: &[String],
+    retract: RetractOnDelete,
 ) -> Result<DeleteReport, String> {
     let mut ids: Vec<String> = Vec::new();
     for id in turn_ids {
@@ -10171,10 +10535,38 @@ pub fn delete_turns(
         tail,
         ..DeleteReport::default()
     };
+    if let Some(outcome) = retract_turns(
+        repo,
+        &session,
+        &ids,
+        retract,
+        "删除消息：撤回这些发言带来的变化",
+    )
+    .map_err(|e| format!("已删除，但状态没能撤回：{e}"))?
+    {
+        report.retracted = outcome.changed_fields;
+        report.state_restored = outcome.changed_fields > 0;
+        report.unjournaled = !outcome.journaled;
+        //  流水上线前的旧发言：没有账可撤，按旧规矩退回快照（§5.7）。只在
+        //  连续到末尾、位置也撤、而且这一场没有仍然生效的发言流水时才退 ——
+        //  整场覆盖会把那些账一起冲掉。
+        let legacy = !outcome.journaled
+            && tail
+            && retract.positions
+            && !repo.has_live_turn_journal(&session).unwrap_or(true);
+        if legacy {
+            let restored = repo
+                .restore_state_before_turn(&earliest, "删除消息：状态回到删除前")
+                .map_err(|e| format!("已删除，但状态没能回滚：{e}"))?;
+            if restored {
+                report.state_restored = true;
+                if let Err(e) = crate::companion::reconcile_from_store(repo, &session) {
+                    eprintln!("⚠ 追随者没能跟上：{e}");
+                }
+            }
+        }
+    }
     if tail {
-        report.state_restored = repo
-            .restore_state_before_turn(&earliest, "删除消息：状态回到删除前")
-            .map_err(|e| format!("已删除，但状态没能回滚：{e}"))?;
         let removed_last_round = last_user_line
             .as_deref()
             .is_some_and(|id| ids.iter().any(|d| d == id));
@@ -12081,5 +12473,87 @@ mod tests {
             vec!["酒馆这边没事"],
             "自己的上一句不能被当成用户话砍掉"
         );
+    }
+
+    /// 每轮开口前把库里的状态读回 kernel（契约 §五：删除撤回、设置页手改只写库）。
+    ///
+    /// 两半都要钉住：库被别处改过时 kernel 跟上；库与 kernel 一致时（正常的
+    /// 每一轮）读回什么都不动，导演的轮换名单也不变。
+    #[test]
+    fn resync_reads_back_what_only_the_store_changed_and_leaves_a_normal_round_alone() {
+        let store = std::env::temp_dir().join(format!(
+            "dio-resync-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut repo = store::open(&store).expect("store opens");
+        let session = SessionId::new("story_resync_test");
+        dio_core::transcript::TranscriptStore::ensure_session(&mut repo, &session, "世界1")
+            .expect("the world is written");
+
+        let a = CharacterId::new("char_0000RSA1");
+        let b = CharacterId::new("char_0000RSB2");
+        let hall = CharacterPosition::new("城", "钟楼", "大厅");
+        let mut ids = SequentialIds::new();
+        let mut kernel = SessionKernel::new(session.as_str(), &mut ids);
+        kernel.start().unwrap();
+        for id in [&a, &b] {
+            kernel
+                .bind_character(id.clone(), LifecycleMode::Manual, hall.clone())
+                .unwrap();
+            repo.save_character_state(&session, id, Some(&hall), Some(HealthStatus::Normal))
+                .unwrap();
+        }
+        kernel.set_emotional_state(&a, "平静").unwrap();
+        repo.save_emotional_state(&session, &a, "平静").unwrap();
+        kernel.set_relationship(&a, &b, "老朋友").unwrap();
+        repo.save_relationship(&session, &a, &b, "老朋友").unwrap();
+        let mut director = MultiCharDirector::new(vec![a.clone(), b.clone()]);
+
+        //  正常的一轮：库与 kernel 一致，读回什么都不动。
+        let before = format!("{director:?}");
+        resync_kernel_from_store(&repo, &session, &mut kernel, &mut director);
+        assert_eq!(kernel.health(&a).unwrap(), HealthStatus::Normal);
+        assert_eq!(kernel.position(&a).unwrap(), hall);
+        assert_eq!(
+            kernel.binding(&a).unwrap().emotional_state.as_deref(),
+            Some("平静")
+        );
+        assert_eq!(kernel.binding(&a).unwrap().relationships.len(), 1);
+        assert_eq!(format!("{director:?}"), before, "一致时导演不变");
+
+        //  库被别处改了（撤回 / 手改）：健康、位置、心情、关系都读回来。
+        let cellar = CharacterPosition::new("城", "钟楼", "地窖");
+        repo.save_character_state(&session, &a, Some(&cellar), Some(HealthStatus::Sleeping))
+            .unwrap();
+        repo.save_emotional_state(&session, &a, "警惕").unwrap();
+        repo.delete_relationship(&session, &a, &b).unwrap();
+        resync_kernel_from_store(&repo, &session, &mut kernel, &mut director);
+        assert_eq!(kernel.health(&a).unwrap(), HealthStatus::Sleeping);
+        assert_eq!(kernel.position(&a).unwrap(), cellar);
+        assert_eq!(
+            kernel.binding(&a).unwrap().emotional_state.as_deref(),
+            Some("警惕")
+        );
+        assert!(
+            kernel.binding(&a).unwrap().relationships.is_empty(),
+            "库里没有的关系从 kernel 去掉"
+        );
+        assert_ne!(format!("{director:?}"), before, "睡着的角色退出轮换");
+        //  b 没被改过，原样。
+        assert_eq!(kernel.health(&b).unwrap(), HealthStatus::Normal);
+        assert_eq!(kernel.position(&b).unwrap(), hall);
+
+        //  醒来：回到轮换。
+        repo.save_character_state(&session, &a, None, Some(HealthStatus::Normal))
+            .unwrap();
+        resync_kernel_from_store(&repo, &session, &mut kernel, &mut director);
+        assert_eq!(kernel.health(&a).unwrap(), HealthStatus::Normal);
+        assert!(format!("{director:?}").contains("char_0000RSA1"));
+
+        let _ = std::fs::remove_file(&store);
     }
 }

@@ -339,6 +339,12 @@ impl SqliteCharacterMemoryRepository {
                 "DELETE FROM chapter_memories WHERE session = ?1",
             ),
             ("world_settings", "DELETE FROM world_settings WHERE session = ?1"),
+            //  v47：状态流水账（来源表先删，它没有 session 列）。
+            (
+                "state_journal_sources",
+                "DELETE FROM state_journal_sources WHERE journal_id IN (SELECT id FROM state_journal WHERE session = ?1)",
+            ),
+            ("state_journal", "DELETE FROM state_journal WHERE session = ?1"),
         ] {
             out.other_rows += run(&tx, label, sql)?;
         }

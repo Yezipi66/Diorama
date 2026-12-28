@@ -720,11 +720,18 @@ where
         promoted += 1;
     }
     for (id, raw) in updates {
+        //  v48：一次更新的来源是它引用的整段发言，删掉其中任何一条都撤回这次更新。
+        let evidence: Vec<dio_core::transcript::TurnId> = raw
+            .cites
+            .iter()
+            .map(|c| dio_core::transcript::TurnId::new(c.attempt.as_str()))
+            .collect();
         let revision = dio_core::memory::NewRevision::with_provenance(
             raw.content,
             dio_core::memory::WriteAuthority::Lazy,
             raw.provenance,
-        );
+        )
+        .with_evidence(evidence);
         repo.add_revision(&id, revision)
             .map_err(|e| AppError::Memory(format!("cannot update a memory: {e}")))?;
         promoted += 1;

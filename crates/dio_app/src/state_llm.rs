@@ -317,6 +317,7 @@ pub fn apply_own_health_change(
     character: &CharacterId,
     health: HealthStatus,
     reason: &str,
+    source: &dio_store::StateSource,
 ) -> Result<bool, String> {
     // Compare against the *stored* spelling, not `Display`: the row holds
     // "Injured", Display gives "受伤". The old Display comparison never
@@ -330,10 +331,18 @@ pub fn apply_own_health_change(
     if already_recorded {
         return Ok(false);
     }
+    let previous = kernel.health(character).ok();
     kernel
         .set_health(character, health)
         .map_err(|e| format!("cannot set health for {character}: {e}"))?;
-    if let Err(e) = repo.save_character_state(session, character, None, Some(health)) {
+    if let Err(e) = repo.save_character_state_by(session, character, None, Some(health), source) {
+        if e.is_write_refused() {
+            //  写闸拒绝（契约 §5.12）：依据的发言已删除，这次变化作废，kernel 退回去。
+            if let Some(previous) = previous {
+                let _ = kernel.set_health(character, previous);
+            }
+            return Err(format!("dropped: {e}"));
+        }
         eprintln!("⚠ failed to persist health state: {e}");
     }
     if let Ok(pos) = kernel.position(character) {
@@ -395,6 +404,7 @@ pub fn apply_state_changes(
     repo: &mut dio_store::sqlite::SqliteCharacterMemoryRepository,
     session: &dio_core::session::SessionId,
     changes: Vec<StateChange>,
+    source: &dio_store::StateSource,
 ) -> Result<usize, String> {
     let mut applied = 0;
     let mut seen_health = std::collections::HashSet::<String>::new();
@@ -445,6 +455,7 @@ pub fn apply_state_changes(
                     &character,
                     health,
                     "state_llm 判定",
+                    source,
                 ) {
                     Ok(true) => applied += 1,
                     Ok(false) => {}
@@ -478,11 +489,24 @@ pub fn apply_state_changes(
                 } else {
                     pos
                 };
+                let previous = kernel.position(&character).ok();
                 match kernel.set_position(&character, pos.clone()) {
                     Ok(()) => {
-                        if let Err(e) =
-                            repo.save_character_state(session, &character, Some(&pos), None)
-                        {
+                        if let Err(e) = repo.save_character_state_by(
+                            session,
+                            &character,
+                            Some(&pos),
+                            None,
+                            source,
+                        ) {
+                            if e.is_write_refused() {
+                                //  写闸拒绝（契约 §5.12）：这次结算依据的发言已删除。
+                                eprintln!("…位置变化已作废：{e}");
+                                if let Some(previous) = previous {
+                                    let _ = kernel.set_position(&character, previous);
+                                }
+                                continue;
+                            }
                             eprintln!("⚠ failed to persist position state: {e}");
                         }
                         if let Ok(health) = kernel.health(&character) {
@@ -686,10 +710,25 @@ pub fn apply_settlement(
         }
         return (0, fate);
     }
+    let source = settlement_source(repo, session, queue.as_deref(), job_id);
+    //  写闸的同一个判据先问一次（契约 §5.12）：来源发言已删除的结算整份作废，
+    //  省掉一串注定被拒的写入。真正的保证在每次写入的事务里。
+    if !repo
+        .dead_source_turns(&source.turns)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        if let Some(queue) = queue.as_mut() {
+            let _ = queue.mark_result_discarded(job_id);
+        }
+        return (0, SettlementFate::Discarded);
+    }
     let applied =
-        crate::state_llm::apply_state_changes(kernel, repo, session, changes).unwrap_or(0);
+        crate::state_llm::apply_state_changes(kernel, repo, session, changes, &source).unwrap_or(0);
     if applied > 0 {
         let _ = repo.note_state_change(session);
+        //  世界确实动了：记结算点，与这次结算同来源（v49 记账，§5.12）。
+        crate::chat::record_world_settlement(repo, session, &source);
     }
     // The result landed, so the row says so. This is what distinguishes this
     // settlement from one that was computed and then thrown away.
@@ -697,6 +736,37 @@ pub fn apply_settlement(
         let _ = queue.mark_consumed(job_id);
     }
     (applied, fate)
+}
+
+/// 一次结算写入的出处（契约 §5.2：StateLLM 填证据窗口里的发言）。
+///
+/// 结算读的是整段当前对话（依赖列表 = 全部当前发言），把整段都记成来源，删掉
+/// 任何一句老话都会撤掉此后每一次结算 —— 那不是「这句话带来的变化」。所以只取
+/// **上一次结算之后**的那几句：上一次结算的锚点（那一轮的用户发言）之后，到依赖
+/// 列表末尾。锚点不在依赖列表里（没有上一次，或锚点已被删改）时取整份依赖。
+///
+/// 没有队列句柄或读不到任务时，来源为空：这次结算照样落地，只是删除不撤它。
+fn settlement_source(
+    repo: &dio_store::SqliteCharacterMemoryRepository,
+    session: &dio_core::session::SessionId,
+    queue: Option<&dio_bg_queue::Queue>,
+    job_id: &str,
+) -> dio_store::StateSource {
+    let deps: Vec<String> = queue
+        .and_then(|q| q.job_by_id(job_id).ok().flatten())
+        .map(|job| dio_bg_queue::dependencies_of(&job.payload))
+        .unwrap_or_default();
+    let anchor = repo
+        .last_settlement(session)
+        .ok()
+        .flatten()
+        .map(|p| p.turn_id)
+        .filter(|t| !t.is_empty());
+    let window: Vec<String> = match anchor.and_then(|a| deps.iter().position(|d| *d == a)) {
+        Some(at) => deps[at + 1..].to_vec(),
+        None => deps,
+    };
+    dio_store::StateSource::new(dio_store::StateActor::StateLlm, window)
 }
 
 /// Message sent to the state evaluation thread.
@@ -913,6 +983,7 @@ mod tests {
             &painter,
             HealthStatus::Injured,
             "角色自述：被刀划伤",
+            &dio_store::StateSource::user(),
         )
         .unwrap();
         assert!(applied, "the first change must apply");
@@ -941,6 +1012,7 @@ mod tests {
             &painter,
             HealthStatus::Injured,
             "第一次",
+            &dio_store::StateSource::user(),
         )
         .unwrap();
 
@@ -951,6 +1023,7 @@ mod tests {
             &painter,
             HealthStatus::Injured,
             "又来一次",
+            &dio_store::StateSource::user(),
         )
         .unwrap();
         assert!(!again, "same value is a no-op, not a duplicate");
@@ -972,6 +1045,7 @@ mod tests {
             &painter,
             HealthStatus::Sleeping,
             "睡了",
+            &dio_store::StateSource::user(),
         )
         .unwrap();
 

@@ -814,13 +814,39 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               </section>
             </div>
 
-            <div data-testid={`settings-page-session`} hidden={activePage !== "session"}>
+            <div data-testid={`settings-page-session`} hidden={activePage !== "session"} className="space-y-6">
               <SessionSection
                 value={settings ? settings.delete_memories_with_session : null}
                 onSave={saveDeleteMemories}
                 saving={savingSession}
                 error={sessionError}
               />
+              <section data-slot="settings-retract" className="space-y-4">
+                <h3 className="text-sm font-medium">删除与撤回</h3>
+                {settings ? (
+                  <>
+                    <LaneSwitch
+                      settings={settings}
+                      field="retract_on_delete"
+                      title="删除时撤回"
+                      label="删除发言时撤回发言带来的变化"
+                      effect="删除立即按新设置处理；重说最近一个用户回合从下次开始对话起按新设置处理。"
+                      description="开启时，删除发言会一并撤回所删发言带来的变化：健康、位置、心情、关系与内在。之后另有发言或手动修改改过的项，以最后一次修改为准；手动修改本身不会因删除发言而撤回。重新生成同样按此处理。关闭后只删除发言，角色状态保持现在的样子。撤回功能启用之前的旧发言没有变化记录，删除后状态保持不变。"
+                      onSaved={reload}
+                    />
+                    <LaneSwitch
+                      settings={settings}
+                      field="retract_positions"
+                      title="位置撤回"
+                      label="位置也一并撤回"
+                      disabled={settings.retract_on_delete === false}
+                      effect="删除立即按新设置处理；重说最近一个用户回合从下次开始对话起按新设置处理。"
+                      description="关闭后撤回时跳过位置，角色停在现在的场景，其余照常撤回。追随者与寄宿者的位置跟随玩家，不单独撤回。仅在上一项开启时可用。"
+                      onSaved={reload}
+                    />
+                  </>
+                ) : null}
+              </section>
             </div>
 
             <div data-testid={`settings-page-semantic-model`} hidden={activePage !== "semantic-model"} className="space-y-5">

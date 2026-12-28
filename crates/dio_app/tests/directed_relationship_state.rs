@@ -511,6 +511,7 @@ fn a_state_settlement_cannot_write_a_relationship() {
                 affected: vec![f.painter.clone()],
             },
         ],
+        &dio_store::StateSource::user(),
     )
     .expect("the settlement applies");
     assert!(applied > 0, "the settlement did something observable");

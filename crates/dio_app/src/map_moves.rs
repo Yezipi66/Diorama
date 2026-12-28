@@ -120,7 +120,14 @@ pub fn persist_position(
     health: dio_core::session::position::HealthStatus,
     reason: &str,
 ) -> Result<(), StoreError> {
-    repo.save_character_state(session, character, Some(position), None)?;
+    //  主人批准了角色要去的地方：提议获批，没有来源发言（地图提议不记出处）。
+    repo.save_character_state_by(
+        session,
+        character,
+        Some(position),
+        None,
+        &dio_store::StateSource::new(dio_store::StateActor::Approved, Vec::<String>::new()),
+    )?;
     //  Stamp the move with the transcript's own "now": the newest recorded
     //  turn's `seq`. A perspective later asks "what had been said before this
     //  character arrived", and that question is asked in `turns.seq` — the

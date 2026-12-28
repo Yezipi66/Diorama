@@ -79,6 +79,22 @@ impl SqliteCharacterMemoryRepository {
         ] {
             other_rows += run(sql)?;
         }
+        //  v47：他名下的状态流水一并清掉 —— 不然之后删一句话，重算会把一个
+        //  已经不在任何世界里的人写回名册。不计入 `other_rows`（那是运行时行）。
+        for sql in [
+            "DELETE FROM state_journal_sources WHERE journal_id IN (SELECT id FROM state_journal \
+             WHERE (table_name = 'character_states' AND row_key = ?1) \
+                OR (table_name = 'character_relationships' \
+                    AND (substr(row_key, 1, length(?1) + 1) = ?1 || '/' \
+                         OR substr(row_key, -(length(?1) + 1)) = '/' || ?1)))",
+            "DELETE FROM state_journal \
+             WHERE (table_name = 'character_states' AND row_key = ?1) \
+                OR (table_name = 'character_relationships' \
+                    AND (substr(row_key, 1, length(?1) + 1) = ?1 || '/' \
+                         OR substr(row_key, -(length(?1) + 1)) = '/' || ?1))",
+        ] {
+            run(sql)?;
+        }
         tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(CastRemoval {
             worlds,

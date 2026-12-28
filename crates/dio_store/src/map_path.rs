@@ -239,13 +239,15 @@ pub fn ensure_named_path(
     scene_name: &str,
     approval_id: i64,
 ) -> Result<String, StoreError> {
+    //  主人批准的地点：记 `approved`、没有来源（§5.10），删除对话不撤（v49 记账）。
+    let approved = crate::StateSource::new(crate::StateActor::Approved, Vec::<String>::new());
     // 界按名字找：多界世界里「仙界」和「人界」是两个地方。旧库只有一个界时
     // `find_realm` 会兜底到它，所以角色嘴里那个叫法不会因为改规则而失去落脚点。
     let realm = match find_realm(repo, session, realm_name)? {
         Some(realm) => realm,
         None => {
             let id = node_id(approval_id, LAYER_REALM);
-            repo.insert_map_state(
+            repo.insert_map_state_by(
                 session,
                 LAYER_REALM,
                 &id,
@@ -253,6 +255,7 @@ pub fn ensure_named_path(
                 realm_name,
                 None,
                 "llm_move",
+                &approved,
             )?;
             repo.load_map_state(session, &id)?.ok_or_else(|| {
                 StoreError::Sqlite("the realm node was written but cannot be read back".to_string())
@@ -264,7 +267,7 @@ pub fn ensure_named_path(
         Some(zone) => zone,
         None => {
             let id = node_id(approval_id, LAYER_ZONE);
-            repo.insert_map_state(
+            repo.insert_map_state_by(
                 session,
                 LAYER_ZONE,
                 &id,
@@ -272,6 +275,7 @@ pub fn ensure_named_path(
                 zone_name,
                 None,
                 "llm_move",
+                &approved,
             )?;
             repo.load_map_state(session, &id)?.ok_or_else(|| {
                 StoreError::Sqlite("the zone node was written but cannot be read back".to_string())
@@ -283,7 +287,7 @@ pub fn ensure_named_path(
         Some(scene) => scene,
         None => {
             let id = node_id(approval_id, LAYER_SCENE);
-            repo.insert_map_state(
+            repo.insert_map_state_by(
                 session,
                 LAYER_SCENE,
                 &id,
@@ -291,6 +295,7 @@ pub fn ensure_named_path(
                 scene_name,
                 None,
                 "llm_move",
+                &approved,
             )?;
             repo.load_map_state(session, &id)?.ok_or_else(|| {
                 StoreError::Sqlite("the scene node was written but cannot be read back".to_string())

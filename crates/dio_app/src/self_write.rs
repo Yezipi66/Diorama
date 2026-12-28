@@ -744,6 +744,26 @@ pub fn commit<S>(
 where
     S: dio_core::memory::CharacterMemoryRepository,
 {
+    commit_from(repo, session, write, turn_seq, None)
+}
+
+/// [`commit`] with the reply turn the write rests on (contract §5.2 / §5.3).
+///
+/// The chat loop commits a self-write after the reply has landed, so the reply's
+/// id is known; it is stamped as the genesis revision's `source_turn`, which is
+/// what the store journals as the write's source. Deleting or regenerating that
+/// reply then retracts the memory. `None` (no reply on disk) journals the write
+/// with no source, and deleting turns never retracts it.
+pub fn commit_from<S>(
+    repo: &mut S,
+    session: &SessionId,
+    write: &SelfWrite,
+    turn_seq: u64,
+    source_turn: Option<&str>,
+) -> Result<bool, String>
+where
+    S: dio_core::memory::CharacterMemoryRepository,
+{
     use dio_core::memory::{
         Categories, CharacterMemoryScope, ForceWrite, ForceWriteIdempotencyKey, MemoryContent,
         SourceRef, WriteAuthority,
@@ -784,7 +804,7 @@ where
         .and_then(|ids| ids.into_iter().next())
         .and_then(|id| dio_core::memory::SubjectRef::new(id.as_str()).ok());
 
-    let request = ForceWrite::new(
+    let mut request = ForceWrite::new(
         scope.clone(),
         MemoryContent::with_subject_ref(
             &write.body,
@@ -795,6 +815,9 @@ where
         WriteAuthority::SlashCommand,
         vec![source],
     );
+    if let Some(turn) = source_turn.filter(|t| !t.trim().is_empty()) {
+        request.provenance.source_turn = Some(dio_core::transcript::TurnId::new(turn));
+    }
     repo.force_write(request, ForceWriteIdempotencyKey::new(key))
         .map_err(|e| format!("the self-write was refused: {e}"))?;
 

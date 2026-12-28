@@ -36,8 +36,44 @@ use dio_core::session::{CharacterId, SessionId};
 use dio_core::transcript::TurnId;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+use super::journal_world::T_CHAPTERS;
+use super::state_journal::{self, Captured, StateSource};
 use super::transcript::{session_version_rows, version_groups};
 use super::{SqliteCharacterMemoryRepository, StoreError};
+
+/// 写入前读下这一场全部章节（v49 记账）：收窄范围、删除会连带动到下级，按变化记账。
+fn capture_chapters(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+) -> Result<Vec<Captured>, StoreError> {
+    let ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM chapters WHERE session = ?1")
+            .map_err(se)?;
+        let rows = stmt
+            .query_map(params![session], |r| r.get::<_, String>(0))
+            .map_err(se)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(se)?;
+        rows
+    };
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        out.push(state_journal::capture_row(tx, session, T_CHAPTERS, &id).map_err(se)?);
+    }
+    Ok(out)
+}
+
+/// 章节的写入全部出自主人（建、改名、圈话、确认摘要、删除）：记 `user`，删除对话
+/// 不撤，但它挡住撤回（契约 §5.3）。现在没有由发言产生的章节写入。
+fn commit_chapters(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    captured: Vec<Captured>,
+) -> Result<(), StoreError> {
+    state_journal::commit(tx, session, captured, &StateSource::user()).map_err(se)?;
+    Ok(())
+}
 
 fn se<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Sqlite(e.to_string())
@@ -373,6 +409,11 @@ impl SqliteCharacterMemoryRepository {
             )
             .map_err(se)?;
         }
+        commit_chapters(
+            &tx,
+            session.as_str(),
+            vec![state_journal::created_row(T_CHAPTERS, &id)],
+        )?;
         tx.commit().map_err(se)?;
         Ok(id)
     }
@@ -385,16 +426,30 @@ impl SqliteCharacterMemoryRepository {
 
     /// 改标题。
     pub fn rename_chapter(&mut self, chapter: &str, title: &str) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(se)?;
-        let n = conn
-            .execute(
-                "UPDATE chapters SET title = ?2 WHERE id = ?1",
-                params![chapter, title.trim()],
-            )
+        let mut conn = self.conn().map_err(se)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(se)?;
-        if n == 0 {
+        let session: Option<String> = tx
+            .query_row(
+                "SELECT session FROM chapters WHERE id = ?1",
+                params![chapter],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(se)?;
+        let Some(session) = session else {
             return Err(invalid(format!("unknown chapter {chapter}")));
-        }
+        };
+        let captured =
+            state_journal::capture_row(&tx, &session, T_CHAPTERS, chapter).map_err(se)?;
+        tx.execute(
+            "UPDATE chapters SET title = ?2 WHERE id = ?1",
+            params![chapter, title.trim()],
+        )
+        .map_err(se)?;
+        commit_chapters(&tx, &session, vec![captured])?;
+        tx.commit().map_err(se)?;
         Ok(())
     }
 
@@ -416,6 +471,7 @@ impl SqliteCharacterMemoryRepository {
             turns,
             Some(chapter),
         )?;
+        let captured = capture_chapters(&tx, &raw.session)?;
         tx.execute("DELETE FROM chapter_turns WHERE chapter = ?1", params![chapter])
             .map_err(se)?;
         for turn in &chosen {
@@ -462,21 +518,29 @@ impl SqliteCharacterMemoryRepository {
                 allowed = allowed.union(&kept_here).cloned().collect();
             }
         }
+        commit_chapters(&tx, &raw.session, captured)?;
         tx.commit().map_err(se)?;
         Ok(())
     }
 
     /// 保存摘要（用户确认之后）。同时记下此刻的原文指纹。
     pub fn save_chapter_summary(&mut self, chapter: &str, summary: &str) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(se)?;
-        let raw = raw_chapter(&conn, chapter)?;
-        let resolver = Resolver::load(&conn, &raw.session)?;
-        let basis = basis_of(&resolver.resolve(&stored_turns(&conn, chapter)?));
-        conn.execute(
+        let mut conn = self.conn().map_err(se)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(se)?;
+        let raw = raw_chapter(&tx, chapter)?;
+        let resolver = Resolver::load(&tx, &raw.session)?;
+        let basis = basis_of(&resolver.resolve(&stored_turns(&tx, chapter)?));
+        let captured =
+            state_journal::capture_row(&tx, &raw.session, T_CHAPTERS, chapter).map_err(se)?;
+        tx.execute(
             "UPDATE chapters SET summary = ?2, summary_basis = ?3 WHERE id = ?1",
             params![chapter, summary.trim(), basis],
         )
         .map_err(se)?;
+        commit_chapters(&tx, &raw.session, vec![captured])?;
+        tx.commit().map_err(se)?;
         Ok(())
     }
 
@@ -486,6 +550,18 @@ impl SqliteCharacterMemoryRepository {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(se)?;
+        let session: Option<String> = tx
+            .query_row(
+                "SELECT session FROM chapters WHERE id = ?1",
+                params![chapter],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(se)?;
+        let captured = match &session {
+            Some(s) => capture_chapters(&tx, s)?,
+            None => Vec::new(),
+        };
         let mut doomed = vec![chapter.to_string()];
         let mut i = 0;
         while i < doomed.len() {
@@ -508,6 +584,9 @@ impl SqliteCharacterMemoryRepository {
                 .map_err(se)?;
             tx.execute("DELETE FROM chapters WHERE id = ?1", params![id])
                 .map_err(se)?;
+        }
+        if let Some(s) = &session {
+            commit_chapters(&tx, s, captured)?;
         }
         tx.commit().map_err(se)?;
         Ok(())
@@ -753,15 +832,22 @@ impl SqliteCharacterMemoryRepository {
 
     /// 一次写入完成：记下此刻原文的指纹，「原文已改动」据此判断。
     pub fn mark_chapter_memory_written(&mut self, chapter: &str) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(se)?;
-        let raw = raw_chapter(&conn, chapter)?;
-        let resolver = Resolver::load(&conn, &raw.session)?;
-        let basis = basis_of(&resolver.resolve(&stored_turns(&conn, chapter)?));
-        conn.execute(
+        let mut conn = self.conn().map_err(se)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(se)?;
+        let raw = raw_chapter(&tx, chapter)?;
+        let resolver = Resolver::load(&tx, &raw.session)?;
+        let basis = basis_of(&resolver.resolve(&stored_turns(&tx, chapter)?));
+        let captured =
+            state_journal::capture_row(&tx, &raw.session, T_CHAPTERS, chapter).map_err(se)?;
+        tx.execute(
             "UPDATE chapters SET memory_basis = ?2 WHERE id = ?1",
             params![chapter, basis],
         )
         .map_err(se)?;
+        commit_chapters(&tx, &raw.session, vec![captured])?;
+        tx.commit().map_err(se)?;
         Ok(())
     }
 
