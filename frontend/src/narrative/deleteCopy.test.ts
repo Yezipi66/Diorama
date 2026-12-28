@@ -8,6 +8,14 @@ describe("删除确认与提示按撤回设置说话", () => {
     expect(deleteConfirmCopy("all")).toContain("以最后一次修改为准");
   });
 
+  it("说明记忆与角色卡改动一并撤回", () => {
+    for (const mode of ["all", "keep-place"] as const) {
+      expect(deleteConfirmCopy(mode)).toContain("记忆");
+      expect(deleteConfirmCopy(mode)).toContain("角色卡");
+    }
+    expect(deleteConfirmCopy("off")).toContain("记忆");
+  });
+
   it("位置保持时点明位置不变", () => {
     expect(deleteConfirmCopy("keep-place")).toContain("位置保持不变");
   });
