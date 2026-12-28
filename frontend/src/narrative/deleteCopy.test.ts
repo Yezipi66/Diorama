@@ -16,6 +16,16 @@ describe("删除确认与提示按撤回设置说话", () => {
     expect(deleteConfirmCopy("off")).toContain("记忆");
   });
 
+  it("说明世界、地图、章节、设定集改动与待审提议一并撤回", () => {
+    for (const mode of ["all", "keep-place"] as const) {
+      for (const word of ["世界结算", "世界时钟", "幕", "地图", "章节", "设定集", "待审提议"]) {
+        expect(deleteConfirmCopy(mode)).toContain(word);
+      }
+      expect(deleteConfirmCopy(mode)).toContain("晚到的后台结果直接作废");
+    }
+    expect(deleteConfirmCopy("off")).toContain("世界数据");
+  });
+
   it("位置保持时点明位置不变", () => {
     expect(deleteConfirmCopy("keep-place")).toContain("位置保持不变");
   });
