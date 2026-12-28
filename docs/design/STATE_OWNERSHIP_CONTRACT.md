@@ -154,3 +154,45 @@ StateLLM 从「每轮结算」改为「连续 5 轮无任何状态变更才触�
 - `state_snapshots` 不再写入；只有名下没有流水的旧发言、删到末尾、位置也撤、且这一场没有仍生效的
   发言流水时，才退回旧快照；
 - 设置项 `DIORAMA_RETRACT_ON_DELETE` / `DIORAMA_RETRACT_POSITIONS`，默认都开，设置页「世界与数据」。
+
+### 5.11 实现说明（第二期，2026-12-28）
+
+第二期把按行存放的三样接进同一本流水账（`state_journal` + `state_journal_sources`，同一个撤回 / 恢复入口）：
+记忆、会话卡实例、全局卡片修订链。规则与出入：
+
+- **记忆**：`table_name = memories`，`row_key` = 记忆 id，`field = *`，值 = `{head, status}`。一次写入
+  （新建、加修订、回滚、弃用 / 软删 / 恢复）一行流水。重算取最后一条未撤回流水的值；全部撤回取最早一条的
+  `before`，`null` = 这一条还不存在 → 软删（行保留，恢复发言即回来）。
+  - 来源由写入本身带的东西推出，只认 `turns` 里真有、且同一场的发言：提议的引用（后台提取，整段证据窗口）、
+    `ForceWrite.sources`、`provenance.source_turn`，以及 `NewRevision` 新增的 `evidence`（提取更新一条旧记忆时
+    带上它引用的整段发言）。幂等键、章节键之类不是发言，自然落空 = 无来源。
+  - 【记】在回复落库后提交，`self_write::commit_from` 把回复 id 写进 `provenance.source_turn`；
+    回复未落库（`commit` 不带回复）时这条记忆无来源，删除不撤。没有出现「先写后补」的情形，未接 `attach_orphans`。
+  - actor：`Lazy`（提取）→ `bg`；强制档且有发言来源 → `self`（【记】、章节分视角写入）；无来源 → `user`；
+    界面上的改写 / 删除 / 恢复、回滚一律 `user`。
+  - **合并**：现在唯一「合并」是提取把新事实记成旧记忆的新修订（`memory_merge`），按一次更新处理，来源 = 这次
+    提取引用的发言；撤回退回上一版。没有把多条记忆并成一条的写法；若以后有，规则定为「来源 = 被并各条最后一次
+    写入来源的并集」，写成一次写入。
+  - 修订的有效编号：只被已撤回流水写出的修订收起编号（`archive_label = retracted_<n>_rev<L>`），重新有未撤回
+    流水指着时放回原编号（被占用则取最大 + 1）。`add_revision` 的新编号改为「全记忆最大有效编号 + 1」，
+    `effective_revisions` 改按 `seq` 排序——流水之外两者与旧行为一致，撤回之后「最后一条有效修订 = 头」仍成立。
+  - 向量：召回只读 `memories.head` 的那一版，向量按修订 id 存。撤回只挪头 / 改状态，指向的修订已有自己的向量，
+    无需重算；被收起的修订向量留着不用。每次挪动追加对应的 change 事件（`EffectiveRevisionChanged` /
+    `SoftDeleted` / `Reactivated` / `Deprecated`）。
+- **会话卡实例**（模型读的就是这张卡）：作为 `character_states` 的一个字段 `card_instance`
+  （`instance_card_json` + `instance_base_version` 一起记）进第一期的字段流水。长期评估落到实例时来源 = 被采纳
+  候选引用的发言；开场种子为 `system`；变基、界面手改为 `user`。聊天循环每轮开口前把库里的实例读回 kernel 与
+  角色表（`resync_instance_cards`）。
+- **卡片修订链**：`table_name = card_revisions`，`row_key` = 角色 id，值 = 版本号。链不分场次，流水的 `session`
+  取第一条来源发言所在的场（只保留同场来源），无来源为空串。v48 新增 `card_revisions.retracted_at`：一个版本
+  只被已撤回流水写出时藏起，读链（`load_card_revisions`、写入事务里的 `history_in`、头）跳过它；版本号不复用，
+  新版本号 = 全部版本最大号 + 1，父版本 = 露出的头。头 = 露出的最大版本 = 最后一条未撤回流水的 `after`。
+  现状：模型的卡片改动只落会话实例，全局链只有种子、手改、回滚、导入写入，都没有发言来源，所以链上实际没有
+  会被撤回的版本；入口照样记账，以后有发言来源的写入自动适用。
+- `insert_card_revision` 在调用方按露出的头算出的号已被藏起的版本占用时改用下一个空号；调用方手里那份
+  `CardRevision.version` 此时与库里不同（只在撤回之后发生）。
+- 设置关（`DIORAMA_RETRACT_ON_DELETE=false`）时不调用撤回，记忆、实例、链一概不动；位置开关与这三样无关。
+- 迁移：v48 只加一列；旧记忆 / 旧版本没有流水，删除旧发言不撤（§5.7）。
+- 待主人定：①后台任务在被依赖发言删除之后才落地（作废队列漏网）时，这次写入带着已删的来源仍生效，直到
+  再删一次或恢复；②章节分视角写入记为 `self`，是否应算 `bg`；③恢复发言目前只有存储层入口
+  （`unretract_turns`），界面未接。
