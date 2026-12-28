@@ -148,7 +148,7 @@ export function StoryBook({ sessionId, names }: { sessionId: string; names: Reco
         {!chapter ? null : (
           <div className="flex flex-col gap-4">
             <header className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full border px-2 text-caption text-muted-foreground">{LEVEL_NAME[chapter.level]}</span>
+              <span className="text-caption text-muted-foreground">{LEVEL_NAME[chapter.level]}</span>
               {renaming !== null ? (
                 <span className="flex items-center gap-2">
                   <input

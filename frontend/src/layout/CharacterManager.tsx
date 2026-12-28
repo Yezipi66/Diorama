@@ -73,6 +73,7 @@ import { toast } from "sonner";
 import { MemoryPanel } from "../world/MemoryPanel";
 import { useConfirm } from "../components/useConfirm";
 import { SkeletonBar, SkeletonList } from "../components/skeleton/Skeleton";
+import { rowButton } from "../components/rowButton";
 
 /** 列表行的圆头像：读卡目录里取景好的方形头像，没有就画首字。 */
 function RowAvatar({ id, name, size = 32 }: { id: string; name: string; size?: number }) {
@@ -1235,11 +1236,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                       return (
                         <div
                           key={c.character_id}
-                          onClick={() => requestSelect(c.character_id)}
+                          {...rowButton(() => requestSelect(c.character_id))}
+                          aria-current={active || undefined}
                           className="flex items-center gap-2.5 cursor-pointer transition-all"
                           style={{
                             padding: "8px 14px",
-                            borderLeft: `2px solid ${active ? "var(--primary)" : "transparent"}`,
                             background: active ? "var(--accent)" : "transparent",
                             opacity: dim && !active ? 0.45 : 1,
                           }}
@@ -1310,11 +1311,11 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                   userCards.map((u) => (
                     <div
                       key={u.character_id}
-                      onClick={() => requestSelect(u.character_id)}
+                      {...rowButton(() => requestSelect(u.character_id))}
+                      aria-current={selectedId === u.character_id || undefined}
                       className="flex items-center gap-2.5 cursor-pointer transition-all"
                       style={{
                         padding: "8px 14px",
-                        borderLeft: `2px solid ${selectedId === u.character_id ? "var(--primary)" : "transparent"}`,
                         background: selectedId === u.character_id ? "var(--accent)" : "transparent",
                       }}
                       onMouseEnter={(e) => { if (selectedId !== u.character_id) e.currentTarget.style.background = "var(--accent)"; }}

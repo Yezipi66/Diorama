@@ -50,6 +50,7 @@ import { CropEditor } from "../layout/CropEditor";
 import { explainGenerationError } from "./generationFeedback";
 import { WaitDialog } from "../components/wait/WaitDialog";
 import { SkeletonList } from "../components/skeleton/Skeleton";
+import { rowButton } from "../components/rowButton";
 
 /** 整帧：用户没裁过立绘时的初始框（和 CropEditor 内部的全帧一致）。 */
 const FULL_RECT: RectCrop = { x: 0, y: 0, w: 1, h: 1 };
@@ -473,7 +474,13 @@ export function CardProposalPanel({ cardsDir, sessionId = null, onApproved, onCl
           return (
             <div className="border-t border-t-border-hairline" key={p.proposal_id} >
               <div className="cm-row flex-wrap" >
-                <div className="flex-1 min-w-40" >
+                {/* UI 第二守则 #8：已生成的提案，点摘要任意位置展开 / 收起；
+                    「查看」按钮留作视觉提示，拒绝等动作仍是独立按钮。 */}
+                <div
+                  className={`flex-1 min-w-40 ${isDraft ? "" : "cursor-pointer"}`}
+                  {...(isDraft ? {} : rowButton(() => void toggleView(p)))}
+                  aria-expanded={isDraft ? undefined : expanded}
+                >
                   <div className="text-body font-medium" >{p.card?.core?.name || (isDraft ? "（未命名）" : "（无卡体）")}</div>
                   <div className="text-caption text-muted-foreground mt-[2px]" >{p.intent}</div>
                   <div className="text-micro text-subtle-foreground mt-[2px]" >

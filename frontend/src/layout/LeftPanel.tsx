@@ -23,6 +23,7 @@ import {
 } from "./rosterLibrary";
 import type { ReactNode } from "react";
 import { SkeletonList } from "../components/skeleton/Skeleton";
+import { rowButton } from "../components/rowButton";
 
 /**
  * 左栏：角色（场景树 / 角色库）。
@@ -397,7 +398,7 @@ function SectionHeading({
   return (
     <div className="flex items-center gap-1">
       <div
-        onClick={onClick}
+        {...(onClick ? rowButton(onClick) : {})}
         data-testid={testId}
         className={`flex flex-1 items-center gap-2 rounded-md px-2 py-1 ${
           onClick ? "cursor-pointer hover:bg-hover-surface" : "cursor-default"
@@ -731,7 +732,7 @@ function RosterLibrary({
             return (
               <li
                 key={r.id}
-                onClick={() => onSelectCharacter?.(r.id)}
+                {...(onSelectCharacter ? rowButton(() => onSelectCharacter(r.id)) : {})}
                 className={`flex items-center gap-2 rounded-md px-1.5 py-0.5 -mx-1.5 ${CONTENT_TEXT} transition-colors ${
                   dimmed ? "opacity-45" : "text-foreground/90"
                 } ${onSelectCharacter ? "cursor-pointer hover:bg-hover-surface" : ""}`}

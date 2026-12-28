@@ -40,9 +40,8 @@ ${MANAGER_TOKENS_CSS}
 .lb-root button:focus-visible, .lb-root input:focus-visible, .lb-root textarea:focus-visible {
   outline: 1px solid var(--primary); outline-offset: 2px;
 }
-.lb-tree-row { border-left: 2px solid transparent; }
 .lb-tree-row:hover { background: var(--accent); }
-.lb-tree-row[data-active="true"] { background: var(--accent); border-left-color: var(--primary); }
+.lb-tree-row[data-active="true"] { background: var(--accent); }
 `;
 
 type DraftEntry = { key: string; id: string; name: string; content: string; keys: string[]; keysText: string };
