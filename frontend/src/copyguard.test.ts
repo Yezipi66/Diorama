@@ -157,8 +157,18 @@ describe("前端文案门禁", () => {
   it("规则表还在，且没有重名", () => {
     // 规则表收成一份之后，只有这一条能证明它没被掏空。空表会让两层门禁
     // 同时变绿，而变绿的理由是「没有规则」—— 那是门禁最坏的失败方式。
-    expect(RULES.length).toBeGreaterThanOrEqual(12);
+    expect(RULES.length).toBeGreaterThanOrEqual(16);
     expect(new Set(RULES.map((rule) => rule.name)).size).toBe(RULES.length);
+  });
+
+  it("鸡汤腔规则抓营销腔、放过正常用法", () => {
+    // UI 第二守则 #4。正例是规则要抓的腔调，反例是今天文案里真实存在的正常词。
+    for (const bad of ["一键开启智能模型发现之旅", "赋能每一次创作", "尽情探索", "无缝衔接", "轻松上手"]) {
+      expect(kindsOf(bad).length, bad).toBeGreaterThan(0);
+    }
+    for (const ok of ["轻松、悬疑、史诗、日常", "开启后，选中的角色在详情区铺一层立绘。", "获取模型列表"]) {
+      expect(kindsOf(ok), ok).toEqual([]);
+    }
   });
 
   it("门禁扫描到真实源码", () => {

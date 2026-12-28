@@ -1781,8 +1781,8 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
                 />
               </div>
             </div>
-            {/* 生成可能等几十秒到几分钟：进度与失败原因都留在这张对话框里。 */}
-            {/* 生成可能等几十秒到几分钟：整屏等待弹窗盖住表单，计时 + 取消。 */}
+            {/* 生成可能等几十秒到几分钟：整屏等待弹窗盖住表单，计时 + 取消。
+                owner 2026-12-12 点名要的形状，UI-RULES #3 列为顶层动作，保留。 */}
             <WaitDialog
               open={genBusy}
               label={genForm.kind === "user" && !genForm.proposalId ? "正在生成用户卡" : "正在生成角色卡"}

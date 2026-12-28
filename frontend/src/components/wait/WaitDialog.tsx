@@ -15,9 +15,12 @@ export interface WaitDialogProps {
 /**
  * 等模型的整屏弹窗：转圈、计时、取消。
  *
- * 生成角色卡、获取模型列表这类「点了就只能等」的动作用它。弹窗盖住下面的表单，
+ * 只给顶层动作（生成角色卡、提案车卡）：弹窗盖住下面的表单，
  * 等待期间无法误改输入；点遮罩、按返回都不会关掉它 —— 离开等待的唯一出口是
  * 「取消」，这样用户不会以为自己取消了、请求却还在落盘。
+ *
+ * 弹窗里的长任务用内联的 `WaitInline`（UI 第二守则 #3）；能 import 本组件的文件
+ * 由 styleguard 的白名单管着。
  */
 export function WaitDialog({ open, label, onCancel }: WaitDialogProps) {
   const seconds = useElapsedSeconds(open);

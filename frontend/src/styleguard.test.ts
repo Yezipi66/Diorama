@@ -52,6 +52,14 @@ const RULES: Array<{ id: string; re: RegExp; hint: string }> = [
     re: /\bborder-l-[24]\b(?=[^]*\bborder-(?:primary|destructive|warning|success|info)\b)/,
     hint: "别给每行加彩色左边框（UI 第二守则 #1）：用中性描边或底色区分",
   },
+  {
+    // 同一条规则的内联样式 / 内嵌 CSS 写法：`borderLeft: 2px solid var(--primary)`、
+    // `border-left-color: var(--primary)`。2026-12-28 角色列表与设定集树的选中行
+    // 就是这么写的，上一条 class 规则看不见。
+    id: "accent-left-bar-inline",
+    re: /border-?[lL]eft(?:-color|Color)?\s*:[^;\n]*\b(?:primary|destructive|warning|success|info)\b/,
+    hint: "别给每行加彩色左边框（UI 第二守则 #1）：选中态用底色（var(--accent)）",
+  },
 ];
 
 // 少数确实不是界面配色的字面值。每条写清为什么。
@@ -95,5 +103,74 @@ describe("styleguard", () => {
       });
     }
     expect(hits).toEqual([]);
+  });
+});
+
+// ── UI 第二守则（frontend/UI-RULES.md）的可自动化部分 ─────────────────────────
+
+/** 去掉注释但保留换行，行号仍与源文件对齐。`https://` 里的 `//` 不算注释。 */
+function stripCommentsKeepLines(src: string): string {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:"'`\w])\/\/[^\n]*/g, (_m, lead: string) => lead);
+}
+
+/** 界面源码：不含测试与 mock（mock 是截图用的假数据台子，不上线）。 */
+function uiSources(): Array<{ rel: string; lines: string[] }> {
+  return walk(SRC)
+    .map((file) => ({ file, rel: path.relative(SRC, file).split(path.sep).join("/") }))
+    .filter(({ rel }) => /\.tsx$/.test(rel) && !rel.startsWith("mock/"))
+    .map(({ file, rel }) => ({ rel, lines: stripCommentsKeepLines(fs.readFileSync(file, "utf8")).split("\n") }));
+}
+
+describe("UI 第二守则门禁", () => {
+  it("内容加载不写「正在读取…」小字，画骨架（#7 / #10）", () => {
+    // 一行小字只有一行高，内容到了版面整片下推。用 components/skeleton 的
+    // SkeletonList / SkeletonBar 按真实块结构画。读屏的 aria-label 不算可见文字。
+    const ALLOW_LOADING_TEXT: Array<{ file: string; contains: string; reason: string }> = [];
+    const hits: string[] = [];
+    for (const { rel, lines } of uiSources()) {
+      lines.forEach((line, i) => {
+        if (!/正在读取|正在加载|加载中/.test(line)) return;
+        if (/aria-label=/.test(line)) return;
+        if (ALLOW_LOADING_TEXT.some((a) => a.file === rel && line.includes(a.contains))) return;
+        hits.push(`${rel}:${i + 1} ${line.trim().slice(0, 100)}`);
+      });
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it("整屏 WaitDialog 只给顶层动作（#3）", () => {
+    // 弹窗里的长任务用内联 WaitInline。要加新的整屏等待，先在 UI-RULES.md #3
+    // 写清它为什么是顶层动作，再进白名单。
+    const ALLOW_WAIT_DIALOG: Record<string, string> = {
+      "components/wait/WaitDialog.tsx": "组件本身",
+      "layout/CharacterManager.tsx": "生成角色卡 / 用户卡：owner 2026-12-12 点名要整屏等待",
+      "character/CardProposalPanel.tsx": "提案车卡（生成卡体）：同上，UI-RULES #3 列为顶层动作",
+    };
+    const users = uiSources()
+      .filter(({ lines }) => lines.some((l) => /from\s+["'][^"']*\/WaitDialog["']|<WaitDialog\b/.test(l)))
+      .map(({ rel }) => rel)
+      .filter((rel) => !(rel in ALLOW_WAIT_DIALOG));
+    expect(users).toEqual([]);
+  });
+
+  it("转圈 Loader2 只给动作进行中（#10）", () => {
+    // 内容加载画骨架；按钮内、内联进度条、生成占位才转圈。新文件要用 Loader2，
+    // 先确认它转的是「点了之后在等」，再进白名单写明是哪个动作。
+    const ALLOW_LOADER: Record<string, string> = {
+      "components/ui/sonner.tsx": "toast.loading 的图标",
+      "components/wait/WaitDialog.tsx": "整屏等待：生成中",
+      "components/wait/WaitInline.tsx": "内联等待：获取模型列表、合成试听",
+      "components/wait/PendingLines.tsx": "候选句生成中的占位卡",
+      "narrative/StartChatDialog.tsx": "「开始」按钮提交中",
+      "sessions/WorldCreationWizard.tsx": "「创建世界」按钮提交中",
+      "sessions/WorldPlanForm.tsx": "生成世界方案 / 回答追问进行中",
+    };
+    const users = uiSources()
+      .filter(({ lines }) => lines.some((l) => /\bLoader2(?:Icon)?\b/.test(l)))
+      .map(({ rel }) => rel)
+      .filter((rel) => !(rel in ALLOW_LOADER));
+    expect(users).toEqual([]);
   });
 });
