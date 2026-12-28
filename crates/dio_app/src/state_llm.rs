@@ -331,10 +331,18 @@ pub fn apply_own_health_change(
     if already_recorded {
         return Ok(false);
     }
+    let previous = kernel.health(character).ok();
     kernel
         .set_health(character, health)
         .map_err(|e| format!("cannot set health for {character}: {e}"))?;
     if let Err(e) = repo.save_character_state_by(session, character, None, Some(health), source) {
+        if e.is_write_refused() {
+            //  写闸拒绝（契约 §5.12）：依据的发言已删除，这次变化作废，kernel 退回去。
+            if let Some(previous) = previous {
+                let _ = kernel.set_health(character, previous);
+            }
+            return Err(format!("dropped: {e}"));
+        }
         eprintln!("⚠ failed to persist health state: {e}");
     }
     if let Ok(pos) = kernel.position(character) {
@@ -481,6 +489,7 @@ pub fn apply_state_changes(
                 } else {
                     pos
                 };
+                let previous = kernel.position(&character).ok();
                 match kernel.set_position(&character, pos.clone()) {
                     Ok(()) => {
                         if let Err(e) = repo.save_character_state_by(
@@ -490,6 +499,14 @@ pub fn apply_state_changes(
                             None,
                             source,
                         ) {
+                            if e.is_write_refused() {
+                                //  写闸拒绝（契约 §5.12）：这次结算依据的发言已删除。
+                                eprintln!("…位置变化已作废：{e}");
+                                if let Some(previous) = previous {
+                                    let _ = kernel.set_position(&character, previous);
+                                }
+                                continue;
+                            }
                             eprintln!("⚠ failed to persist position state: {e}");
                         }
                         if let Ok(health) = kernel.health(&character) {
@@ -694,10 +711,24 @@ pub fn apply_settlement(
         return (0, fate);
     }
     let source = settlement_source(repo, session, queue.as_deref(), job_id);
+    //  写闸的同一个判据先问一次（契约 §5.12）：来源发言已删除的结算整份作废，
+    //  省掉一串注定被拒的写入。真正的保证在每次写入的事务里。
+    if !repo
+        .dead_source_turns(&source.turns)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        if let Some(queue) = queue.as_mut() {
+            let _ = queue.mark_result_discarded(job_id);
+        }
+        return (0, SettlementFate::Discarded);
+    }
     let applied =
         crate::state_llm::apply_state_changes(kernel, repo, session, changes, &source).unwrap_or(0);
     if applied > 0 {
         let _ = repo.note_state_change(session);
+        //  世界确实动了：记结算点，与这次结算同来源（v49 记账，§5.12）。
+        crate::chat::record_world_settlement(repo, session, &source);
     }
     // The result landed, so the row says so. This is what distinguishes this
     // settlement from one that was computed and then thrown away.

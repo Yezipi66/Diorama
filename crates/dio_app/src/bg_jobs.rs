@@ -1090,6 +1090,23 @@ fn finish(
             announce(job, &o, false, announcer);
             let _ = tx.send(o);
         }
+        Err((_, why)) if dio_store::is_write_refused(&why) => {
+            // The store's write gate refused the landing write: a turn this
+            // job read was deleted after the job last checked (契约 §5.12).
+            // That is not transient trouble — a retry would be refused the
+            // same way — so the job is dropped like a superseded one.
+            eprintln!(
+                "…后台任务 {} 的结果已作废：依据的发言已删除（{why}）",
+                job.id
+            );
+            let _ = queue.mark_superseded(&job.id);
+            let o = BgJobOutcome::Superseded {
+                job_id: job.id.clone(),
+                lane: lane_of(&job.kind),
+            };
+            announce(job, &o, false, announcer);
+            let _ = tx.send(o);
+        }
         Err((o, why)) => {
             // Transient trouble → the queue retries (backoff cap 5min is
             // the breaker). max_retries=None on our submissions means this

@@ -1960,9 +1960,10 @@ fn state_settlement_payload(
 /// Warns and continues rather than failing the round: the settlement is a fact
 /// the header reads and no model reads, so losing it is worth an eprintln, not
 /// worth ending a conversation over.
-fn record_world_settlement(
+pub(crate) fn record_world_settlement(
     repo: &dio_store::sqlite::SqliteCharacterMemoryRepository,
     session: &SessionId,
+    source: &dio_store::StateSource,
 ) {
     // `current_round_index` is the round *in progress* — completed rounds plus
     // one — because a session with nothing typed yet is at the start of round
@@ -1984,7 +1985,7 @@ fn record_world_settlement(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    if let Err(e) = repo.record_settlement(session, round_index, &turn_id, at_ms) {
+    if let Err(e) = repo.record_settlement_by(session, round_index, &turn_id, at_ms, source) {
         eprintln!("⚠ 无法记录世界结算点（第 {round_index} 轮）: {e}");
     }
 }
@@ -3981,10 +3982,19 @@ where
             let reason = format!("主人批准状态提议 #{}：{}", q.id, q.reason);
             let at_seq = repo.latest_turn_seq(&resolved.session).unwrap_or(0);
             //  提议获批：这次写入的来源是提这条提议的那句回复（契约 §5.2）。
-            let approved_by = dio_store::StateSource::new(
-                dio_store::StateActor::Approved,
-                [q.source_turn.clone()],
-            );
+            //  那句回复已经删了（撤回开关关着时提议会留在列表里）：主人照样能批，这次
+            //  写入不再挂来源，否则写闸会拒绝它（契约 §5.12）。
+            let proposal_turn: Vec<String> = [q.source_turn.clone()]
+                .into_iter()
+                .filter(|t| {
+                    !t.is_empty()
+                        && repo
+                            .dead_source_turns(std::slice::from_ref(t))
+                            .map_or(true, |dead| dead.is_empty())
+                })
+                .collect();
+            let approved_by =
+                dio_store::StateSource::new(dio_store::StateActor::Approved, proposal_turn);
             match q.field.as_str() {
                 "health" => {
                     let health = crate::chat_tools::parse_health_status(&after).ok_or_else(|| {
@@ -4044,7 +4054,8 @@ where
                 }
             }
             let _ = repo.note_state_change(&resolved.session);
-            repo.reject_pending_state_change(resolved.session.as_str(), id)
+            //  清掉提议与落地同来源：删掉那句回复，落地与「已处理」一起撤回（v49）。
+            repo.reject_pending_state_change_by(resolved.session.as_str(), id, &approved_by)
                 .map_err(|e| AppError::Turn(format!("无法清除提议：{e}")))?;
             writeln!(out, "✓ 已批准状态提议 #{}", id).map_err(io_failed)?;
             continue;
@@ -4827,7 +4838,9 @@ where
                                 // nothing is a pass, not a change, and the
                                 // header would be reporting "last ran" as if
                                 // it were "last changed".
-                                record_world_settlement(&repo, &resolved.session);
+                                //  The settlement point itself is recorded by
+                                //  `apply_settlement`, with the settlement's
+                                //  own sources (v49).
                                 // Keep the director's rotation in sync with
                                 // any health changes the state LLM made.
                                 for (id, _, _, _) in &characters {
@@ -7561,7 +7574,9 @@ where
                             //  able to put the character somewhere, and a leaf
                             //  alone does not say where.
                             let path = format!("{}/{}/{}", action.realm, action.zone, action.scene);
-                            let queued = repo.add_pending_map_change(
+                            //  角色自己的请求，回复还没落库：记 `self`、暂无来源，回复落库后
+                            //  `attach_state_journal_orphans` 补上；这句回复被删时请求撤掉（v49）。
+                            let queued = repo.add_pending_map_change_by(
                                 resolved.session.as_str(),
                                 layer,
                                 "add",
@@ -7570,6 +7585,10 @@ where
                                 Some(action.reason.as_str()),
                                 "move",
                                 action.character.as_str(),
+                                &dio_store::StateSource::new(
+                                    dio_store::StateActor::SelfWrite,
+                                    Vec::<String>::new(),
+                                ),
                             );
                             match queued {
                                 Ok(id) => {
@@ -7818,7 +7837,9 @@ where
             // 跨角色状态提议落地为待审核项。提议本身不是状态变更，
             // 所以这里不 note_state_change —— 只有主人批准落地时才重置计数。
             for proposal in std::mem::take(&mut deferred_state_proposals) {
-                match repo.add_pending_state_change(
+                //  记下是哪一句提的（`source_turn` 列 + 流水来源）：这句回复被删，
+                //  提议从待审列表撤掉；批准落地后被删，那次写入撤回（v49）。
+                if let Err(e) = repo.add_pending_state_change_by(
                     resolved.session.as_str(),
                     proposal.target.as_str(),
                     proposal.field.as_str(),
@@ -7826,16 +7847,9 @@ where
                     &proposal.after,
                     &proposal.reason,
                     target_character.as_str(),
+                    &own_source,
                 ) {
-                    //  记下是哪一句提的：批准落地后，删掉这句回复会撤回那次写入。
-                    Ok(id) => {
-                        let _ = repo.set_pending_state_change_source(
-                            resolved.session.as_str(),
-                            id,
-                            character_turn_id.as_str(),
-                        );
-                    }
-                    Err(e) => eprintln!("⚠ 无法登记状态提议：{e}"),
+                    eprintln!("⚠ 无法登记状态提议：{e}");
                 }
             }
 
@@ -8551,7 +8565,7 @@ where
                                 .map_err(io_failed)?;
                         }
                         if applied > 0 {
-                            record_world_settlement(&repo, &resolved.session);
+                            //  结算点由 `apply_settlement` 记下（同来源，v49）。
                             for (id, _, _, _) in &characters {
                                 if let Ok(health) = kernel.health(id) {
                                     if dio_core::session::position::is_communicative(health) {
@@ -8963,7 +8977,7 @@ where
                                     // drain settles a round that was deferred
                                     // behind a lane outage, and that round
                                     // changed the world too.
-                                    record_world_settlement(&repo, &resolved.session);
+                                    //  结算点由 `apply_settlement` 记下（v49）。
                                     writeln!(out, "@note {WORLD_CHANGED_PREFIX}{applied} 项状态已更新（尾扫）")
                                         .map_err(io_failed)?;
                                 }
