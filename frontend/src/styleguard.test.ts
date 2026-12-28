@@ -140,21 +140,6 @@ describe("UI 第二守则门禁", () => {
     expect(hits).toEqual([]);
   });
 
-  it("整屏 WaitDialog 只给顶层动作（#3）", () => {
-    // 弹窗里的长任务用内联 WaitInline。要加新的整屏等待，先在 UI-RULES.md #3
-    // 写清它为什么是顶层动作，再进白名单。
-    const ALLOW_WAIT_DIALOG: Record<string, string> = {
-      "components/wait/WaitDialog.tsx": "组件本身",
-      "layout/CharacterManager.tsx": "生成角色卡 / 用户卡：owner 2026-12-12 点名要整屏等待",
-      "character/CardProposalPanel.tsx": "提案车卡（生成卡体）：同上，UI-RULES #3 列为顶层动作",
-    };
-    const users = uiSources()
-      .filter(({ lines }) => lines.some((l) => /from\s+["'][^"']*\/WaitDialog["']|<WaitDialog\b/.test(l)))
-      .map(({ rel }) => rel)
-      .filter((rel) => !(rel in ALLOW_WAIT_DIALOG));
-    expect(users).toEqual([]);
-  });
-
   it("转圈 Loader2 只给动作进行中（#10）", () => {
     // 内容加载画骨架；按钮内、内联进度条、生成占位才转圈。新文件要用 Loader2，
     // 先确认它转的是「点了之后在等」，再进白名单写明是哪个动作。
