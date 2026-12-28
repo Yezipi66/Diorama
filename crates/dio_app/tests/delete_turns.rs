@@ -311,3 +311,256 @@ fn regenerating_a_reply_retracts_what_it_changed() {
     dio_app::chat::regenerate_turn(&mut r, &ids[3]).expect("regenerate");
     assert_eq!(health(&r), HealthStatus::Normal);
 }
+
+// ---- 第二期：记忆、会话卡实例、卡片修订链（契约 §5.3 第 3 点） ----
+
+use dio_core::memory::{
+    ActiveMemoryHeadSource, CharacterMemoryRepository, CharacterMemoryScope, MemoryContent,
+    MemoryId, MemoryStatus, NewRevision, WriteAuthority,
+};
+use dio_core::transcript::TurnId;
+
+fn scope_a() -> CharacterMemoryScope {
+    CharacterMemoryScope::new(session(), CharacterId::new(CHAR_A))
+}
+
+/// 角色在 `turn` 这句回复里用【记】记下一件事（聊天循环在回复落库后这样提交）。
+fn note_by(r: &mut SqliteCharacterMemoryRepository, body: &str, turn: &str) -> MemoryId {
+    let write = dio_app::self_write::SelfWrite {
+        owner: CharacterId::new(CHAR_A),
+        body: body.to_string(),
+    };
+    let before: Vec<MemoryId> = r
+        .memories_for(&scope_a())
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    dio_app::self_write::commit_from(r, &session(), &write, 1, Some(turn)).expect("commit");
+    r.memories_for(&scope_a())
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .find(|id| !before.contains(id))
+        .expect("a new memory")
+}
+
+/// 后台记忆任务改写一条记忆，证据是这几句。
+fn rewrite_by(r: &mut SqliteCharacterMemoryRepository, id: &MemoryId, body: &str, turns: &[&str]) {
+    let rev = NewRevision::new(MemoryContent::new(body, 1), WriteAuthority::Lazy)
+        .with_evidence(turns.iter().map(|t| TurnId::new(*t)).collect());
+    r.add_revision(id, rev).expect("revision");
+}
+
+/// 主人在界面上改（`update_memory` 走的就是这条）。
+fn edit_by_owner(r: &mut SqliteCharacterMemoryRepository, id: &MemoryId, body: &str) {
+    r.add_revision(
+        id,
+        NewRevision::new(MemoryContent::new(body, 1), WriteAuthority::SlashCommand),
+    )
+    .expect("owner edit");
+}
+
+fn recalled(r: &SqliteCharacterMemoryRepository, id: &MemoryId) -> Option<String> {
+    r.active_memory_heads_for(&scope_a())
+        .unwrap()
+        .into_iter()
+        .find(|h| &h.memory == id)
+        .map(|h| h.content.body)
+}
+
+const M1: &str = "{{char_00000002:乙}}替{{char_00000001:甲}}挡下了一箭";
+const M2: &str = "{{char_00000002:乙}}替{{char_00000001:甲}}挡下了一箭，肩上留了疤";
+const M3: &str = "{{char_00000002:乙}}后来再没提起那一箭";
+
+#[test]
+fn a_memory_noted_in_a_deleted_reply_is_retracted() {
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let id = note_by(&mut r, M1, &ids[3]);
+    assert_eq!(recalled(&r, &id).as_deref(), Some(M1));
+    let report = delete_turns(&mut r, &[ids[3].clone()]).expect("delete");
+    assert!(report.state_restored);
+    assert_eq!(r.memory(&id).unwrap().status, MemoryStatus::SoftDeleted);
+    assert_eq!(recalled(&r, &id), None);
+}
+
+#[test]
+fn deleting_the_line_behind_a_memory_update_restores_the_previous_text() {
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let id = note_by(&mut r, M1, &ids[1]);
+    rewrite_by(&mut r, &id, M2, &[&ids[3]]);
+    delete_turns(&mut r, &[ids[3].clone()]).expect("delete");
+    assert_eq!(recalled(&r, &id).as_deref(), Some(M1));
+    let shown = r
+        .effective_revisions(&id)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .content
+        .body;
+    assert_eq!(shown, M1, "界面读到的也是上一版");
+}
+
+#[test]
+fn a_later_memory_write_from_another_line_survives() {
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let id = note_by(&mut r, M1, &ids[1]);
+    rewrite_by(&mut r, &id, M2, &[&ids[3]]);
+    delete_turns(&mut r, &[ids[1].clone()]).expect("delete");
+    assert_eq!(recalled(&r, &id).as_deref(), Some(M2));
+}
+
+#[test]
+fn memory_retraction_is_order_independent() {
+    let mut results = Vec::new();
+    for order in [[1usize, 3], [3, 1]] {
+        let (mut r, _dir) = repo();
+        let ids = two_rounds(&mut r);
+        let id = note_by(&mut r, M1, &ids[1]);
+        rewrite_by(&mut r, &id, M2, &[&ids[3]]);
+        let five = say(&mut r, CHAR_A, SourceType::CharacterMessage, "后来。");
+        rewrite_by(&mut r, &id, M3, &[&five]);
+        delete_turns(&mut r, &[ids[order[0]].clone()]).expect("first");
+        delete_turns(&mut r, &[ids[order[1]].clone()]).expect("second");
+        results.push((r.memory(&id).unwrap().status, recalled(&r, &id)));
+        delete_turns(&mut r, &[five]).expect("third");
+        results.push((r.memory(&id).unwrap().status, recalled(&r, &id)));
+    }
+    assert_eq!(results[0], (MemoryStatus::Active, Some(M3.to_string())));
+    assert_eq!(results[1], (MemoryStatus::SoftDeleted, None));
+    assert_eq!(results[0], results[2]);
+    assert_eq!(results[1], results[3]);
+}
+
+#[test]
+fn an_owner_memory_edit_blocks_the_retraction_and_is_never_retracted() {
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let id = note_by(&mut r, M1, &ids[3]);
+    edit_by_owner(&mut r, &id, M3);
+    let report = delete_turns(&mut r, &[ids[3].clone()]).expect("delete");
+    assert_eq!(report.retracted, 1, "只有健康那一项变了");
+    assert_eq!(r.memory(&id).unwrap().status, MemoryStatus::Active);
+    assert_eq!(recalled(&r, &id).as_deref(), Some(M3));
+}
+
+#[test]
+fn with_retraction_off_memories_stay() {
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let id = note_by(&mut r, M1, &ids[3]);
+    let off = RetractOnDelete {
+        enabled: false,
+        positions: true,
+    };
+    delete_turns_with(&mut r, &[ids[3].clone()], off).expect("delete");
+    assert_eq!(recalled(&r, &id).as_deref(), Some(M1));
+    assert!(r
+        .state_journal(&session())
+        .unwrap()
+        .iter()
+        .all(|e| !e.retracted));
+}
+
+#[test]
+fn a_background_write_with_several_sources_goes_when_any_one_is_deleted() {
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let id = note_by(&mut r, M1, &ids[0]);
+    rewrite_by(&mut r, &id, M2, &[&ids[1], &ids[3]]);
+    delete_turns(&mut r, &[ids[1].clone()]).expect("delete");
+    assert_eq!(recalled(&r, &id).as_deref(), Some(M1));
+}
+
+#[test]
+fn a_card_instance_saved_from_a_deleted_line_falls_back() {
+    use dio_core::session::CardInstance;
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let a = CharacterId::new(CHAR_A);
+    let base = dio_core::card_revision::CardRevision::baseline(a.clone(), card(), 1).card;
+    r.save_card_instance_by(
+        &session(),
+        &a,
+        &CardInstance::new(0, base.clone()),
+        &StateSource::system(),
+    )
+    .unwrap();
+    let mut changed = base.clone();
+    changed.core.core_personality = vec!["记仇".into()];
+    r.save_card_instance_by(
+        &session(),
+        &a,
+        &CardInstance::new(0, changed),
+        &StateSource::new(StateActor::Bg, [ids[1].as_str(), ids[3].as_str()]),
+    )
+    .unwrap();
+    let report = delete_turns(&mut r, &[ids[3].clone()]).expect("delete");
+    assert!(report.state_restored);
+    let now = r.load_card_instance(&session(), &a).unwrap().unwrap();
+    assert_eq!(now.card.core.core_personality, base.core.core_personality);
+}
+
+#[test]
+fn a_card_version_from_a_deleted_line_is_hidden() {
+    use dio_core::card_field::{card_content_hash, ClaimSource, FieldChangeClaim};
+    use dio_core::card_revision::{CardRevision, CardRevisionStore};
+    let (mut r, _dir) = repo();
+    let ids = two_rounds(&mut r);
+    let a = CharacterId::new(CHAR_A);
+    r.insert_card_revision(&CardRevision::baseline(a.clone(), card(), 1))
+        .unwrap();
+    let claim = FieldChangeClaim {
+        character: a.clone(),
+        field: "core.core_personality".into(),
+        before: "寡言".into(),
+        after: "记仇".into(),
+        reason: "他变了。".into(),
+        source_turn_ids: vec![ids[3].clone()],
+        base_card_version: card_content_hash(&card()),
+        source: ClaimSource::Llm,
+    };
+    r.apply_card_claim(&claim, 2).unwrap();
+    delete_turns(&mut r, &[ids[3].clone()]).expect("delete");
+    let history = r.load_card_revisions(&a).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        dio_app::card_apply::current_card_of(&r, &a, &card())
+            .core
+            .core_personality,
+        vec!["寡言".to_string()]
+    );
+}
+
+fn card() -> dio_core::character_card::CharacterCard {
+    use dio_core::character_card::{
+        AdaptiveInterface, CharacterCard, CharacterCore, CARD_SCHEMA_VERSION,
+    };
+    CharacterCard {
+        schema_version: CARD_SCHEMA_VERSION.to_string(),
+        character_id: CharacterId::new(CHAR_A),
+        core: CharacterCore {
+            name: "甲".to_string(),
+            species: "human".to_string(),
+            core_identity: "沉默的画师".to_string(),
+            core_personality: vec!["寡言".to_string()],
+            core_principles: vec!["不欠人情".to_string()],
+            role_anchors: vec!["画师".to_string()],
+            long_term_goals: Vec::new(),
+            gender: dio_core::character_card::Gender::Unspecified,
+            public_title: String::new(),
+            aliases: Vec::new(),
+        },
+        cold_start: None,
+        adaptive_interface: AdaptiveInterface {
+            dynamic_field_declarations: vec!["core.core_personality".to_string()],
+            default_relationship_state: Some("与所有人保持距离".to_string()),
+            default_emotional_state: None,
+            state_ownership: Default::default(),
+        },
+        extensions: Default::default(),
+    }
+}
