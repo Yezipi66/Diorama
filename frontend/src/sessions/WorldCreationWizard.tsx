@@ -477,7 +477,7 @@ export function WorldCreationWizard({
         <div className="space-y-5">
           <h2 className="font-serif text-base">为新世界命名</h2>
           <p className="text-xs text-muted-foreground">
-            名称只用于世界列表与切换世界。留空时由系统分配。
+            名称只用于世界列表与切换世界。
           </p>
           <div className="space-y-2 pt-3">
             <Label htmlFor="worldName">世界名称</Label>
@@ -506,7 +506,7 @@ export function WorldCreationWizard({
               ) : null}
               <p className="text-xs text-muted-foreground">
                 {draft.aiCast.length} 名角色（{pendingAiCast(draft).length} 名待生成），
-                {draft.scene.nodes.length} 个地点，{loreStatus(draft)}。点「下一步」逐步检查。
+                {draft.scene.nodes.length} 个地点，{loreStatus(draft)}。
               </p>
             </div>
           ) : null}

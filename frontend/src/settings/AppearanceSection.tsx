@@ -63,7 +63,7 @@ export function AppearanceSection() {
           ))}
         </div>
         <p className="text-caption text-muted-foreground">
-          浅色与深色共用同一套界面配色；选择跟随系统时由设备外观决定。改动立即生效。
+          浅色与深色共用同一套界面配色。
         </p>
       </div>
 

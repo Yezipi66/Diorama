@@ -211,8 +211,7 @@ export function ExpressionManagerModal({
           </div>
 
           <p className="mb-3 rounded-md bg-muted/50 px-3 py-2 text-caption text-muted-foreground">
-            未指定的情绪使用「平静」的图；「平静」也未指定时使用默认头像。情绪正文仍保留模型写出的补充文字，
-            只有冒号前的标准标签决定图片。一张都不配时与以前完全相同。
+            未指定的情绪使用「平静」的图；「平静」也未指定时使用默认头像。
           </p>
 
           {groups === null ? (

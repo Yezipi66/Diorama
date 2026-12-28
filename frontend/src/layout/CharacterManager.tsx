@@ -2867,7 +2867,6 @@ function InteriorSection({
       <div className="mt-[6px] flex items-center gap-2">
         <p className="cm-hint mt-0 flex-1">
           多项用「; 」分隔。保存后只改角色当前的状态，角色卡不变；要改角色卡，去「角色卡」标签。
-          {dirty ? "" : "改动任一项后才能保存。"}
         </p>
         <button
           onClick={() => void onSave({ personality, principles, long_term_goals: goals, role_anchors: anchors })}
