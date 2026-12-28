@@ -53,6 +53,8 @@
 
 use rusqlite::types::Value;
 use rusqlite::{params, OptionalExtension, Transaction};
+
+use super::journal_world::{self, LORE_KEY, T_LORE};
 use serde_json::{Map, Value as Json};
 
 /// 谁写的。
@@ -165,6 +167,9 @@ pub struct RetractReport {
     pub memories: usize,
     /// 会话卡实例或卡片修订链变了的角色（v48）。调用方据此把卡重新读进 kernel。
     pub cards: Vec<String>,
+    /// 重算后变了的世界数据（v49：结算点、时钟、幕、地图、待审提议、章节、设定集），
+    /// 每张表一项，按表名去重。调用方据此决定要不要刷新地图、提议列表等。
+    pub world: Vec<String>,
 }
 
 pub(super) const T_STATES: &str = "character_states";
@@ -418,7 +423,46 @@ pub(super) fn capture_relationship(
     })
 }
 
+/// 写入前读下一行世界数据（v49，见 `journal_world`）。世界时钟记字段
+/// `in_story_time`，其余按行记 [`ROW_FIELD`]。
+pub(super) fn capture_row(
+    tx: &Transaction<'_>,
+    session: &str,
+    table: &'static str,
+    row_key: &str,
+) -> rusqlite::Result<Captured> {
+    Ok(Captured {
+        table,
+        row_key: row_key.to_string(),
+        field: row_field_of(table),
+        state_field: None,
+        before: journal_world::read_row(tx, session, table, row_key)?,
+    })
+}
+
+/// 刚插入的一行（自增 id 写完才知道）：写入前不存在。
+pub(super) fn created_row(table: &'static str, row_key: &str) -> Captured {
+    Captured {
+        table,
+        row_key: row_key.to_string(),
+        field: row_field_of(table),
+        state_field: None,
+        before: None,
+    }
+}
+
+fn row_field_of(table: &str) -> &'static str {
+    if table == journal_world::T_CLOCK {
+        journal_world::CLOCK_FIELD
+    } else {
+        ROW_FIELD
+    }
+}
+
 fn current_of(tx: &Transaction<'_>, session: &str, c: &Captured) -> rusqlite::Result<Option<Json>> {
+    if journal_world::is_world_table(c.table) {
+        return journal_world::read_row(tx, session, c.table, &c.row_key);
+    }
     match c.state_field {
         Some(f) => read_state_field(tx, session, &c.row_key, f),
         None => match split_rel_key(&c.row_key) {
@@ -456,6 +500,92 @@ pub(super) fn commit(
     Ok(n)
 }
 
+/// 写闸（第三期）拒绝一次写入时错误信息里带的固定字样。
+///
+/// 被拒的写入整个事务回滚：数据行与流水都不落。错误穿过各写入方自己的错误类型
+/// （`StoreError`、`MemoryError`）时只剩文字，所以调用方按这段字样认它，见
+/// [`is_write_refused`]。
+pub const WRITE_REFUSED: &str = "write refused: a source turn was deleted";
+
+/// 写闸拒绝的写入：来源发言里有已删除的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteRefused {
+    /// 已删除的那几条来源发言。
+    pub turns: Vec<String>,
+}
+
+impl std::fmt::Display for WriteRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{WRITE_REFUSED} ({})", self.turns.join(", "))
+    }
+}
+
+impl std::error::Error for WriteRefused {}
+
+/// 一条错误信息是不是写闸拒绝（来源发言已删除，这次写入整个没落）。
+///
+/// 调用方据此把后台结果当作「已作废」：记一笔日志、任务标作废、不重试。
+pub fn is_write_refused(message: &str) -> bool {
+    message.contains(WRITE_REFUSED)
+}
+
+/// 标记「这句话没了」的 `superseded_by` 字面值（与 `dio_app::chat` 的
+/// `DELETED_MARKER` / `REGENERATED_MARKER` / `RETRACTED_MARKER` 一致）。
+const REMOVAL_MARKERS: [&str; 3] = ["deleted", "regenerated", "retracted"];
+
+/// 这些发言里已经删掉的（第三期写闸）。
+///
+/// 一条发言沿 `superseded_by` 往后找：走到当前行（空串）= 还在；走到删除 /
+/// 重生成 / 随整轮撤回的标记，或指向一行库里没有的发言 = 删了。手改留下的旧版本
+/// 指向新版本，新版本还在就算还在：那句话仍然说着，只是换了字。`turns` 里根本
+/// 没有的 id（章节键、幂等键、测试里的假 id）不算发言，不拦。
+pub(super) fn dead_turns(tx: &Transaction<'_>, turns: &[String]) -> rusqlite::Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut stmt = tx.prepare("SELECT superseded_by FROM turns WHERE id = ?1")?;
+    for turn in turns {
+        let mut at = turn.clone();
+        let mut dead = false;
+        for hop in 0..64 {
+            let next: Option<String> = stmt.query_row(params![at], |r| r.get(0)).optional()?;
+            match next {
+                None => {
+                    dead = hop > 0;
+                    break;
+                }
+                Some(s) if s.is_empty() => break,
+                Some(s) if REMOVAL_MARKERS.contains(&s.as_str()) => {
+                    dead = true;
+                    break;
+                }
+                Some(s) => at = s,
+            }
+        }
+        if dead && !out.contains(turn) {
+            out.push(turn.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// ⭐ 写闸（第三期）：来源发言里只要有一条已删除，整次写入拒绝。
+///
+/// 在每一次记账（[`append`]）里、与数据写入同一个事务里问：后台任务查过「没被
+/// 作废」之后、真正落地之前发言被删的那段空档，以及从来不查的写入方，都在这里
+/// 拦下。拒绝 = 返回带 [`WriteRefused`] 的错误，调用方的 `?` 让事务回滚，数据行
+/// 与流水一起不落。没有来源的写入（主人手改、种子）不受影响。
+fn gate(tx: &Transaction<'_>, source: &StateSource) -> rusqlite::Result<()> {
+    if source.turns.is_empty() {
+        return Ok(());
+    }
+    let dead = dead_turns(tx, &source.turns)?;
+    if dead.is_empty() {
+        return Ok(());
+    }
+    Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+        WriteRefused { turns: dead },
+    )))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append(
     tx: &Transaction<'_>,
@@ -467,6 +597,7 @@ fn append(
     after: Option<&Json>,
     source: &StateSource,
 ) -> rusqlite::Result<i64> {
+    gate(tx, source)?;
     tx.execute(
         "INSERT INTO state_journal \
          (session, actor, table_name, row_key, field, before_json, after_json, created_at) \
@@ -632,6 +763,56 @@ fn sync_card_versions(tx: &Transaction<'_>, character: &str) -> rusqlite::Result
     Ok(n)
 }
 
+/// 设定集版本链按流水重新标记藏起的版本（v49），与 [`sync_card_versions`] 同一个
+/// 做法：一个版本只被已撤回的流水写出时藏起，否则露出。头 = 露出的最大版本号。
+fn sync_lore_versions(tx: &Transaction<'_>, session: &str) -> rusqlite::Result<usize> {
+    let rows: Vec<(Option<String>, bool)> = {
+        let mut stmt = tx.prepare(
+            "SELECT after_json, retracted_at IS NOT NULL FROM state_journal \
+             WHERE session = ?1 AND table_name = ?2 AND row_key = ?3 ORDER BY id",
+        )?;
+        let it = stmt.query_map(params![session, T_LORE, LORE_KEY], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        it.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut live: Vec<i64> = Vec::new();
+    let mut dead: Vec<i64> = Vec::new();
+    for (after, retracted) in rows {
+        let Some(v) = after
+            .and_then(|a| serde_json::from_str::<Json>(&a).ok())
+            .and_then(|v| v.as_i64())
+        else {
+            continue;
+        };
+        if retracted {
+            dead.push(v);
+        } else {
+            live.push(v);
+        }
+    }
+    let now = now_ms();
+    let mut n = 0;
+    for v in &dead {
+        if live.contains(v) {
+            continue;
+        }
+        n += tx.execute(
+            "UPDATE lore_revisions SET retracted_at = ?3 \
+             WHERE session = ?1 AND version = ?2 AND retracted_at IS NULL",
+            params![session, v, now],
+        )?;
+    }
+    for v in &live {
+        n += tx.execute(
+            "UPDATE lore_revisions SET retracted_at = NULL \
+             WHERE session = ?1 AND version = ?2 AND retracted_at IS NOT NULL",
+            params![session, v],
+        )?;
+    }
+    Ok(n)
+}
+
 /// 把一个字段写成给定的值（`None` = 列默认值 / 删掉关系行）。
 fn apply_value(
     tx: &Transaction<'_>,
@@ -644,9 +825,12 @@ fn apply_value(
     if table == T_MEMORIES {
         return super::repo::apply_memory_value(tx, session, row_key, value);
     }
-    if table == T_CARD_REVS {
-        //  卡片修订不按值写回，按流水重新标记藏起的版本（见 `recompute_keys`）。
+    if table == T_CARD_REVS || table == T_LORE {
+        //  卡片修订 / 设定集版本不按值写回，按流水重新标记藏起的版本（见 `recompute_keys`）。
         return Ok(());
+    }
+    if journal_world::is_world_table(table) {
+        return journal_world::write_row(tx, session, table, row_key, value);
     }
     let now = now_ms().to_string();
     if table == T_RELS {
@@ -835,6 +1019,9 @@ fn recompute_value(
 }
 
 fn current_value(tx: &Transaction<'_>, session: &str, key: &Key) -> rusqlite::Result<Option<Json>> {
+    if journal_world::is_world_table(&key.0) {
+        return journal_world::read_row(tx, session, &key.0, &key.1);
+    }
     if key.0 == T_MEMORIES {
         return super::repo::read_memory_value(tx, &key.1);
     }
@@ -915,6 +1102,15 @@ fn recompute_keys(
             }
             continue;
         }
+        if key.0 == T_LORE {
+            if sync_lore_versions(tx, session)? > 0 {
+                report.changed_fields += 1;
+                if !report.world.contains(&key.0) {
+                    report.world.push(key.0.clone());
+                }
+            }
+            continue;
+        }
         let Some(want) = recompute_value(tx, session, key)? else {
             continue;
         };
@@ -930,6 +1126,9 @@ fn recompute_keys(
         report.changed_fields += 1;
         if key.0 == T_MEMORIES {
             report.memories += 1;
+        }
+        if journal_world::is_world_table(&key.0) && !report.world.contains(&key.0) {
+            report.world.push(key.0.clone());
         }
         if key.0 == T_STATES && key.2 == "card_instance" && !report.cards.contains(&key.1) {
             report.cards.push(key.1.clone());
@@ -1297,6 +1496,12 @@ impl super::SqliteCharacterMemoryRepository {
         turn: &str,
     ) -> Result<usize, super::StoreError> {
         self.journal_tx(|tx| attach_orphans(tx, session.as_str(), since, turn))
+    }
+
+    /// 这些发言里已经删掉的（写闸同一个判据，见 [`dead_turns`]）。后台任务落地前
+    /// 可以先问一句，省掉一次注定被拒的写入；真正的保证仍在写入事务里。
+    pub fn dead_source_turns(&self, turns: &[String]) -> Result<Vec<String>, super::StoreError> {
+        self.journal_tx(|tx| dead_turns(tx, turns))
     }
 
     /// 这一场的全部流水，按写入先后。

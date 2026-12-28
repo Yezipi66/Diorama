@@ -52,6 +52,10 @@ use super::StoreError;
 /// `48` = `card_revisions.retracted_at`: memories, card versions and the
 /// session card instance join the journal; a card version whose write was
 /// retracted is hidden rather than deleted. See [`apply_v48`].
+/// `49` = `lore_revisions.retracted_at`: world settlements, the world clock,
+/// acts, the map, pending proposals, chapters and the lorebook join the
+/// journal; a lorebook version whose write was retracted is hidden. See
+/// [`apply_v49`].
 /// `39` = the lorebook is **per session** — `lore_revisions` and
 /// `lore_entry_enabled` gain a `session` key, each world gets its own version
 /// chain and its own entry switches. See [`apply_v39`] for where the old
@@ -74,7 +78,7 @@ use super::StoreError;
 /// the picker is unrecognisable; the wall-clock timestamps exist because the
 /// transcript's `created_at` is in-world time and has never been recorded, so
 /// nothing in the library can currently answer "which story was I in last".
-pub const SCHEMA_VERSION: i64 = 48;
+pub const SCHEMA_VERSION: i64 = 49;
 
 /// Initial (v1) schema. Structured columns for identity/content/status (D6);
 /// nested collections and idempotency replay evidence held as canonical JSON.
@@ -1910,6 +1914,35 @@ fn v48_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> 
     Ok(n == 1)
 }
 
+/// v49 — 世界结算、世界时钟、幕、地图、待审提议、章节、设定集进流水账（契约 §5.12）。
+///
+/// 按行的世界数据撤回 = 按流水把行删掉 / 退回上一版 / 放回来，不需要新列。设定集
+/// 版本链与卡片修订链一样只追加、头 = 最大露出版本号，撤回一次写入要能把那一版藏起
+/// 又能恢复，所以加一列 `retracted_at`。迁移前的世界数据没有流水，删除旧发言不撤（§5.7）。
+fn apply_v49(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    if table_exists(tx, "lore_revisions")? && !column_exists(tx, "lore_revisions", "retracted_at")?
+    {
+        tx.execute(
+            "ALTER TABLE lore_revisions ADD COLUMN retracted_at INTEGER",
+            [],
+        )
+        .map_err(|e| StoreError::Migration(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// v49 快路径守卫：版本号已是 49，但 `lore_revisions.retracted_at` 不在时仍需补。
+fn v49_objects_present(conn: &rusqlite::Connection) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('lore_revisions') WHERE name = 'retracted_at'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    Ok(n == 1)
+}
+
 /// v44 — 章节（章 / 节 / 小节）、章节记忆来源、世界背景。见 `chapters.rs`。
 fn apply_v44(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(
@@ -2841,7 +2874,8 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
             && v42_objects_present(conn)?
             && v43_objects_present(conn)?
             && v47_objects_present(conn)?
-            && v48_objects_present(conn)? =>
+            && v48_objects_present(conn)?
+            && v49_objects_present(conn)? =>
         {
             Ok(())
         }
@@ -2966,6 +3000,7 @@ pub(super) fn ensure_schema(conn: &mut Connection) -> Result<(), StoreError> {
                     apply_v46(&tx)?;
                     apply_v47(&tx)?;
                     apply_v48(&tx)?;
+                    apply_v49(&tx)?;
                     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                         .map_err(|e| StoreError::Migration(e.to_string()))?;
                 }

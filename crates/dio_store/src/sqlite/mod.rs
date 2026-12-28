@@ -22,6 +22,7 @@ pub mod repo;
 mod role_world;
 mod schema;
 mod session_removal;
+mod journal_world;
 mod state_journal;
 mod state_snapshots;
 
@@ -78,7 +79,10 @@ pub use cast_removal::CastRemoval;
 pub use failure::{diagnose, FailureKind};
 pub use schema::SCHEMA_VERSION;
 pub use session_removal::SessionRemoval;
-pub use state_journal::{JournalEntry, RetractPolicy, RetractReport, StateActor, StateSource};
+pub use state_journal::{
+    is_write_refused, JournalEntry, RetractPolicy, RetractReport, StateActor, StateSource,
+    WriteRefused, WRITE_REFUSED,
+};
 pub use transcript::{HistoryPage, TurnVersion};
 pub use chapters::{Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
@@ -129,6 +133,11 @@ impl StoreError {
             kind: FailureKind::of(&e),
             detail: e.to_string(),
         }
+    }
+
+    /// 写闸拒绝了这次写入：来源发言里有已删除的，数据与流水都没落（契约 §5.12）。
+    pub fn is_write_refused(&self) -> bool {
+        state_journal::is_write_refused(&self.to_string())
     }
 
     /// The failure's category, when this error still knows it.
@@ -374,6 +383,26 @@ impl SqliteCharacterMemoryRepository {
         let out = f(&tx)?;
         tx.commit().map_err(sq)?;
         Ok(out)
+    }
+
+    /// 写世界数据的一行（或几行）并记账（v49，唯一写入口）：读下这些行 → 跑 `f`
+    /// → 按变化追加流水、挂来源。来源里有已删除的发言时写闸拒绝，整个事务回滚。
+    fn write_rows<T>(
+        &self,
+        session: &str,
+        rows: &[(&'static str, &str)],
+        source: &StateSource,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.write_tx(|tx| {
+            let mut captured = Vec::with_capacity(rows.len());
+            for (table, key) in rows {
+                captured.push(state_journal::capture_row(tx, session, *table, key).map_err(sq)?);
+            }
+            let out = f(tx)?;
+            state_journal::commit(tx, session, captured, source).map_err(sq)?;
+            Ok(out)
+        })
     }
 
     /// Record that a state change happened in this world: clear the quiet-round
@@ -1712,22 +1741,89 @@ impl SqliteCharacterMemoryRepository {
         turn_id: &str,
         at_ms: u64,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "INSERT INTO world_settlements (session, round_index, turn_id, at_ms) \
+        self.record_settlement_by(session, round_index, turn_id, at_ms, &StateSource::system())
+    }
+
+    /// [`Self::record_settlement`]，并按 `source` 记流水（v49）。结算点按行记账：
+    /// 这次结算的来源发言里有一条被删，这一行撤回（新建 → 删掉，更新 → 上一版）。
+    pub fn record_settlement_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        round_index: u32,
+        turn_id: &str,
+        at_ms: u64,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
+        let key = round_index.to_string();
+        self.write_rows(
+            session.as_str(),
+            &[(journal_world::T_SETTLEMENTS, &key)],
+            source,
+            |conn| {
+                conn.execute(
+                    "INSERT INTO world_settlements (session, round_index, turn_id, at_ms) \
              VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(session, round_index) DO UPDATE SET \
                turn_id = excluded.turn_id, \
                at_ms = excluded.at_ms",
-            params![
-                session.as_str(),
-                i64::from(round_index),
-                turn_id,
-                at_ms as i64,
-            ],
+                    params![
+                        session.as_str(),
+                        i64::from(round_index),
+                        turn_id,
+                        at_ms as i64,
+                    ],
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                Ok(())
+            },
         )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+    }
+
+    /// 拨世界时钟（v49）。单值字段：重算取最后一条未撤回流水的值。
+    ///
+    /// 现在没有任何发言来源的写入方（StateLLM 不给剧情内时间，见
+    /// [`Self::record_settlement`]）；入口先接好，以后有了照样记账、照样撤回。
+    pub fn set_world_clock_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        in_story_time: &str,
+        updated_at_turn: &str,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
+        let s = session.as_str();
+        self.write_rows(s, &[(journal_world::T_CLOCK, s)], source, |tx| {
+            tx.execute(
+                "INSERT INTO world_clock (session, in_story_time, updated_at_turn) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(session) DO UPDATE SET in_story_time = excluded.in_story_time, \
+                   updated_at_turn = excluded.updated_at_turn",
+                params![s, in_story_time, updated_at_turn],
+            )
+            .map_err(sq)?;
+            Ok(())
+        })
+    }
+
+    /// 记一幕（v49）：新建或改名第 `act_index` 幕，按行记账。现在没有发言来源的
+    /// 写入方（幕是叙事决定，见 [`Self::record_settlement`]）。
+    pub fn record_story_act_by(
+        &self,
+        session: &dio_core::session::SessionId,
+        act_index: u32,
+        title: &str,
+        started_at_turn: &str,
+        source: &StateSource,
+    ) -> Result<(), StoreError> {
+        let key = act_index.to_string();
+        self.write_rows(session.as_str(), &[(journal_world::T_ACTS, &key)], source, |tx| {
+            tx.execute(
+                "INSERT INTO story_acts (session, act_index, title, started_at_turn) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(session, act_index) DO UPDATE SET title = excluded.title, \
+                   started_at_turn = excluded.started_at_turn",
+                params![session.as_str(), i64::from(act_index), title, started_at_turn],
+            )
+            .map_err(sq)?;
+            Ok(())
+        })
     }
 
     /// ⭐ The most recent settlement for `session`, or `None` if none was recorded.
@@ -2909,7 +3005,8 @@ impl SqliteCharacterMemoryRepository {
         if path.split('/').count() != 4 || path.split('/').any(|s| s.trim().is_empty()) {
             return Err(StoreError::Sqlite("只有第四级地点（处）能设隔音".to_string()));
         }
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        //  主人在地图上拨的开关：记 `user`，删除对话不撤（v49）。
+        self.write_rows(session, &[(journal_world::T_ACOUSTICS, path)], &StateSource::user(), |conn| {
         conn.execute(
             "INSERT INTO place_acoustics (id, session, path, open_to_parent) VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(session, path) DO UPDATE SET open_to_parent = excluded.open_to_parent",
@@ -2917,6 +3014,7 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(())
+        })
     }
 
     /// 这个会话的地图是不是「完全为空」：一个有内容的存活节点都没有。
@@ -2977,7 +3075,32 @@ impl SqliteCharacterMemoryRepository {
         description: Option<&str>,
         source: &str,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        self.insert_map_state_by(
+            session,
+            layer,
+            id,
+            parent_id,
+            name,
+            description,
+            source,
+            &StateSource::system(),
+        )
+    }
+
+    /// [`Self::insert_map_state`]，并按 `by` 记流水（v49，地图节点按行记账）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_map_state_by(
+        &self,
+        session: &str,
+        layer: i64,
+        id: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        description: Option<&str>,
+        source: &str,
+        by: &StateSource,
+    ) -> Result<(), StoreError> {
+        self.write_rows(session, &[(journal_world::T_MAP, id)], by, |conn| {
         conn.execute(
             "INSERT INTO map_states (session, layer, id, parent_id, name, description, status, source, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, datetime('now'))
@@ -2986,6 +3109,7 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(())
+        })
     }
 
     /// 新建一个地图节点。与 [`insert_map_state`] 的区别：**冲突就报错**，
@@ -3001,7 +3125,8 @@ impl SqliteCharacterMemoryRepository {
         description: Option<&str>,
         source: &str,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        //  桌面端「新建地点」与 `/map add`：主人手画，记 `user`（v49）。
+        self.write_rows(session, &[(journal_world::T_MAP, id)], &StateSource::user(), |conn| {
         conn.execute(
             "INSERT INTO map_states (session, layer, id, parent_id, name, description, status, source, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, datetime('now'))",
@@ -3009,6 +3134,7 @@ impl SqliteCharacterMemoryRepository {
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
         Ok(())
+        })
     }
 
     /// 把一条名字路径写进地图：**缺哪层就建哪层**。
@@ -3082,13 +3208,19 @@ impl SqliteCharacterMemoryRepository {
     }
 
     pub fn seal_map_state(&self, session: &str, id: &str) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "UPDATE map_states SET status = 'sealed' WHERE session = ?1 AND id = ?2",
-            params![session, id],
+        self.write_rows(
+            session,
+            &[(journal_world::T_MAP, id)],
+            &StateSource::user(),
+            |conn| {
+                conn.execute(
+                    "UPDATE map_states SET status = 'sealed' WHERE session = ?1 AND id = ?2",
+                    params![session, id],
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                Ok(())
+            },
         )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
     }
 
     /// 改一个地图节点的名字，并把它在所有「按名字记位置」的地方一起改掉。
@@ -3158,11 +3290,15 @@ impl SqliteCharacterMemoryRepository {
                 "同一层已经有叫「{new_name}」的地方了"
             )));
         }
+        //  改名是主人手改：记 `user`（v49）。级联改写的位置、路径不另记账。
+        let captured =
+            state_journal::capture_row(&tx, session, journal_world::T_MAP, id).map_err(sq)?;
         tx.execute(
             "UPDATE map_states SET name = ?1 WHERE session = ?2 AND id = ?3",
             params![new_name, session, id],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        state_journal::commit(&tx, session, vec![captured], &StateSource::user()).map_err(sq)?;
 
         let mut rewritten = 0usize;
         match layer {
@@ -3539,7 +3675,36 @@ impl SqliteCharacterMemoryRepository {
         kind: &str,
         requested_by: &str,
     ) -> Result<i64, StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        self.add_pending_map_change_by(
+            session,
+            layer,
+            action,
+            parent_id,
+            name,
+            reason,
+            kind,
+            requested_by,
+            &StateSource::user(),
+        )
+    }
+
+    /// [`Self::add_pending_map_change`]，并按 `by` 记流水（v49）。角色的移动请求在
+    /// 回复落库前登记，记 `self`、暂无来源，回复落库后由聊天循环补上来源；这句回复
+    /// 被删时提议从待审列表撤掉。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_pending_map_change_by(
+        &self,
+        session: &str,
+        layer: i64,
+        action: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        reason: Option<&str>,
+        kind: &str,
+        requested_by: &str,
+        by: &StateSource,
+    ) -> Result<i64, StoreError> {
+        self.write_tx(|conn| {
         conn.execute(
             "INSERT INTO pending_map_changes (session, layer, action, parent_id, name, reason, kind, requested_by, proposed_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))",
@@ -3555,7 +3720,11 @@ impl SqliteCharacterMemoryRepository {
             ],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        let created = state_journal::created_row(journal_world::T_PENDING_MAP, &id.to_string());
+        state_journal::commit(conn, session, vec![created], by).map_err(sq)?;
+        Ok(id)
+        })
     }
 
     pub fn list_pending_map_changes(
@@ -3593,8 +3762,18 @@ impl SqliteCharacterMemoryRepository {
     pub fn approve_pending_change(&self, session: &str, id: i64) -> Result<(), StoreError> {
         let mut conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let tx = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+        //  获批：记 `approved`、没有来源（§5.10：地图提议获批不记出处，删除对话不撤）。
+        //  提议行的删除与新节点都是这次获批写下的。
+        let approved = StateSource::new(StateActor::Approved, Vec::<String>::new());
+        let id_key = id.to_string();
+        let new_node = format!("map_{:08}", id);
+        let mut captured =
+            vec![
+                state_journal::capture_row(&tx, session, journal_world::T_PENDING_MAP, &id_key)
+                    .map_err(sq)?,
+            ];
         let pending: Option<(i64, String, String, String)> = tx
             .query_row(
                 "SELECT layer, action, parent_id, name FROM pending_map_changes WHERE session = ?1 AND id = ?2",
@@ -3612,7 +3791,11 @@ impl SqliteCharacterMemoryRepository {
                 // `ON CONFLICT(session, id)` below turns that into a no-op
                 // rather than an error, but the (session, id) key makes the
                 // collision impossible in the first place.
-                let new_id = format!("map_{:08}", id);
+                let new_id = new_node.clone();
+                captured.push(
+                    state_journal::capture_row(&tx, session, journal_world::T_MAP, &new_id)
+                        .map_err(sq)?,
+                );
                 tx.execute(
                     "INSERT INTO map_states (session, layer, id, parent_id, name, status, source, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'active', 'state_llm', datetime('now'))
@@ -3626,19 +3809,28 @@ impl SqliteCharacterMemoryRepository {
                 params![session, id],
             )
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+            state_journal::commit(&tx, session, captured, &approved).map_err(sq)?;
             tx.commit().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         }
         Ok(())
     }
 
+    /// 驳回（或作废）一条待审地图提议：主人的决定，记 `user`（v49）。
     pub fn reject_pending_change(&self, session: &str, id: i64) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "DELETE FROM pending_map_changes WHERE session = ?1 AND id = ?2",
-            params![session, id],
+        let key = id.to_string();
+        self.write_rows(
+            session,
+            &[(journal_world::T_PENDING_MAP, &key)],
+            &StateSource::user(),
+            |conn| {
+                conn.execute(
+                    "DELETE FROM pending_map_changes WHERE session = ?1 AND id = ?2",
+                    params![session, id],
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                Ok(())
+            },
         )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
     }
 
     pub fn latest_pending_change(
@@ -3697,15 +3889,48 @@ impl SqliteCharacterMemoryRepository {
         reason: &str,
         proposed_by: &str,
     ) -> Result<i64, StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "INSERT INTO pending_state_changes \
-             (session, target_id, field, before_value, after_value, reason, proposed_by) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![session, target_id, field, before, after, reason, proposed_by],
+        self.add_pending_state_change_by(
+            session,
+            target_id,
+            field,
+            before,
+            after,
+            reason,
+            proposed_by,
+            &StateSource::new(StateActor::SelfWrite, Vec::<String>::new()),
         )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(conn.last_insert_rowid())
+    }
+
+    /// [`Self::add_pending_state_change`]，并按 `by` 记流水（v49）。`source_turn` 列
+    /// 取 `by` 的第一条来源（批准落地时那次写入以它为来源，§5.10）；提议所在的回复
+    /// 被删时，提议从待审列表撤掉。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_pending_state_change_by(
+        &self,
+        session: &str,
+        target_id: &str,
+        field: &str,
+        before: &str,
+        after: &str,
+        reason: &str,
+        proposed_by: &str,
+        by: &StateSource,
+    ) -> Result<i64, StoreError> {
+        let source_turn = by.turns.first().cloned().unwrap_or_default();
+        self.write_tx(|conn| {
+            conn.execute(
+                "INSERT INTO pending_state_changes \
+                 (session, target_id, field, before_value, after_value, reason, proposed_by, source_turn) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![session, target_id, field, before, after, reason, proposed_by, source_turn],
+            )
+            .map_err(sq)?;
+            let id = conn.last_insert_rowid();
+            let created =
+                state_journal::created_row(journal_world::T_PENDING_STATE, &id.to_string());
+            state_journal::commit(conn, session, vec![created], by).map_err(sq)?;
+            Ok(id)
+        })
     }
 
     /// All state proposals in a world, newest first.
@@ -3751,27 +3976,51 @@ impl SqliteCharacterMemoryRepository {
         id: i64,
         source_turn: &str,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
+        //  补来源是角色自己那次提议的一部分：记 `self`，来源就是这句回复（v49）。
+        let key = id.to_string();
+        let by = StateSource::new(StateActor::SelfWrite, [source_turn]);
+        self.write_rows(
+            session,
+            &[(journal_world::T_PENDING_STATE, &key)],
+            &by,
+            |conn| {
+                conn.execute(
             "UPDATE pending_state_changes SET source_turn = ?3 WHERE session = ?1 AND id = ?2",
             params![session, id, source_turn],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+                Ok(())
+            },
+        )
     }
 
-    pub fn reject_pending_state_change(
+    /// 驳回 / 撤下一条待审状态提议：主人的决定，记 `user`（v49）。
+    pub fn reject_pending_state_change(&self, session: &str, id: i64) -> Result<(), StoreError> {
+        self.reject_pending_state_change_by(session, id, &StateSource::user())
+    }
+
+    /// [`Self::reject_pending_state_change`]，按 `by` 记流水。批准落地后清掉提议用
+    /// `approved` + 提议所在的回复：与落地那次写入同来源，删掉那句回复两者一起撤回。
+    pub fn reject_pending_state_change_by(
         &self,
         session: &str,
         id: i64,
+        by: &StateSource,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
-            "DELETE FROM pending_state_changes WHERE session = ?1 AND id = ?2",
-            params![session, id],
+        let key = id.to_string();
+        self.write_rows(
+            session,
+            &[(journal_world::T_PENDING_STATE, &key)],
+            by,
+            |conn| {
+                conn.execute(
+                    "DELETE FROM pending_state_changes WHERE session = ?1 AND id = ?2",
+                    params![session, id],
+                )
+                .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+                Ok(())
+            },
         )
-        .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
     }
 
     /// Replace the proposed after-value (the "编辑" branch of approval).
@@ -3781,13 +4030,20 @@ impl SqliteCharacterMemoryRepository {
         id: i64,
         after: &str,
     ) -> Result<(), StoreError> {
-        let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        conn.execute(
+        let key = id.to_string();
+        self.write_rows(
+            session,
+            &[(journal_world::T_PENDING_STATE, &key)],
+            &StateSource::user(),
+            |conn| {
+                conn.execute(
             "UPDATE pending_state_changes SET after_value = ?3 WHERE session = ?1 AND id = ?2",
             params![session, id, after],
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))?;
-        Ok(())
+                Ok(())
+            },
+        )
     }
 }
 
@@ -4095,11 +4351,14 @@ fn rename_map_child(
             "地图上同一层已经有叫「{new}」的地方了"
         )));
     }
+    let captured =
+        state_journal::capture_row(tx, session, journal_world::T_MAP, &id).map_err(sq)?;
     tx.execute(
         "UPDATE map_states SET name = ?1 WHERE session = ?2 AND id = ?3",
         params![new, session, id],
     )
     .map_err(|e| StoreError::Sqlite(e.to_string()))?;
+    state_journal::commit(tx, session, vec![captured], &StateSource::user()).map_err(sq)?;
     Ok(1)
 }
 

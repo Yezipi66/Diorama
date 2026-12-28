@@ -91,3 +91,4 @@ pub use sqlite::{
     ChapterMemoryMode, FailureKind, HistoryPage, JournalEntry, RetractPolicy, RetractReport,
     SqliteCharacterMemoryRepository, StateActor, StateSource, StoreError, SCHEMA_VERSION,
 };
+pub use sqlite::{is_write_refused, WriteRefused, WRITE_REFUSED};
