@@ -50,9 +50,16 @@ pub fn segments(line: &str) -> Vec<Segment> {
         let c = chars[i];
         if let Some(close) = closing_bracket(c) {
             flush(&mut runs, &cue, &mut spoken);
-            let end = chars[i + 1..].iter().position(|&x| x == close).map(|p| i + 1 + p);
+            let end = chars[i + 1..]
+                .iter()
+                .position(|&x| x == close)
+                .map(|p| i + 1 + p);
             let inner_end = end.unwrap_or(chars.len());
-            cue = chars[i + 1..inner_end].iter().collect::<String>().trim().to_owned();
+            cue = chars[i + 1..inner_end]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_owned();
             i = end.map_or(chars.len(), |e| e + 1);
             continue;
         }
@@ -86,7 +93,10 @@ pub fn segments(line: &str) -> Vec<Segment> {
                 {
                     last.text.push_str(&sentence);
                 }
-                _ => out.push(Segment { text: sentence, cue: cue.clone() }),
+                _ => out.push(Segment {
+                    text: sentence,
+                    cue: cue.clone(),
+                }),
             }
         }
     }
@@ -104,7 +114,11 @@ fn closing_bracket(c: char) -> Option<char> {
 /// 行内强调：短，且不带句读。一段带标点的星号是描写，不是强调。
 fn is_emphasis(inner: &str) -> bool {
     let n = inner.chars().count();
-    n > 0 && n <= 6 && !inner.chars().any(|c| is_sentence_end(c) || "，,、；;：:".contains(c))
+    n > 0
+        && n <= 6
+        && !inner
+            .chars()
+            .any(|c| is_sentence_end(c) || "，,、；;：:".contains(c))
 }
 
 fn flush(runs: &mut Vec<(String, String)>, cue: &str, spoken: &mut String) {
@@ -130,7 +144,9 @@ fn sentences(text: &str) -> Vec<String> {
         cur.push(c);
         if is_sentence_end(c) {
             // 连着的结束符（「？！」「……」「。」」）跟在同一句后面。
-            while i + 1 < chars.len() && (is_sentence_end(chars[i + 1]) || "」』”’\"'".contains(chars[i + 1])) {
+            while i + 1 < chars.len()
+                && (is_sentence_end(chars[i + 1]) || "」』”’\"'".contains(chars[i + 1]))
+            {
                 i += 1;
                 cur.push(chars[i]);
             }
@@ -182,7 +198,10 @@ mod tests {
     use super::*;
 
     fn texts(line: &str) -> Vec<(String, String)> {
-        segments(line).into_iter().map(|s| (s.text, s.cue)).collect()
+        segments(line)
+            .into_iter()
+            .map(|s| (s.text, s.cue))
+            .collect()
     }
 
     #[test]

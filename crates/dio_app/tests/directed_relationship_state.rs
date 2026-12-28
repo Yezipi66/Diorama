@@ -179,7 +179,7 @@ impl Fixture {
             card_request_available: &false,
 
             player: None,
-    }
+        }
     }
 
     /// Persist every relationship the owner currently holds, the way `chat.rs`

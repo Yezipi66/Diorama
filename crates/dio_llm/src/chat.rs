@@ -624,11 +624,7 @@ impl<'a> ChatRequest<'a> {
         //
         // 找不到 user 消息时**不挂**而不是挂到 system：图片挂错角色比丢掉更糟，
         // 那会让模型以为某个角色看见了图。
-        if let Some(last_user) = messages
-            .iter_mut()
-            .rev()
-            .find(|m| m.role == ChatRole::User)
-        {
+        if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == ChatRole::User) {
             last_user.images = self.images.clone();
         }
         messages
@@ -645,8 +641,11 @@ impl<'a> ChatRequest<'a> {
         if self.images_by_user.is_empty() {
             return messages;
         }
-        let mut seen = 0usize;
-        for message in messages.iter_mut().filter(|m| m.role == ChatRole::User) {
+        for (seen, message) in messages
+            .iter_mut()
+            .filter(|m| m.role == ChatRole::User)
+            .enumerate()
+        {
             for (index, images) in &self.images_by_user {
                 if *index == seen && !images.is_empty() {
                     // 同一序号只应出现一次；多条声明取第一条，后面的丢掉。
@@ -655,7 +654,6 @@ impl<'a> ChatRequest<'a> {
                     }
                 }
             }
-            seen += 1;
         }
         messages
     }
@@ -867,7 +865,10 @@ mod tests {
             .with_images(vec![ImagePart::new("image/png", "AAAA")])
             .messages();
 
-        let user = messages.iter().find(|m| m.role == ChatRole::User).expect("user");
+        let user = messages
+            .iter()
+            .find(|m| m.role == ChatRole::User)
+            .expect("user");
         assert_eq!(user.images.len(), 1, "图属于玩家那一句");
         for message in messages.iter().filter(|m| m.role != ChatRole::User) {
             assert!(message.images.is_empty(), "别的角色不该凭空看到图");
@@ -920,7 +921,10 @@ mod tests {
             .with_images_by_user(vec![(0, vec![ImagePart::new("image/png", "AAAA")])])
             .messages_with_history_images();
 
-        let users: Vec<_> = messages.iter().filter(|m| m.role == ChatRole::User).collect();
+        let users: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role == ChatRole::User)
+            .collect();
         assert_eq!(users.len(), 2);
         assert_eq!(users[0].images.len(), 1, "图属于第一句");
         assert!(users[1].images.is_empty(), "第二句不该凭空有图");
@@ -951,7 +955,10 @@ mod tests {
                 (0, vec![ImagePart::new("image/png", "SECOND")]),
             ])
             .messages_with_history_images();
-        let user = messages.iter().find(|m| m.role == ChatRole::User).expect("user");
+        let user = messages
+            .iter()
+            .find(|m| m.role == ChatRole::User)
+            .expect("user");
         assert_eq!(user.images[0].data_base64, "FIRST");
     }
 
@@ -1097,7 +1104,10 @@ mod tests {
         assert_eq!(messages[3].role, ChatRole::User);
         assert_eq!(messages[3].content, "user words");
         // to_messages itself keeps the Composer's order.
-        assert_eq!(to_messages(&input).last().map(|m| m.role), Some(ChatRole::System));
+        assert_eq!(
+            to_messages(&input).last().map(|m| m.role),
+            Some(ChatRole::System)
+        );
     }
 
     #[test]
@@ -1124,7 +1134,10 @@ mod tests {
             ChatMessage::new(ChatRole::Assistant, "a", None),
             ChatMessage::new(ChatRole::System, "s", None),
         ];
-        assert_eq!(hoist_trailing_system(ends_on_assistant.clone()), ends_on_assistant);
+        assert_eq!(
+            hoist_trailing_system(ends_on_assistant.clone()),
+            ends_on_assistant
+        );
     }
 
     #[test]

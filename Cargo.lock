@@ -460,7 +460,6 @@ version = "0.1.0"
 dependencies = [
  "dio_bg_queue",
  "dio_core",
- "dio_llm",
  "env_logger",
  "log",
  "serde_json",
@@ -480,6 +479,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dio_ffi"
+version = "0.1.0"
+dependencies = [
+ "dio_app",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 #
 # 四个检查 job 互不依赖、并行跑；最后的 report job 把各块的红汇总，覆盖写进
 # issue #38 的正文 —— Hark 的连接器读不到 Actions 日志，只读得到 issue 正文。
-# 只跑测试、类型检查和包内容闸门的自检；clippy 等这几块先全绿了再加，免得一次堆出一屏红。
+# 只跑测试、类型检查和包内容闸门的自检；fmt 与 clippy 在 lint.yml（push 到 dev、PR、发版都跑）。
 #
 # **它拦不住合并** —— 仓库是私有的、账号在免费计划上，branch protection 和
 # rulesets 都是 Pro 功能（GitHub 返回 403："Upgrade to GitHub Pro or make this

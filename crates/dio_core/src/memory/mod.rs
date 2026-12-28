@@ -71,6 +71,7 @@ pub use ids::{
     RecorderBatchId, RevisionId, SequentialMemoryIds,
 };
 pub use notification::{ForceWriteResult, MemoryNotification, PromoteResult};
+pub use privacy::{has_inner_voice, inner_voice_parts, strip_inner_voice, PrivacyRow, TurnPrivacy};
 pub use proposal::{
     GateDecision, GateOutcome, NewProposal, ProposalRecord, ProposalStatus, RejectionReason,
 };
@@ -83,6 +84,5 @@ pub use revision::{LogicalSeq, NewRevision, Revision, RevisionLabel};
 pub use scope::CharacterMemoryScope;
 pub use source::{CompletedTurnTrigger, KnowledgeVisibility, SourceRef};
 pub use subject::{SubjectRef, SubjectRefError};
-pub use privacy::{has_inner_voice, inner_voice_parts, strip_inner_voice, PrivacyRow, TurnPrivacy};
 pub use visibility::{judge_turns, visible_turns, SceneTrail, Verdict};
 pub use write::ForceWrite;

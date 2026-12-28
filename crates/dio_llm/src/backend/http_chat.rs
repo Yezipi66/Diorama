@@ -71,7 +71,10 @@
 //! error string.
 
 use std::fmt;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -120,19 +123,23 @@ impl ThinkingPolicy {
     }
 }
 
+/// Per-lane request shaping. Unset sampling fields are omitted on the wire.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChatRequestOptions {
+    /// `temperature`; `None` is omitted.
+    pub temperature: Option<f32>,
+    /// `top_p`; `None` is omitted.
+    pub top_p: Option<f32>,
+    /// Reply token cap; `None` is omitted.
+    pub max_tokens: Option<u32>,
+    /// Whether to request an SSE stream.
+    pub streaming: bool,
+}
+
 /// Caller-supplied configuration.
 ///
 /// Mirrors [`super::http::HttpWriteConfig`] field for field, minus the prompt
 /// knobs it has no business owning, plus [`ThinkingPolicy`].
-/// Per-lane request shaping. Unset sampling fields are omitted on the wire.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ChatRequestOptions {
-    pub temperature: Option<f32>,
-    pub top_p: Option<f32>,
-    pub max_tokens: Option<u32>,
-    pub streaming: bool,
-}
-
 #[derive(Clone)]
 pub struct HttpChatConfig {
     /// Full chat-completions URL, e.g. `http://127.0.0.1:11434/v1/chat/completions`.
@@ -401,7 +408,9 @@ impl HttpChatModel {
     /// error the user has to configure their way out of.
     /// True after a provider explicitly refuses streaming for this model.
     #[must_use]
-    pub fn streaming_unsupported(&self) -> bool { self.streaming_unsupported.load(Ordering::Relaxed) }
+    pub fn streaming_unsupported(&self) -> bool {
+        self.streaming_unsupported.load(Ordering::Relaxed)
+    }
 
     /// Additive streaming method. `reply` always sends `stream:false`; only
     /// this path asks for SSE. A provider that refuses streaming is remembered
@@ -467,7 +476,9 @@ impl HttpChatModel {
                         if now >= deadline {
                             break;
                         }
-                        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(100)));
+                        std::thread::sleep(
+                            (deadline - now).min(std::time::Duration::from_millis(100)),
+                        );
                     }
                     attempt += 1;
                 }
@@ -476,6 +487,7 @@ impl HttpChatModel {
     }
 
     #[must_use]
+    /// The request body this backend would send, exposed for tests.
     pub fn payload_for_test(&self, request: &ChatRequest<'_>, with_tools: bool) -> Value {
         self.payload(request, with_tools, self.config.streaming)
     }
@@ -543,7 +555,10 @@ impl HttpChatModel {
         cancel: &AtomicBool,
     ) -> Result<ChatReply, ChatFault> {
         let body = self.payload(request, with_tools, true);
-        let mut req = self.client.post(&self.config.endpoint).json(&body)
+        let mut req = self
+            .client
+            .post(&self.config.endpoint)
+            .json(&body)
             .header(reqwest::header::ACCEPT, "text/event-stream");
         if let Some(key) = &self.config.api_key {
             req = req.bearer_auth(key.expose());
@@ -551,10 +566,15 @@ impl HttpChatModel {
         let mut send = Box::pin(req.send());
         let mut response = loop {
             match tokio::time::timeout(Duration::from_millis(50), &mut send).await {
-                Ok(result) => break result.map_err(|e| ChatModelError::Transport(sanitize(&e.to_string())))?,
-                Err(_) => if cancel.load(Ordering::Relaxed) {
-                    return Err(ChatModelError::Cancelled.into());
-                },
+                Ok(result) => {
+                    break result
+                        .map_err(|e| ChatModelError::Transport(sanitize(&e.to_string())))?
+                }
+                Err(_) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(ChatModelError::Cancelled.into());
+                    }
+                }
             }
         };
         let status = response.status();
@@ -564,16 +584,25 @@ impl HttpChatModel {
                     status: Some(status.as_u16()),
                     message: format!("HTTP {}", status.as_u16()),
                 },
-                retry_after: parse_retry_after(response.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok())),
+                retry_after: parse_retry_after(
+                    response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                ),
             });
         }
-        let is_sse = response.headers().get(reqwest::header::CONTENT_TYPE)
+        let is_sse = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
         if !is_sse {
             // Some gateways ignore `stream` and return one JSON body; that is
             // a complete reply, not a protocol failure.
-            let value: Value = response.json().await
+            let value: Value = response
+                .json()
+                .await
                 .map_err(|e| ChatModelError::MalformedReply(sanitize(&e.to_string())))?;
             self.record_usage(false, crate::usage::parse_usage(&value));
             return Ok(extract_message(&value, with_tools)?);
@@ -581,11 +610,15 @@ impl HttpChatModel {
         let mut pending: Vec<u8> = Vec::new();
         let mut acc = StreamAccumulator::default();
         loop {
-            if cancel.load(Ordering::Relaxed) { return Err(ChatModelError::Cancelled.into()); }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ChatModelError::Cancelled.into());
+            }
             match tokio::time::timeout(Duration::from_millis(50), response.chunk()).await {
                 Ok(Ok(Some(chunk))) => {
                     pending.extend_from_slice(&chunk);
-                    if drain_sse_events(&mut pending, &mut acc, on_delta)? { break; }
+                    if drain_sse_events(&mut pending, &mut acc, on_delta)? {
+                        break;
+                    }
                 }
                 Ok(Ok(None)) => {
                     if !pending.is_empty() {
@@ -593,27 +626,41 @@ impl HttpChatModel {
                     }
                     break;
                 }
-                Ok(Err(e)) => return Err(ChatModelError::Transport(sanitize(&e.to_string())).into()),
+                Ok(Err(e)) => {
+                    return Err(ChatModelError::Transport(sanitize(&e.to_string())).into())
+                }
                 Err(_) => continue,
             }
         }
         self.record_usage(true, acc.usage);
         let mut tool_calls = Vec::new();
         for (id, name, arguments) in acc.calls.into_values() {
-            if id.is_empty() || name.is_empty() { continue; }
-            let args = serde_json::from_str::<Value>(&arguments).ok()
-                .and_then(|v| v.as_object().cloned()).unwrap_or_default();
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let args = serde_json::from_str::<Value>(&arguments)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
             tool_calls.push(ToolCallRequest::new(id, name, args));
         }
         if acc.text.trim().is_empty() && tool_calls.is_empty() {
             return Err(ChatModelError::EmptyReply.into());
         }
-        Ok(ChatReply { text: acc.text, tool_calls })
+        Ok(ChatReply {
+            text: acc.text,
+            tool_calls,
+        })
     }
 
     /// Append this call's usage to the optional usage log (`crate::usage`).
     fn record_usage(&self, streamed: bool, usage: Option<crate::usage::Usage>) {
-        crate::usage::record(self.config.lane.as_deref(), &self.config.model, streamed, usage);
+        crate::usage::record(
+            self.config.lane.as_deref(),
+            &self.config.model,
+            streamed,
+            usage,
+        );
     }
 
     /// Call with raw system/user strings (used by write backend).
@@ -808,8 +855,13 @@ fn extract_reply(value: &Value) -> Result<String, ChatModelError> {
         ));
     }
 
-    if message.get("content").is_some_and(|content| !content.is_string() && !content.is_null()) {
-        return Err(ChatModelError::MalformedReply("reply content was not a string".to_owned()));
+    if message
+        .get("content")
+        .is_some_and(|content| !content.is_string() && !content.is_null())
+    {
+        return Err(ChatModelError::MalformedReply(
+            "reply content was not a string".to_owned(),
+        ));
     }
     // 优先读取标准 `content` 字段（OpenAI 标准端点的正常路径）。
     if let Some(Value::String(s)) = message.get("content") {
@@ -860,20 +912,28 @@ fn process_sse_block(
             data.push(rest.strip_prefix(' ').unwrap_or(rest));
         }
     }
-    if data.is_empty() { return Ok(false); }
+    if data.is_empty() {
+        return Ok(false);
+    }
     let payload = data.join("\n");
-    if payload.trim() == "[DONE]" { return Ok(true); }
+    if payload.trim() == "[DONE]" {
+        return Ok(true);
+    }
     let value: Value = serde_json::from_str(&payload)
         .map_err(|e| ChatModelError::MalformedReply(format!("invalid SSE JSON: {e}")))?;
     if value.get("error").is_some() && value.pointer("/choices/0").is_none() {
-        return Err(ChatModelError::MalformedReply("SSE error event".to_string()));
+        return Err(ChatModelError::MalformedReply(
+            "SSE error event".to_string(),
+        ));
     }
     if let Some(usage) = crate::usage::parse_usage(&value) {
         acc.usage = Some(usage);
     }
     let choice = &value["choices"][0];
     let delta = choice.get("delta").or_else(|| choice.get("message"));
-    let content = delta.and_then(|v| v.get("content")).and_then(Value::as_str)
+    let content = delta
+        .and_then(|v| v.get("content"))
+        .and_then(Value::as_str)
         .or_else(|| choice.get("text").and_then(Value::as_str));
     if let Some(text) = content {
         if !text.is_empty() {
@@ -881,18 +941,26 @@ fn process_sse_block(
             on_delta(text);
         }
     }
-    if let Some(items) = delta.and_then(|v| v.get("tool_calls")).and_then(Value::as_array) {
+    if let Some(items) = delta
+        .and_then(|v| v.get("tool_calls"))
+        .and_then(Value::as_array)
+    {
         for item in items {
             let index = item.get("index").and_then(Value::as_u64).unwrap_or(0);
             let entry = acc.calls.entry(index).or_default();
             if let Some(id) = item.get("id").and_then(Value::as_str) {
-                if !id.is_empty() { entry.0 = id.to_string(); }
+                if !id.is_empty() {
+                    entry.0 = id.to_string();
+                }
             }
             if let Some(function) = item.get("function") {
                 if let Some(name) = function.get("name").and_then(Value::as_str) {
                     if !name.is_empty() && entry.1 != name {
-                        if entry.1.is_empty() { entry.1 = name.to_string(); }
-                        else { entry.1.push_str(name); }
+                        if entry.1.is_empty() {
+                            entry.1 = name.to_string();
+                        } else {
+                            entry.1.push_str(name);
+                        }
                     }
                 }
                 if let Some(args) = function.get("arguments").and_then(Value::as_str) {
@@ -910,12 +978,22 @@ fn drain_sse_events(
     on_delta: &dyn Fn(&str),
 ) -> Result<bool, ChatModelError> {
     loop {
-        let sep = pending.windows(4).position(|w| w == b"\r\n\r\n").map(|p| (p, 4))
-            .or_else(|| pending.windows(2).position(|w| w == b"\n\n").map(|p| (p, 2)));
+        let sep = pending
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| (p, 4))
+            .or_else(|| {
+                pending
+                    .windows(2)
+                    .position(|w| w == b"\n\n")
+                    .map(|p| (p, 2))
+            });
         let Some((pos, len)) = sep else { break };
         let event: Vec<u8> = pending[..pos].to_vec();
         pending.drain(..pos + len);
-        if process_sse_block(&event, acc, on_delta)? { return Ok(true); }
+        if process_sse_block(&event, acc, on_delta)? {
+            return Ok(true);
+        }
     }
     Ok(false)
 }
@@ -1004,7 +1082,7 @@ impl ChatModel for HttpChatModel {
                         delay,
                     });
                     std::thread::sleep(delay);
-                              attempt += 1;
+                    attempt += 1;
                 }
             }
         }
@@ -1175,7 +1253,11 @@ mod tests {
             segments: vec![seg(CURRENT_USER_INPUT_LABEL, "看看这张船票")],
         };
         let body = a_model().payload(&ChatRequest::new(&input), true, false);
-        assert_eq!(body["messages"][0]["content"], json!("看看这张船票"), "{body}");
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!("看看这张船票"),
+            "{body}"
+        );
     }
 
     #[test]
@@ -1196,10 +1278,7 @@ mod tests {
             "max_tokens",
             "max_completion_tokens",
         ] {
-            assert!(
-                !obj.contains_key(optional),
-                "{optional} leaked into {body}"
-            );
+            assert!(!obj.contains_key(optional), "{optional} leaked into {body}");
         }
     }
 
@@ -1216,8 +1295,14 @@ mod tests {
         let body = model.payload(&ChatRequest::new(&input), true, false);
 
         // f32 精度：JSON 序列化后是 0.699999988079071 而非 0.7，用近似比较
-        assert!((body["temperature"].as_f64().unwrap() - 0.7).abs() < 0.001, "{body}");
-        assert!((body["top_p"].as_f64().unwrap() - 0.9).abs() < 0.001, "{body}");
+        assert!(
+            (body["temperature"].as_f64().unwrap() - 0.7).abs() < 0.001,
+            "{body}"
+        );
+        assert!(
+            (body["top_p"].as_f64().unwrap() - 0.9).abs() < 0.001,
+            "{body}"
+        );
         assert_eq!(body["max_tokens"], json!(2048), "{body}");
     }
 
@@ -1737,7 +1822,11 @@ mod tests {
         // 故意按字节而不是字符切开，验证多字节 UTF-8 跨网络块不乱码。
         for chunk in bytes.chunks(3) {
             pending.extend_from_slice(chunk);
-            if drain_sse_events(&mut pending, &mut acc, &|d| deltas.borrow_mut().push(d.to_string())).unwrap() {
+            if drain_sse_events(&mut pending, &mut acc, &|d| {
+                deltas.borrow_mut().push(d.to_string())
+            })
+            .unwrap()
+            {
                 done = true;
                 break;
             }
@@ -1755,7 +1844,7 @@ mod tests {
         let mut acc = StreamAccumulator::default();
         assert!(process_sse_block(b"data: not-json", &mut acc, &|_| {}).is_err());
         assert!(process_sse_block(b"data: {\"error\":{}}", &mut acc, &|_| {}).is_err());
-        assert!(process_sse_block(b"event: ping", &mut acc, &|_| {}).unwrap() == false);
+        assert!(!process_sse_block(b"event: ping", &mut acc, &|_| {}).unwrap());
     }
 
     #[test]
@@ -1786,19 +1875,29 @@ mod tests {
             }
         }
         let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
-        let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
         while buf.len() < head_end + length {
             let n = stream.read(&mut tmp).unwrap();
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             buf.extend_from_slice(&tmp[..n]);
         }
         let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
-        assert!(body.contains("\"model\""), "request body should be JSON: {body}");
+        assert!(
+            body.contains("\"model\""),
+            "request body should be JSON: {body}"
+        );
     }
 
     fn spawn_server<F>(handler: F) -> (String, std::thread::JoinHandle<()>)
-    where F: FnOnce(std::net::TcpStream) + Send + 'static {
-        use std::io::Write;
+    where
+        F: FnOnce(std::net::TcpStream) + Send + 'static,
+    {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
@@ -1821,20 +1920,27 @@ mod tests {
         let (url, server) = spawn_server(|mut stream| {
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n").unwrap();
             for part in ["你", "好", "，世界"] {
-                let line = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{part}\"}}}}]}}\n\n");
+                let line =
+                    format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{part}\"}}}}]}}\n\n");
                 // 把一个事件按字节拆成两次写，验证网络分块不截断 UTF-8。
                 let (a, b) = line.as_bytes().split_at(line.len() / 2);
-                stream.write_all(a).unwrap(); stream.flush().unwrap();
+                stream.write_all(a).unwrap();
+                stream.flush().unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(5));
-                stream.write_all(b).unwrap(); stream.flush().unwrap();
+                stream.write_all(b).unwrap();
+                stream.flush().unwrap();
             }
             write!(stream, "data: [DONE]\n\n").unwrap();
         });
         let model = streaming_model(&url);
-        let input = dio_core::render::RenderedInput { segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hi")] };
+        let input = dio_core::render::RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hi")],
+        };
         let request = ChatRequest::new(&input);
         let deltas = std::cell::RefCell::new(Vec::new());
-        let reply = model.reply_streaming(&request, &|d| deltas.borrow_mut().push(d.to_string()), None).unwrap();
+        let reply = model
+            .reply_streaming(&request, &|d| deltas.borrow_mut().push(d.to_string()), None)
+            .unwrap();
         assert_eq!(reply.text, "你好，世界");
         assert_eq!(deltas.borrow().concat(), "你好，世界");
         assert!(deltas.borrow().len() >= 2);
@@ -1849,16 +1955,23 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut first, _) = listener.accept().unwrap();
             read_http_request(&mut first);
-            write!(first, "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+            write!(
+                first,
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            )
+            .unwrap();
             drop(first);
             let (mut second, _) = listener.accept().unwrap();
             read_http_request(&mut second);
             let body = "{\"choices\":[{\"message\":{\"content\":\"fallback\"}}]}";
             write!(second, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
-            let mut sink = Vec::new(); let _ = second.read(&mut sink);
+            let mut sink = Vec::new();
+            let _ = second.read(&mut sink);
         });
         let model = streaming_model(&format!("http://{addr}/v1/chat/completions"));
-        let input = dio_core::render::RenderedInput { segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hi")] };
+        let input = dio_core::render::RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hi")],
+        };
         let request = ChatRequest::new(&input);
         let reply = model.reply_streaming(&request, &|_| {}, None).unwrap();
         assert_eq!(reply.text, "fallback");
@@ -1872,27 +1985,50 @@ mod tests {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server_stop = stop.clone();
         let (url, server) = spawn_server(move |mut stream| {
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
             for _ in 0..100 {
-                if server_stop.load(std::sync::atomic::Ordering::Relaxed) { break; }
-                if write!(stream, "data: {{\"choices\":[{{\"delta\":{{\"content\":\"x\"}}}}]}}\n\n").is_err() { break; }
+                if server_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if write!(
+                    stream,
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"x\"}}}}]}}\n\n"
+                )
+                .is_err()
+                {
+                    break;
+                }
                 let _ = stream.flush();
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         });
         let model = streaming_model(&url);
-        let input = dio_core::render::RenderedInput { segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hi")] };
+        let input = dio_core::render::RenderedInput {
+            segments: vec![seg(CURRENT_USER_INPUT_LABEL, "hi")],
+        };
         let request = ChatRequest::new(&input);
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let setter = flag.clone();
-        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(100)); setter.store(true, std::sync::atomic::Ordering::Relaxed); });
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            setter.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
         let started = std::time::Instant::now();
         let result = model.reply_streaming(&request, &|_| {}, Some(flag.as_ref()));
         let elapsed = started.elapsed();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(matches!(result, Err(ChatModelError::Cancelled)), "got {result:?}");
-        assert!(elapsed < std::time::Duration::from_secs(1), "cancel took {elapsed:?}");
+        assert!(
+            matches!(result, Err(ChatModelError::Cancelled)),
+            "got {result:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "cancel took {elapsed:?}"
+        );
         server.join().unwrap();
     }
-
 }

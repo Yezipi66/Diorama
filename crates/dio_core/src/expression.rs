@@ -273,10 +273,10 @@ pub type EmotionImageMap = BTreeMap<String, String>;
 /// `None` deliberately leaves the final default-avatar fallback to the caller.
 /// Blank references are treated as unconfigured.
 #[must_use]
-pub fn expression_image_ref<'a>(
+pub fn expression_image_ref(
     expression: StandardExpression,
-    expression_refs: &'a EmotionImageMap,
-) -> Option<&'a str> {
+    expression_refs: &EmotionImageMap,
+) -> Option<&str> {
     fn configured<'a>(refs: &'a EmotionImageMap, label: &str) -> Option<&'a str> {
         refs.get(label)
             .map(String::as_str)

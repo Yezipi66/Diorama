@@ -167,17 +167,31 @@ impl VoiceProfile {
             tone: None,
             emotion: None,
         };
-        let label = emotion.map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty());
+        let label = emotion
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty());
         if let Some((label, e)) = label
             .as_deref()
             .and_then(|l| self.emotions.get(l).map(|e| (l, e)))
             .filter(|(_, e)| !e.is_empty())
         {
-            overlay(&mut r, e.voice.as_deref(), e.speed, e.instructions.as_deref(), &e.extra);
+            overlay(
+                &mut r,
+                e.voice.as_deref(),
+                e.speed,
+                e.instructions.as_deref(),
+                &e.extra,
+            );
             r.emotion = Some(label.to_owned());
         }
         if let Some(t) = self.tones.iter().find(|t| t.matches(cue)) {
-            overlay(&mut r, t.voice.as_deref(), t.speed, t.instructions.as_deref(), &t.extra);
+            overlay(
+                &mut r,
+                t.voice.as_deref(),
+                t.speed,
+                t.instructions.as_deref(),
+                &t.extra,
+            );
             r.tone = Some(t.name.clone());
         }
         let cue = cue.trim();
@@ -194,7 +208,11 @@ impl VoiceProfile {
     /// （比如那份配方还没做）时用它再读一次。
     #[must_use]
     pub fn plain(&self) -> Self {
-        Self { tones: Vec::new(), emotions: BTreeMap::new(), ..self.clone() }
+        Self {
+            tones: Vec::new(),
+            emotions: BTreeMap::new(),
+            ..self.clone()
+        }
     }
 }
 
@@ -208,7 +226,9 @@ impl ToneVariant {
 }
 
 fn non_empty(s: Option<&str>) -> Option<String> {
-    s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+    s.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

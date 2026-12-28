@@ -367,7 +367,11 @@ fn validate_turns(
 
 fn mint_chapter_id(conn: &rusqlite::Connection, prefix: &str) -> Result<String, StoreError> {
     let next: i64 = conn
-        .query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM chapters", [], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(rowid), 0) + 1 FROM chapters",
+            [],
+            |r| r.get(0),
+        )
         .map_err(se)?;
     Ok(format!("{prefix}CH-{next}"))
 }
@@ -399,7 +403,14 @@ impl SqliteCharacterMemoryRepository {
         tx.execute(
             "INSERT INTO chapters (id, session, level, parent, title, summary, summary_basis, \
              memory_basis, created_at) VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', ?6)",
-            params![id, session.as_str(), level.as_i64(), parent, title.trim(), now_secs()],
+            params![
+                id,
+                session.as_str(),
+                level.as_i64(),
+                parent,
+                title.trim(),
+                now_secs()
+            ],
         )
         .map_err(se)?;
         for turn in &chosen {
@@ -472,8 +483,11 @@ impl SqliteCharacterMemoryRepository {
             Some(chapter),
         )?;
         let captured = capture_chapters(&tx, &raw.session)?;
-        tx.execute("DELETE FROM chapter_turns WHERE chapter = ?1", params![chapter])
-            .map_err(se)?;
+        tx.execute(
+            "DELETE FROM chapter_turns WHERE chapter = ?1",
+            params![chapter],
+        )
+        .map_err(se)?;
         for turn in &chosen {
             tx.execute(
                 "INSERT OR IGNORE INTO chapter_turns (chapter, turn) VALUES (?1, ?2)",
@@ -580,8 +594,11 @@ impl SqliteCharacterMemoryRepository {
         for id in &doomed {
             tx.execute("DELETE FROM chapter_turns WHERE chapter = ?1", params![id])
                 .map_err(se)?;
-            tx.execute("DELETE FROM chapter_memories WHERE chapter = ?1", params![id])
-                .map_err(se)?;
+            tx.execute(
+                "DELETE FROM chapter_memories WHERE chapter = ?1",
+                params![id],
+            )
+            .map_err(se)?;
             tx.execute("DELETE FROM chapters WHERE id = ?1", params![id])
                 .map_err(se)?;
         }
@@ -643,7 +660,10 @@ impl SqliteCharacterMemoryRepository {
                 title: raw.title,
                 summary: raw.summary,
                 first_seq: lines.first().map(|(_, seq, _)| *seq),
-                turns: lines.iter().map(|(id, _, _)| TurnId::new(id.clone())).collect(),
+                turns: lines
+                    .iter()
+                    .map(|(id, _, _)| TurnId::new(id.clone()))
+                    .collect(),
                 summary_stale: !raw.summary_basis.is_empty() && raw.summary_basis != basis,
                 memory_stale: !raw.memory_basis.is_empty() && raw.memory_basis != basis,
                 has_memories: with_memories.contains(&raw.id),
@@ -659,8 +679,14 @@ impl SqliteCharacterMemoryRepository {
             list.sort_by_key(|c| (c.first_seq.unwrap_or(i64::MAX), c.id.clone()));
         }
         let mut out = Vec::new();
-        fn walk(parent: &str, by_parent: &mut HashMap<String, Vec<Chapter>>, out: &mut Vec<Chapter>) {
-            let Some(list) = by_parent.remove(parent) else { return };
+        fn walk(
+            parent: &str,
+            by_parent: &mut HashMap<String, Vec<Chapter>>,
+            out: &mut Vec<Chapter>,
+        ) {
+            let Some(list) = by_parent.remove(parent) else {
+                return;
+            };
             for c in list {
                 let id = c.id.clone();
                 out.push(c);
@@ -912,7 +938,11 @@ impl SqliteCharacterMemoryRepository {
     }
 
     /// 设世界背景；空串 = 清掉。
-    pub fn set_world_background(&mut self, session: &SessionId, background: &str) -> Result<(), StoreError> {
+    pub fn set_world_background(
+        &mut self,
+        session: &SessionId,
+        background: &str,
+    ) -> Result<(), StoreError> {
         let conn = self.conn().map_err(se)?;
         conn.execute(
             "INSERT INTO world_settings (session, background) VALUES (?1, ?2) \

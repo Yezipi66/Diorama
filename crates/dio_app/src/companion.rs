@@ -584,10 +584,14 @@ mod tests {
             dio_core::transcript::TranscriptStore::ensure_session(&mut store, &session, "世界1")
                 .unwrap();
             let s = session.as_str();
-            repo.insert_map_state(s, LAYER_REALM, "r", None, "长安", None, "test").unwrap();
-            repo.insert_map_state(s, LAYER_ZONE, "z", Some("r"), "酒馆", None, "test").unwrap();
-            repo.insert_map_state(s, LAYER_SCENE, "h", Some("z"), "大厅", None, "test").unwrap();
-            repo.insert_map_state(s, LAYER_SCENE, "y", Some("z"), "后院", None, "test").unwrap();
+            repo.insert_map_state(s, LAYER_REALM, "r", None, "长安", None, "test")
+                .unwrap();
+            repo.insert_map_state(s, LAYER_ZONE, "z", Some("r"), "酒馆", None, "test")
+                .unwrap();
+            repo.insert_map_state(s, LAYER_SCENE, "h", Some("z"), "大厅", None, "test")
+                .unwrap();
+            repo.insert_map_state(s, LAYER_SCENE, "y", Some("z"), "后院", None, "test")
+                .unwrap();
         }
         (dir, repo, session)
     }

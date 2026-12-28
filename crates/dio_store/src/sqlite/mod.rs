@@ -3,12 +3,13 @@
 
 mod attachments;
 mod card_revisions;
-mod chapters;
 /// 清单第 9 项：删卡时把角色从所有世界撤下。
 mod cast_removal;
+mod chapters;
 mod codec;
 mod failure;
 mod ids;
+mod journal_world;
 mod lorebook;
 /// Slice 2B: SQLite implementation of the frozen `SemanticMappingStore`.
 ///
@@ -22,7 +23,6 @@ pub mod repo;
 mod role_world;
 mod schema;
 mod session_removal;
-mod journal_world;
 mod state_journal;
 mod state_snapshots;
 
@@ -76,6 +76,7 @@ use crate::payload::{
 };
 
 pub use cast_removal::CastRemoval;
+pub use chapters::{Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode};
 pub use failure::{diagnose, FailureKind};
 pub use schema::SCHEMA_VERSION;
 pub use session_removal::SessionRemoval;
@@ -84,7 +85,6 @@ pub use state_journal::{
     WriteRefused, WRITE_REFUSED,
 };
 pub use transcript::{HistoryPage, TurnVersion};
-pub use chapters::{Chapter, ChapterLevel, ChapterLine, ChapterMemoryLink, ChapterMemoryMode};
 // Phase 5.1: retrieval-attribution row shape is part of the persistence
 // contract; re-exported so callers (Tauri command, integration tests) do not
 // have to go through the private `repo` module. Bilingual-ready.
@@ -461,10 +461,7 @@ impl SqliteCharacterMemoryRepository {
     }
 
     /// Read the quiet-round count without changing it.
-    pub fn quiet_rounds(
-        &self,
-        session: &dio_core::session::SessionId,
-    ) -> Result<u32, StoreError> {
+    pub fn quiet_rounds(&self, session: &dio_core::session::SessionId) -> Result<u32, StoreError> {
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let value: Option<i64> = conn
             .query_row(
@@ -519,11 +516,11 @@ impl SqliteCharacterMemoryRepository {
                 .unwrap_or_default()
                 .as_millis() as i64;
 
-        // The two cold-start columns are read into `existing` and written back
-        // unchanged. An `ON CONFLICT DO UPDATE` that did not name them would
-        // leave them at the insert-time default, so every `/move` or heal would
-        // silently re-arm a retired cold start.
-        let existing: Option<(String, String, String, String, String, i64, i64)> = conn
+            // The two cold-start columns are read into `existing` and written back
+            // unchanged. An `ON CONFLICT DO UPDATE` that did not name them would
+            // leave them at the insert-time default, so every `/move` or heal would
+            // silently re-arm a retired cold start.
+            let existing: Option<(String, String, String, String, String, i64, i64)> = conn
             .query_row(
                 "SELECT health, realm, zone, scene, detail, cold_start_rounds, cold_start_active \
                  FROM character_states WHERE session = ?1 AND character = ?2",
@@ -543,34 +540,34 @@ impl SqliteCharacterMemoryRepository {
             .optional()
             .map_err(|e| StoreError::Sqlite(e.to_string()))?;
 
-        let (health_str, realm, zone, scene, detail, cold_turns, cold_active) = match existing {
-            Some((h, r, z, s, d, t, a)) => (
-                health.map(health_to_str).unwrap_or(h),
-                position.map(|p| p.realm.to_string()).unwrap_or(r),
-                position.map(|p| p.zone.to_string()).unwrap_or(z),
-                position.map(|p| p.scene.to_string()).unwrap_or(s),
-                position
-                    .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
-                    .unwrap_or(d),
-                t,
-                a,
-            ),
-            None => (
-                health
-                    .map(health_to_str)
-                    .unwrap_or_else(|| "Normal".to_string()),
-                position.map(|p| p.realm.to_string()).unwrap_or_default(),
-                position.map(|p| p.zone.to_string()).unwrap_or_default(),
-                position.map(|p| p.scene.to_string()).unwrap_or_default(),
-                position
-                    .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
-                    .unwrap_or_default(),
-                0,
-                1,
-            ),
-        };
+            let (health_str, realm, zone, scene, detail, cold_turns, cold_active) = match existing {
+                Some((h, r, z, s, d, t, a)) => (
+                    health.map(health_to_str).unwrap_or(h),
+                    position.map(|p| p.realm.to_string()).unwrap_or(r),
+                    position.map(|p| p.zone.to_string()).unwrap_or(z),
+                    position.map(|p| p.scene.to_string()).unwrap_or(s),
+                    position
+                        .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
+                        .unwrap_or(d),
+                    t,
+                    a,
+                ),
+                None => (
+                    health
+                        .map(health_to_str)
+                        .unwrap_or_else(|| "Normal".to_string()),
+                    position.map(|p| p.realm.to_string()).unwrap_or_default(),
+                    position.map(|p| p.zone.to_string()).unwrap_or_default(),
+                    position.map(|p| p.scene.to_string()).unwrap_or_default(),
+                    position
+                        .and_then(|p| p.detail.as_ref().map(|x| x.to_string()))
+                        .unwrap_or_default(),
+                    0,
+                    1,
+                ),
+            };
 
-        conn.execute(
+            conn.execute(
             "INSERT INTO character_states (session, character, health, realm, zone, scene, detail, \
              cold_start_rounds, cold_start_active, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
@@ -2517,8 +2514,11 @@ impl SqliteCharacterMemoryRepository {
         session: &dio_core::session::SessionId,
         character: &dio_core::session::CharacterId,
     ) -> Result<Vec<(u64, String, bool)>, StoreError> {
-        let open: std::collections::HashSet<String> =
-            self.open_place_paths(session.as_str()).unwrap_or_default().into_iter().collect();
+        let open: std::collections::HashSet<String> = self
+            .open_place_paths(session.as_str())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let conn = self.conn().map_err(|e| StoreError::Sqlite(e.to_string()))?;
         let mut stmt = conn
             .prepare(
@@ -3001,9 +3001,16 @@ impl SqliteCharacterMemoryRepository {
     }
 
     /// 设一个第四级地点是否与上层互通。`path` 是 `界/域/场/处` 四段名字。
-    pub fn set_place_open_to_parent(&self, session: &str, path: &str, open: bool) -> Result<(), StoreError> {
+    pub fn set_place_open_to_parent(
+        &self,
+        session: &str,
+        path: &str,
+        open: bool,
+    ) -> Result<(), StoreError> {
         if path.split('/').count() != 4 || path.split('/').any(|s| s.trim().is_empty()) {
-            return Err(StoreError::Sqlite("只有第四级地点（处）能设隔音".to_string()));
+            return Err(StoreError::Sqlite(
+                "只有第四级地点（处）能设隔音".to_string(),
+            ));
         }
         //  主人在地图上拨的开关：记 `user`，删除对话不撤（v49）。
         self.write_rows(session, &[(journal_world::T_ACOUSTICS, path)], &StateSource::user(), |conn| {
@@ -3025,11 +3032,13 @@ impl SqliteCharacterMemoryRepository {
     pub fn scene_map_is_empty(&self, session: &str) -> Result<bool, StoreError> {
         let nodes = self.list_map_nodes(session)?;
         Ok(dio_core::session::scene_map::scene_map_is_empty(
-            nodes.iter().map(|node| dio_core::session::scene_map::MapNodeContent {
-                name: &node.name,
-                description: &node.description,
-                status: &node.status,
-            }),
+            nodes
+                .iter()
+                .map(|node| dio_core::session::scene_map::MapNodeContent {
+                    name: &node.name,
+                    description: &node.description,
+                    status: &node.status,
+                }),
         ))
     }
 
@@ -3536,7 +3545,14 @@ impl SqliteCharacterMemoryRepository {
                 )?;
                 rewritten += rewrite_pending_move_paths(&tx, session, 0, &[], old_name, new_name)?;
                 rewritten += rewrite_path_column(
-                    &tx, "place_acoustics", "path", session, 0, &[], old_name, new_name,
+                    &tx,
+                    "place_acoustics",
+                    "path",
+                    session,
+                    0,
+                    &[],
+                    old_name,
+                    new_name,
                 )?;
                 // 界自己也在地图上：改界名要同步顶层节点，否则位置说「仙界」、
                 // 地图还叫「人界」，场景树会把角色挂到旧名字下面。
@@ -3571,7 +3587,14 @@ impl SqliteCharacterMemoryRepository {
                 rewritten +=
                     rewrite_pending_move_paths(&tx, session, 1, &guards, old_name, new_name)?;
                 rewritten += rewrite_path_column(
-                    &tx, "place_acoustics", "path", session, 1, &guards, old_name, new_name,
+                    &tx,
+                    "place_acoustics",
+                    "path",
+                    session,
+                    1,
+                    &guards,
+                    old_name,
+                    new_name,
                 )?;
                 if let Some(realm_id) = map_realm_id(&tx, session, realm)? {
                     rewritten += rename_map_child(&tx, session, &realm_id, old_name, new_name)?;
@@ -3611,7 +3634,14 @@ impl SqliteCharacterMemoryRepository {
                 rewritten +=
                     rewrite_pending_move_paths(&tx, session, 2, &guards, old_name, new_name)?;
                 rewritten += rewrite_path_column(
-                    &tx, "place_acoustics", "path", session, 2, &guards, old_name, new_name,
+                    &tx,
+                    "place_acoustics",
+                    "path",
+                    session,
+                    2,
+                    &guards,
+                    old_name,
+                    new_name,
                 )?;
                 //  地图上的场挂在同名域下面；域不在图上时找不到，跳过。
                 if let Some(realm_id) = map_realm_id(&tx, session, realm)? {
@@ -3650,7 +3680,14 @@ impl SqliteCharacterMemoryRepository {
                     &tx, "turns", "scene_id", session, 3, &guards, old_name, new_name,
                 )?;
                 rewritten += rewrite_path_column(
-                    &tx, "place_acoustics", "path", session, 3, &guards, old_name, new_name,
+                    &tx,
+                    "place_acoustics",
+                    "path",
+                    session,
+                    3,
+                    &guards,
+                    old_name,
+                    new_name,
                 )?;
             }
         }
@@ -4552,8 +4589,16 @@ fn companion_from_parts(
     .normalized()
 }
 
-fn companion_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<dio_core::session::CompanionState> {
+fn companion_from_row(
+    r: &rusqlite::Row<'_>,
+) -> rusqlite::Result<dio_core::session::CompanionState> {
     let follow: String = r.get(0)?;
     let reside: String = r.get(1)?;
-    Ok(companion_from_parts(&follow, &reside, r.get(2)?, r.get(3)?, r.get(4)?))
+    Ok(companion_from_parts(
+        &follow,
+        &reside,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+    ))
 }

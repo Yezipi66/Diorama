@@ -56,8 +56,8 @@ use dio_store::SqliteCharacterMemoryRepository;
 use serde::{Deserialize, Serialize};
 
 use crate::cards::CardLibrary;
-use crate::prompt_templates::{template, LONG_TERM_SYSTEM};
 use crate::divergence::LongTermEvaluationRequest;
+use crate::prompt_templates::{template, LONG_TERM_SYSTEM};
 use crate::state_llm::StateError;
 
 /// How many dialogue turns the interval's own evidence may contribute.

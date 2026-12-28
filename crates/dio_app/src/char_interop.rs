@@ -26,19 +26,29 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// Mechanical import result. No local identity is allocated here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CharacterImportDto {
+    /// Card `name`.
     pub name: String,
+    /// Other names the card answers to (`data.aliases`).
     pub aliases: Vec<String>,
+    /// Card `description`.
     pub description: String,
+    /// Card `personality`.
     pub personality: String,
+    /// Card `scenario`.
     pub scenario: String,
+    /// Card `mes_example` (example dialogue), kept verbatim.
     pub mes_example: String,
+    /// Card `first_mes` (opening line).
     pub first_mes: String,
+    /// Card `alternate_greetings`.
     pub alternate_greetings: Vec<String>,
+    /// Card `creator_notes`; shown to the user, never sent to a model.
     pub creator_notes: String,
     /// The selected, complete card JSON (including the V2/V3 `data` wrapper).
     pub raw_json: Value,
     /// Original PNG/APNG bytes, or the selected charx main image.
     pub main_image: Option<ImportAsset>,
+    /// Expression images bundled with the card (charx assets, RisuAI emotions).
     pub emotion_assets: Vec<ImportAsset>,
     /// Original `character_book.entries`, without discarding entry extensions.
     pub world_book_entries: Vec<Value>,
@@ -51,8 +61,11 @@ pub struct CharacterImportDto {
 /// A byte asset and its portable source name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportAsset {
+    /// Source file name inside the card or archive.
     pub name: String,
+    /// MIME type, e.g. `image/png`.
     pub media_type: String,
+    /// Raw bytes.
     pub data: Vec<u8>,
 }
 
@@ -60,13 +73,26 @@ pub struct ImportAsset {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CharInteropError {
-    TooLarge { what: &'static str, limit: u64 },
+    /// A size cap was hit; `what` names the part, `limit` the cap in bytes.
+    TooLarge {
+        /// Which part was too large.
+        what: &'static str,
+        /// The cap, in bytes.
+        limit: u64,
+    },
+    /// Not a card format this importer knows.
     InvalidFormat(String),
+    /// An embedded base64 chunk did not decode.
     InvalidBase64(String),
+    /// The card text is not valid JSON.
     InvalidJson(String),
+    /// The file holds no character card.
     MissingCard,
+    /// The card has no usable name.
     MissingName,
+    /// An archive entry tried to escape its folder or is otherwise unsafe.
     UnsafeEntry(String),
+    /// The archive itself could not be read.
     Archive(String),
 }
 
@@ -94,21 +120,28 @@ pub fn import_character_file(
     user_name: &str,
 ) -> Result<CharacterImportDto, CharInteropError> {
     let path = path.as_ref();
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| CharInteropError::InvalidFormat(format!("cannot open {}: {e}", path.display())))?;
+    let file = std::fs::File::open(path).map_err(|e| {
+        CharInteropError::InvalidFormat(format!("cannot open {}: {e}", path.display()))
+    })?;
     let size = file
         .metadata()
         .map_err(|e| CharInteropError::InvalidFormat(format!("cannot inspect input: {e}")))?
         .len();
     if size > MAX_INPUT_BYTES {
-        return Err(CharInteropError::TooLarge { what: "input file", limit: MAX_INPUT_BYTES });
+        return Err(CharInteropError::TooLarge {
+            what: "input file",
+            limit: MAX_INPUT_BYTES,
+        });
     }
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(MAX_INPUT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| CharInteropError::InvalidFormat(format!("cannot read input: {e}")))?;
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(CharInteropError::TooLarge { what: "input file", limit: MAX_INPUT_BYTES });
+        return Err(CharInteropError::TooLarge {
+            what: "input file",
+            limit: MAX_INPUT_BYTES,
+        });
     }
     import_character_bytes(&bytes, user_name)
 }
@@ -119,7 +152,10 @@ pub fn import_character_bytes(
     user_name: &str,
 ) -> Result<CharacterImportDto, CharInteropError> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(CharInteropError::TooLarge { what: "input file", limit: MAX_INPUT_BYTES });
+        return Err(CharInteropError::TooLarge {
+            what: "input file",
+            limit: MAX_INPUT_BYTES,
+        });
     }
     if bytes.starts_with(PNG_SIGNATURE) {
         parse_png(bytes, user_name)
@@ -142,8 +178,8 @@ pub fn parse_json(
             limit: MAX_JSON_BYTES as u64,
         });
     }
-    let raw_json: Value = serde_json::from_slice(bytes)
-        .map_err(|e| CharInteropError::InvalidJson(e.to_string()))?;
+    let raw_json: Value =
+        serde_json::from_slice(bytes).map_err(|e| CharInteropError::InvalidJson(e.to_string()))?;
     normalize_card(raw_json, user_name, main_image, Vec::new())
 }
 
@@ -151,10 +187,15 @@ pub fn parse_json(
 /// regardless of chunk order; ancillary animation chunks are simply skipped.
 pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, CharInteropError> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(CharInteropError::TooLarge { what: "PNG", limit: MAX_INPUT_BYTES });
+        return Err(CharInteropError::TooLarge {
+            what: "PNG",
+            limit: MAX_INPUT_BYTES,
+        });
     }
     if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err(CharInteropError::InvalidFormat("bad PNG signature".to_string()));
+        return Err(CharInteropError::InvalidFormat(
+            "bad PNG signature".to_string(),
+        ));
     }
     let mut offset = PNG_SIGNATURE.len();
     let mut saw_header = false;
@@ -164,20 +205,28 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
     let mut chara = None;
     while offset < bytes.len() {
         if bytes.len() - offset < 12 {
-            return Err(CharInteropError::InvalidFormat("truncated PNG chunk".to_string()));
+            return Err(CharInteropError::InvalidFormat(
+                "truncated PNG chunk".to_string(),
+            ));
         }
         let length = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
         let kind = &bytes[offset + 4..offset + 8];
         let data_start = offset.checked_add(8).unwrap();
-        let data_end = data_start.checked_add(length)
-            .ok_or_else(|| CharInteropError::InvalidFormat("PNG chunk length overflow".to_string()))?;
-        let end = data_end.checked_add(4)
-            .ok_or_else(|| CharInteropError::InvalidFormat("PNG chunk length overflow".to_string()))?;
+        let data_end = data_start.checked_add(length).ok_or_else(|| {
+            CharInteropError::InvalidFormat("PNG chunk length overflow".to_string())
+        })?;
+        let end = data_end.checked_add(4).ok_or_else(|| {
+            CharInteropError::InvalidFormat("PNG chunk length overflow".to_string())
+        })?;
         if end > bytes.len() {
-            return Err(CharInteropError::InvalidFormat("truncated PNG chunk data".to_string()));
+            return Err(CharInteropError::InvalidFormat(
+                "truncated PNG chunk data".to_string(),
+            ));
         }
         if !saw_header && kind != b"IHDR" {
-            return Err(CharInteropError::InvalidFormat("IHDR is not the first PNG chunk".to_string()));
+            return Err(CharInteropError::InvalidFormat(
+                "IHDR is not the first PNG chunk".to_string(),
+            ));
         }
         if kind == b"IHDR" {
             saw_header = true;
@@ -190,12 +239,15 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
                 });
             }
             let data = &bytes[data_start..data_end];
-            let separator = data.iter().position(|b| *b == 0)
-                .ok_or_else(|| CharInteropError::InvalidFormat("tEXt chunk has no keyword separator".to_string()))?;
-            let keyword = std::str::from_utf8(&data[..separator])
-                .map_err(|_| CharInteropError::InvalidFormat("non-Latin-1 tEXt keyword".to_string()))?;
-            let text = std::str::from_utf8(&data[separator + 1..])
-                .map_err(|_| CharInteropError::InvalidFormat("non-UTF-8 character metadata".to_string()))?;
+            let separator = data.iter().position(|b| *b == 0).ok_or_else(|| {
+                CharInteropError::InvalidFormat("tEXt chunk has no keyword separator".to_string())
+            })?;
+            let keyword = std::str::from_utf8(&data[..separator]).map_err(|_| {
+                CharInteropError::InvalidFormat("non-Latin-1 tEXt keyword".to_string())
+            })?;
+            let text = std::str::from_utf8(&data[separator + 1..]).map_err(|_| {
+                CharInteropError::InvalidFormat("non-UTF-8 character metadata".to_string())
+            })?;
             match keyword {
                 // Keep the first value of each key: duplicate metadata is not
                 // allowed to turn chunk order into a different selection rule.
@@ -213,7 +265,9 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
         }
     }
     if !saw_header || !saw_end {
-        return Err(CharInteropError::InvalidFormat("PNG lacks IHDR or IEND".to_string()));
+        return Err(CharInteropError::InvalidFormat(
+            "PNG lacks IHDR or IEND".to_string(),
+        ));
     }
     let (encoded, source) = match (diorama, ccv3, chara) {
         (Some(value), _, _) => (value, "diorama"),
@@ -230,7 +284,12 @@ pub fn parse_png(bytes: &[u8], user_name: &str) -> Result<CharacterImportDto, Ch
         });
     }
     let image = ImportAsset {
-        name: if bytes.windows(4).any(|c| c == b"acTL") { "main.apng" } else { "main.png" }.to_string(),
+        name: if bytes.windows(4).any(|c| c == b"acTL") {
+            "main.apng"
+        } else {
+            "main.png"
+        }
+        .to_string(),
         media_type: "image/png".to_string(),
         data: bytes.to_vec(),
     };
@@ -270,12 +329,15 @@ pub fn parse_charx<R: Read + Seek>(
     reader: R,
     user_name: &str,
 ) -> Result<CharacterImportDto, CharInteropError> {
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| CharInteropError::Archive(e.to_string()))?;
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| CharInteropError::Archive(e.to_string()))?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(CharInteropError::Archive("too many entries".to_string()));
     }
     for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|e| CharInteropError::Archive(e.to_string()))?;
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| CharInteropError::Archive(e.to_string()))?;
         let name = entry.name().to_string();
         validate_entry_name(&name)?;
     }
@@ -284,19 +346,30 @@ pub fn parse_charx<R: Read + Seek>(
     let mut dto = parse_json(&card, user_name, None)?;
     let main_name = find_main_image(&mut archive)?;
     dto.main_image = match &main_name {
-        Some(name) => read_archive_entry(&mut archive, name, MAX_ASSET_BYTES)?
-            .map(|data| ImportAsset { media_type: media_type(name), name: name.clone(), data }),
+        Some(name) => {
+            read_archive_entry(&mut archive, name, MAX_ASSET_BYTES)?.map(|data| ImportAsset {
+                media_type: media_type(name),
+                name: name.clone(),
+                data,
+            })
+        }
         None => None,
     };
     for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|e| CharInteropError::Archive(e.to_string()))?;
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| CharInteropError::Archive(e.to_string()))?;
         let name = entry.name().to_string();
         drop(entry);
         if !is_emotion_asset(&name) || main_name.as_deref() == Some(name.as_str()) {
             continue;
         }
         if let Some(data) = read_archive_entry(&mut archive, &name, MAX_ASSET_BYTES)? {
-            dto.emotion_assets.push(ImportAsset { media_type: media_type(&name), name, data });
+            dto.emotion_assets.push(ImportAsset {
+                media_type: media_type(&name),
+                name,
+                data,
+            });
         }
     }
     Ok(dto)
@@ -308,27 +381,50 @@ fn normalize_card(
     main_image: Option<ImportAsset>,
     emotion_assets: Vec<ImportAsset>,
 ) -> Result<CharacterImportDto, CharInteropError> {
-    let root = raw_json.as_object()
+    let root = raw_json
+        .as_object()
         .ok_or_else(|| CharInteropError::InvalidJson("card root must be an object".to_string()))?;
     if let Some(spec) = root.get("spec").and_then(Value::as_str) {
         if spec != "chara_card_v2" && spec != "chara_card_v3" {
-            return Err(CharInteropError::InvalidFormat(format!("unsupported character spec {spec:?}")));
+            return Err(CharInteropError::InvalidFormat(format!(
+                "unsupported character spec {spec:?}"
+            )));
         }
     }
     let data = root.get("data").and_then(Value::as_object).unwrap_or(root);
-    let name = string_field(data, "name").unwrap_or_default().trim().to_string();
+    let name = string_field(data, "name")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if name.is_empty() {
         return Err(CharInteropError::MissingName);
     }
-    let aliases = data.get("aliases").and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+    let aliases = data
+        .get("aliases")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     let text = |field: &str| {
-        string_field(data, field).map(|v| replace_macros(v, &name, user_name)).unwrap_or_default()
+        string_field(data, field)
+            .map(|v| replace_macros(v, &name, user_name))
+            .unwrap_or_default()
     };
-    let alternate_greetings = data.get("alternate_greetings").and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str)
-            .map(|v| replace_macros(v, &name, user_name)).collect())
+    let alternate_greetings = data
+        .get("alternate_greetings")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|v| replace_macros(v, &name, user_name))
+                .collect()
+        })
         .unwrap_or_default();
     let description = text("description");
     let personality = text("personality");
@@ -336,16 +432,22 @@ fn normalize_card(
     let mes_example = text("mes_example");
     let first_mes = text("first_mes");
     let creator_notes = text("creator_notes");
-    let world_book_entries = data.get("character_book").and_then(Value::as_object)
-        .and_then(|book| book.get("entries")).and_then(Value::as_array)
-        .cloned().unwrap_or_default();
+    let world_book_entries = data
+        .get("character_book")
+        .and_then(Value::as_object)
+        .and_then(|book| book.get("entries"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     //  #82 配角：与主卡同一套机械规则，但**宽松**——没有名字的条目跳过，
     //  单个配角解析失败也不阻塞主卡。配角是可选内容，主卡导入成功优先；
     //  被跳过的配角不冒充成已导入。
     let mut companions = Vec::new();
     if let Some(entries) = data.get("alternate_characters").and_then(Value::as_array) {
         for entry in entries {
-            let Some(object) = entry.as_object() else { continue };
+            let Some(object) = entry.as_object() else {
+                continue;
+            };
             //  允许 `{spec, data}` 包装，也允许字段直接铺在条目上。
             let companion_card = if object.contains_key("data") {
                 entry.clone()
@@ -409,8 +511,13 @@ fn validate_entry_name(name: &str) -> Result<(), CharInteropError> {
         return Err(CharInteropError::UnsafeEntry(name.to_string()));
     }
     let path = Path::new(name);
-    if path.components().any(|part| !matches!(part, Component::Normal(_)))
-        || name.split('/').next().is_some_and(|part| part.contains(':'))
+    if path
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+        || name
+            .split('/')
+            .next()
+            .is_some_and(|part| part.contains(':'))
     {
         return Err(CharInteropError::UnsafeEntry(name.to_string()));
     }
@@ -422,7 +529,7 @@ fn read_archive_entry<R: Read + Seek>(
     name: &str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, CharInteropError> {
-    let mut entry = match archive.by_name(name) {
+    let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(CharInteropError::Archive(e.to_string())),
@@ -431,13 +538,21 @@ fn read_archive_entry<R: Read + Seek>(
         return Ok(None);
     }
     if entry.size() > limit as u64 {
-        return Err(CharInteropError::TooLarge { what: "charx entry", limit: limit as u64 });
+        return Err(CharInteropError::TooLarge {
+            what: "charx entry",
+            limit: limit as u64,
+        });
     }
     let mut bytes = Vec::with_capacity(entry.size() as usize);
-    entry.take(limit as u64 + 1).read_to_end(&mut bytes)
+    entry
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| CharInteropError::Archive(format!("{name}: {e}")))?;
     if bytes.len() > limit {
-        return Err(CharInteropError::TooLarge { what: "charx entry", limit: limit as u64 });
+        return Err(CharInteropError::TooLarge {
+            what: "charx entry",
+            limit: limit as u64,
+        });
     }
     Ok(Some(bytes))
 }
@@ -452,13 +567,18 @@ fn find_main_image<R: Read + Seek>(
     let mut root_image = None;
     let mut fallback = None;
     for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|e| CharInteropError::Archive(e.to_string()))?;
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| CharInteropError::Archive(e.to_string()))?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name();
         let base = name.rsplit('/').next().unwrap_or(name);
-        let stem = Path::new(base).file_stem().and_then(|s| s.to_str()).unwrap_or(base);
+        let stem = Path::new(base)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(base);
         if matches!(stem, "icon" | "main") {
             return Ok(Some(name.to_string()));
         }
@@ -490,30 +610,52 @@ fn is_image_entry(name: &str) -> bool {
 
 fn is_emotion_asset(name: &str) -> bool {
     let base = name.rsplit('/').next().unwrap_or(name);
-    let stem = Path::new(base).file_stem().and_then(|s| s.to_str()).unwrap_or(base);
+    let stem = Path::new(base)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(base);
     if stem == "ccdefault" || !base.contains('.') || !is_image(name) {
         return false;
     }
     // 表情只认 emotions/ 目录（assets/emotions/ 或 emotions/）：assets 根下
     // 放的是主图与头像 —— 旧语义把整个 assets/ 都当表情，实测 RisuAI 导出
     // 会把头像 APNG 与主图一起混进表情集。
-    let parent = name.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
-    parent == "assets/emotions" || parent.starts_with("assets/emotions/")
-        || parent == "emotions" || parent.starts_with("emotions/")
+    let parent = name
+        .rsplit_once('/')
+        .map(|(parent, _)| parent)
+        .unwrap_or("");
+    parent == "assets/emotions"
+        || parent.starts_with("assets/emotions/")
+        || parent == "emotions"
+        || parent.starts_with("emotions/")
 }
 
 fn is_image(name: &str) -> bool {
-    Path::new(name).extension().and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif"))
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif"
+            )
+        })
 }
 
 fn media_type(name: &str) -> String {
-    match Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase().as_str() {
+    match Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
         _ => "image/png",
-    }.to_string()
+    }
+    .to_string()
 }
 
 /// Unknown extension keys are kept here rather than flattened into the card
@@ -605,11 +747,16 @@ pub fn stage_import_proposal(
     // #83：标准 Character Expressions 文件名直接映射；自由命名的表情等模型
     // 分类或用户在确认页指定后再补，这里不猜。
     for asset in &dto.emotion_assets {
-        let stem = Path::new(&asset.name).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let stem = Path::new(&asset.name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
         let Some(label) = dio_core::expression::StandardExpression::parse_label(stem) else {
             continue;
         };
-        let ext = Path::new(&asset.name).extension().and_then(|e| e.to_str())
+        let ext = Path::new(&asset.name)
+            .extension()
+            .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_else(|| match asset.media_type.as_str() {
                 "image/jpeg" => "jpg".to_string(),
@@ -617,8 +764,11 @@ pub fn stage_import_proposal(
                 "image/gif" => "gif".to_string(),
                 _ => "png".to_string(),
             });
-        let path = pending.proposal_dir(&proposal.proposal_id)
-            .join(format!("expression_{}.{}", label.as_str(), ext));
+        let path = pending.proposal_dir(&proposal.proposal_id).join(format!(
+            "expression_{}.{}",
+            label.as_str(),
+            ext
+        ));
         if let Err(e) = std::fs::write(path, &asset.data) {
             return Err(format!("暂存表情图片失败：{e}"));
         }
@@ -661,7 +811,11 @@ fn crc32(data: &[u8]) -> u32 {
         for (i, entry) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB88320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *entry = c;
         }
@@ -691,7 +845,9 @@ fn text_chunk(keyword: &str, text: &str) -> Result<Vec<u8>, CharInteropError> {
     // 任何越界字节在这里被拦下，而不是生成一张别家读不出的坏图。
     for b in keyword.bytes() {
         if b == 0 || b > 0x7F {
-            return Err(CharInteropError::InvalidFormat("non-Latin-1 tEXt keyword".to_string()));
+            return Err(CharInteropError::InvalidFormat(
+                "non-Latin-1 tEXt keyword".to_string(),
+            ));
         }
     }
     for b in text.bytes() {
@@ -709,7 +865,10 @@ fn text_chunk(keyword: &str, text: &str) -> Result<Vec<u8>, CharInteropError> {
 }
 
 /// ccv3 投影：自家卡字段按 V3 结构的合理投影（别家可读的最小集合）。
-fn ccv3_projection(card: &dio_core::character_card::CharacterCard, user_name: &str) -> serde_json::Value {
+fn ccv3_projection(
+    card: &dio_core::character_card::CharacterCard,
+    user_name: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "spec": "chara_card_v3",
         "spec_version": "3.0",
@@ -790,7 +949,9 @@ pub fn export_character_png(
         }
     }
     if !inserted {
-        return Err(CharInteropError::InvalidFormat("PNG lacks IHDR".to_string()));
+        return Err(CharInteropError::InvalidFormat(
+            "PNG lacks IHDR".to_string(),
+        ));
     }
     Ok(out)
 }
@@ -799,6 +960,8 @@ pub fn export_character_png(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PngExportKind {
+    /// 立绘。
     Portrait,
+    /// 头像。
     Avatar,
 }

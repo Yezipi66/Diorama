@@ -104,7 +104,9 @@ pub fn mime_for(format: &str) -> &'static str {
 /// 一段合成好的音频。
 #[derive(Debug, Clone)]
 pub struct Audio {
+    /// 音频字节。
     pub bytes: Vec<u8>,
+    /// MIME 类型，如 `audio/mpeg`。
     pub mime: String,
     /// 这次是从缓存读的。
     pub cached: bool,
@@ -120,16 +122,24 @@ impl Audio {
     /// `data:<mime>;base64,…`，界面直接塞进 `<audio>`，桌面和安卓一个写法。
     #[must_use]
     pub fn data_url(&self) -> String {
-        format!("data:{};base64,{}", self.mime, crate::base64::encode(&self.bytes))
+        format!(
+            "data:{};base64,{}",
+            self.mime,
+            crate::base64::encode(&self.bytes)
+        )
     }
 }
 
 /// 语音一路的连接设置。
 #[derive(Debug, Clone)]
 pub struct TtsLane {
+    /// OpenAI 兼容的基址；请求发往 `{endpoint}/audio/speech`。
     pub endpoint: String,
+    /// 模型名；`None` 不发送。
     pub model: Option<String>,
+    /// 要的音频格式（`mp3`、`wav` …）。
     pub format: String,
+    /// 单次请求超时。
     pub timeout: Duration,
     /// 这一路的密钥；没有就是 `None`。明文只经 `bearer_header` 上请求头。
     pub key: Option<dio_llm::hub::SecretKey>,
@@ -190,7 +200,14 @@ impl TtsLane {
         cue: &str,
         emotion: Option<&str>,
     ) -> dio_tts::SpeechRequest {
-        dio_tts::build_for(profile, text, cue, emotion, self.model.as_deref(), &self.format)
+        dio_tts::build_for(
+            profile,
+            text,
+            cue,
+            emotion,
+            self.model.as_deref(),
+            &self.format,
+        )
     }
 
     /// 缓存文件路径。
@@ -200,9 +217,10 @@ impl TtsLane {
             "opus" => "ogg",
             other => other,
         };
-        cache_dir
-            .join("tts")
-            .join(format!("{}.{ext}", dio_tts::cache_key(&self.endpoint, body)))
+        cache_dir.join("tts").join(format!(
+            "{}.{ext}",
+            dio_tts::cache_key(&self.endpoint, body)
+        ))
     }
 }
 
@@ -247,7 +265,11 @@ impl TtsLane {
                 if base.body.get("voice") == req.body.get("voice") {
                     return Err(err);
                 }
-                let tried = req.body.get("voice").and_then(|v| v.as_str()).unwrap_or_default();
+                let tried = req
+                    .body
+                    .get("voice")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
                 let mut audio = self.fetch(&base, cache_dir)?;
                 audio.fallback = Some(format!("「{tried}」没读出来，改用默认声音：{err}"));
                 Ok(audio)
@@ -255,7 +277,11 @@ impl TtsLane {
         }
     }
 
-    fn fetch(&self, req: &dio_tts::SpeechRequest, cache_dir: Option<&Path>) -> Result<Audio, String> {
+    fn fetch(
+        &self,
+        req: &dio_tts::SpeechRequest,
+        cache_dir: Option<&Path>,
+    ) -> Result<Audio, String> {
         let mime = mime_for(&self.format).to_owned();
         let cache = cache_dir.map(|d| self.cache_file(d, &req.body));
         let done = |bytes, cached| Audio {
@@ -296,7 +322,11 @@ impl TtsLane {
         let mut request = client
             .post(format!("{}/audio/speech", self.endpoint))
             .json(body);
-        if let Some(auth) = self.key.as_ref().and_then(dio_llm::hub::SecretKey::bearer_header) {
+        if let Some(auth) = self
+            .key
+            .as_ref()
+            .and_then(dio_llm::hub::SecretKey::bearer_header)
+        {
             request = request.header(reqwest::header::AUTHORIZATION, auth);
         }
         let response = request.send().map_err(|e| {
@@ -307,7 +337,9 @@ impl TtsLane {
             }
         })?;
         let status = response.status();
-        let bytes = response.bytes().map_err(|e| format!("语音数据没收全：{e}"))?;
+        let bytes = response
+            .bytes()
+            .map_err(|e| format!("语音数据没收全：{e}"))?;
         if !status.is_success() {
             let said: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
             return Err(format!("语音服务回了 {status}：{said}"));
@@ -328,7 +360,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dio_tts_voice_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(load_voice(&dir, "char_00000001").unwrap(), None);
-        let p = VoiceProfile { voice: "米迦勒".into(), speed: Some(1.1), ..Default::default() };
+        let p = VoiceProfile {
+            voice: "米迦勒".into(),
+            speed: Some(1.1),
+            ..Default::default()
+        };
         save_voice(&dir, "char_00000001", Some(&p)).unwrap();
         assert_eq!(load_voice(&dir, "char_00000001").unwrap(), Some(p));
         save_voice(&dir, "char_00000001", Some(&VoiceProfile::default())).unwrap();
@@ -359,8 +395,14 @@ mod tests {
             timeout: DEFAULT_TIMEOUT,
             key: None,
         };
-        let a = VoiceProfile { voice: "a".into(), ..Default::default() };
-        let b = VoiceProfile { voice: "b".into(), ..Default::default() };
+        let a = VoiceProfile {
+            voice: "a".into(),
+            ..Default::default()
+        };
+        let b = VoiceProfile {
+            voice: "b".into(),
+            ..Default::default()
+        };
         let dir = Path::new("/c");
         let fa = lane.cache_file(dir, &lane.request(&a, "你好。", "").body);
         let fb = lane.cache_file(dir, &lane.request(&b, "你好。", "").body);
@@ -378,14 +420,23 @@ mod tests {
             timeout: DEFAULT_TIMEOUT,
             key: None,
         };
-        let mut p = VoiceProfile { voice: "mikael/neutral".into(), ..Default::default() };
+        let mut p = VoiceProfile {
+            voice: "mikael/neutral".into(),
+            ..Default::default()
+        };
         p.emotions.insert(
             "anger".into(),
-            dio_tts::EmotionReading { voice: Some("mikael/anger".into()), ..Default::default() },
+            dio_tts::EmotionReading {
+                voice: Some("mikael/anger".into()),
+                ..Default::default()
+            },
         );
         let req = lane.request_for(&p, "走。", "", Some("anger"));
         assert_eq!(req.body["voice"], "mikael/anger");
         assert_eq!(req.emotion.as_deref(), Some("anger"));
-        assert_eq!(lane.request_for(&p, "走。", "", Some("fear")).body["voice"], "mikael/neutral");
+        assert_eq!(
+            lane.request_for(&p, "走。", "", Some("fear")).body["voice"],
+            "mikael/neutral"
+        );
     }
 }

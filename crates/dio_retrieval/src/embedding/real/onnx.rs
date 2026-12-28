@@ -280,8 +280,7 @@ impl EmbeddingAdapter for OnnxE5SmallBackend {
     }
 
     fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Embedding>, EmbeddingError> {
-        let rows = self
-            .encode_batch(self.metadata.config.document_prefix.as_str(), texts)?;
+        let rows = self.encode_batch(self.metadata.config.document_prefix.as_str(), texts)?;
         if rows.len() != texts.len() {
             return Err(EmbeddingError::OutputCountMismatch {
                 expected: texts.len(),

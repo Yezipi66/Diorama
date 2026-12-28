@@ -1,6 +1,8 @@
 name: Release
 
-# 分发模型只有三种产物：Windows zip、Linux tar.gz、Android APK。
+# 分发模型：Windows zip、Linux tar.gz、Android APK 三种应用包，外加核心 ABI
+# 库（Linux / Windows / Android 各一份，见下面的 `abi` job）。四类包出包前先过
+# `lint` job（fmt + clippy，见 lint.yml）。
 #
 # 没有 macOS、没有 iOS，也没有任何安装包 —— `.deb` / `.rpm` / `.AppImage` /
 # `.msi` / `.exe` 安装器 / `.dmg` / `.app` 这一整条路线是**退掉**，不是保留兼容。
@@ -44,7 +46,12 @@ permissions:
   contents: write
 
 jobs:
+  # fmt 与 clippy 先过（lint.yml，workflow_call）：红了下面四类包一个都不出。
+  lint:
+    uses: ./.github/workflows/lint.yml
+
   build:
+    needs: lint
     strategy:
       fail-fast: false
       matrix:
@@ -116,6 +123,7 @@ jobs:
 
   android:
     name: android apk (arm64)
+    needs: lint
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -202,8 +210,63 @@ jobs:
           path: dist-android/*.apk
           if-no-files-found: error
 
+  # 核心 ABI 库（crates/dio_ffi）：给不用我们前端的宿主（游戏、插件）。
+  # 三个 target 各出一个包：动态库 + 静态库 + 头文件 + 协议文档 + 示例。
+  # 出包逻辑全在 `scripts/package-abi.sh`，这里只准备环境。
+  abi:
+    name: abi (${{ matrix.target }})
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: aarch64-linux-android
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: abi-${{ matrix.target }}
+
+      - name: Install Android NDK
+        if: matrix.target == 'aarch64-linux-android'
+        uses: android-actions/setup-android@v3
+
+      - name: NDK
+        if: matrix.target == 'aarch64-linux-android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "ndk;27.3.13750724"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+
+      - name: Package ABI
+        shell: bash
+        run: bash scripts/package-abi.sh --target ${{ matrix.target }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: abi-${{ matrix.target }}
+          path: |
+            target/abi/*.tar.gz
+            target/abi/*.zip
+          if-no-files-found: error
+
   release:
-    needs: [build, android]
+    needs: [build, android, abi]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

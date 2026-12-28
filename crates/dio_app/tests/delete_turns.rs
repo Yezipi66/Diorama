@@ -19,14 +19,22 @@ const CHAR_B: &str = "char_00000002";
 fn repo() -> (SqliteCharacterMemoryRepository, tempfile::TempDir) {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("memory.db");
-    (SqliteCharacterMemoryRepository::open(&path).expect("store"), dir)
+    (
+        SqliteCharacterMemoryRepository::open(&path).expect("store"),
+        dir,
+    )
 }
 
 fn session() -> SessionId {
     SessionId::new(SESSION)
 }
 
-fn say(repo: &mut SqliteCharacterMemoryRepository, who: &str, kind: SourceType, body: &str) -> String {
+fn say(
+    repo: &mut SqliteCharacterMemoryRepository,
+    who: &str,
+    kind: SourceType,
+    body: &str,
+) -> String {
     repo.append_turn(NewTurn::new(session(), CharacterId::new(who), kind, body).expect("a turn"))
         .expect("append")
         .as_str()
@@ -159,7 +167,10 @@ fn an_edited_line_takes_its_earlier_versions_entries_with_it() {
     let ids = two_rounds(&mut r);
     //  手改最后一句：账记在旧行上，新行是同一句话的另一个版本。
     let edited = r
-        .edit_turn_text_in_place("我好像受伤了。", &dio_core::transcript::TurnId::new(ids[3].clone()))
+        .edit_turn_text_in_place(
+            "我好像受伤了。",
+            &dio_core::transcript::TurnId::new(ids[3].clone()),
+        )
         .expect("edit");
     let report = delete_turns(&mut r, &[edited.as_str().to_owned()]).expect("delete");
     assert!(report.tail && report.state_restored);

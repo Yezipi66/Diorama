@@ -1081,9 +1081,12 @@ fn a_retry_defers_the_replacement_and_never_marks_the_queue() {
         .recent_of(dio_bg_queue::JobKind::StateLlm, 10)
         .expect("the jobs read");
     assert!(
-        jobs.iter().all(|job| job.status != dio_bg_queue::JobStatus::Pending),
+        jobs.iter()
+            .all(|job| job.status != dio_bg_queue::JobStatus::Pending),
         "a retry must not re-queue against the new version right away: {:?}",
-        jobs.iter().map(|j| (j.id.clone(), j.status.clone())).collect::<Vec<_>>(),
+        jobs.iter()
+            .map(|j| (j.id.clone(), j.status.clone()))
+            .collect::<Vec<_>>(),
     );
     for job in &jobs {
         let depends = dio_bg_queue::dependencies_of(&job.payload);
@@ -1150,12 +1153,10 @@ fn a_deferred_settlement_is_paid_on_the_next_startup() {
     let jobs = queue
         .recent_of(dio_bg_queue::JobKind::StateLlm, 20)
         .expect("the jobs read");
-    let settled = jobs
-        .iter()
-        .any(|job| {
-            let depends = dio_bg_queue::dependencies_of(&job.payload);
-            !depends.is_empty() && depends.iter().all(|id| current_turn_ids.contains(id))
-        });
+    let settled = jobs.iter().any(|job| {
+        let depends = dio_bg_queue::dependencies_of(&job.payload);
+        !depends.is_empty() && depends.iter().all(|id| current_turn_ids.contains(id))
+    });
     assert!(
         settled,
         "the startup must settle the current display version: {:?}",
@@ -1423,9 +1424,5 @@ fn a_continue_before_any_round_says_so() {
         out.contains("没有可接着说的上一轮"),
         "空会话上的继续要说出为什么没动：{out}"
     );
-    assert!(
-        rows(&f).is_empty(),
-        "什么都不该写进库里：{:?}",
-        rows(&f)
-    );
+    assert!(rows(&f).is_empty(), "什么都不该写进库里：{:?}", rows(&f));
 }

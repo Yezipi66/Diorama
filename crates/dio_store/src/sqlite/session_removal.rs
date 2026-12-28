@@ -248,8 +248,9 @@ impl SqliteCharacterMemoryRepository {
                 .query_map(params![session], |row| row.get::<_, String>(0))
                 .map_err(|e| StoreError::Sqlite(format!("read attachment paths: {e}")))?;
             for row in rows {
-                attachment_files
-                    .push(row.map_err(|e| StoreError::Sqlite(format!("read attachment path: {e}")))?);
+                attachment_files.push(
+                    row.map_err(|e| StoreError::Sqlite(format!("read attachment path: {e}")))?,
+                );
             }
         }
 

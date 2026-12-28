@@ -2083,7 +2083,8 @@ mod tests {
             "the state knob must be applied to the state lane only"
         );
         assert_eq!(
-            backoff.base_delay, Duration::from_millis(700),
+            backoff.base_delay,
+            Duration::from_millis(700),
             "the shared base must stay untouched for other lanes"
         );
     }

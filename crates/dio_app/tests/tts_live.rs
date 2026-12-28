@@ -45,7 +45,9 @@ fn a_line_is_read_segment_by_segment_with_the_tone_variant_and_cached() {
 
     for (i, seg) in segs.iter().enumerate() {
         let t = Instant::now();
-        let audio = lane.speak(&profile, &seg.text, &seg.cue, Some(&cache)).expect("speak");
+        let audio = lane
+            .speak(&profile, &seg.text, &seg.cue, Some(&cache))
+            .expect("speak");
         eprintln!(
             "seg {i}: {:?} cue={:?} tone={:?} bytes={} {:.1}s",
             seg.text,
@@ -56,10 +58,15 @@ fn a_line_is_read_segment_by_segment_with_the_tone_variant_and_cached() {
         );
         assert!(!audio.cached);
         assert_eq!(&audio.bytes[..4], b"RIFF");
-        assert_eq!(audio.tone.as_deref(), if i == 1 { Some("冷笑") } else { None });
+        assert_eq!(
+            audio.tone.as_deref(),
+            if i == 1 { Some("冷笑") } else { None }
+        );
         std::fs::write(out.join(format!("seg{i}.wav")), &audio.bytes).unwrap();
 
-        let again = lane.speak(&profile, &seg.text, &seg.cue, Some(&cache)).expect("cached");
+        let again = lane
+            .speak(&profile, &seg.text, &seg.cue, Some(&cache))
+            .expect("cached");
         assert!(again.cached, "second read comes from the cache");
         assert_eq!(again.bytes, audio.bytes);
     }
@@ -88,14 +95,29 @@ fn the_emotion_picks_its_voice_and_a_missing_one_falls_back_to_the_default() {
     .unwrap();
 
     let t = Instant::now();
-    let angry = lane.speak_as(&profile, "走吧。", "", Some("anger"), None).expect("anger");
-    eprintln!("anger: emotion={:?} {:.1}s", angry.emotion, t.elapsed().as_secs_f32());
+    let angry = lane
+        .speak_as(&profile, "走吧。", "", Some("anger"), None)
+        .expect("anger");
+    eprintln!(
+        "anger: emotion={:?} {:.1}s",
+        angry.emotion,
+        t.elapsed().as_secs_f32()
+    );
     assert_eq!(angry.emotion.as_deref(), Some("anger"));
     assert_eq!(angry.fallback, None);
 
     let t = Instant::now();
-    let scared = lane.speak_as(&profile, "走吧。", "", Some("fear"), None).expect("falls back");
-    eprintln!("fear: fallback={:?} {:.1}s", scared.fallback, t.elapsed().as_secs_f32());
-    assert!(scared.fallback.as_deref().is_some_and(|f| f.contains("no-such-voice/fear")));
+    let scared = lane
+        .speak_as(&profile, "走吧。", "", Some("fear"), None)
+        .expect("falls back");
+    eprintln!(
+        "fear: fallback={:?} {:.1}s",
+        scared.fallback,
+        t.elapsed().as_secs_f32()
+    );
+    assert!(scared
+        .fallback
+        .as_deref()
+        .is_some_and(|f| f.contains("no-such-voice/fear")));
     assert_eq!(&scared.bytes[..4], b"RIFF");
 }

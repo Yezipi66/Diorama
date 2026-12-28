@@ -12,9 +12,7 @@
 //!
 //! No assertions about quality — only observable timings and match evidence.
 
-use dio_retrieval::embedding::real::{
-    OnnxE5SmallBackend, BGE_SMALL_ZH_DIMENSION,
-};
+use dio_retrieval::embedding::real::{OnnxE5SmallBackend, BGE_SMALL_ZH_DIMENSION};
 use dio_retrieval::embedding::EmbeddingAdapter;
 use std::time::Instant;
 
@@ -52,7 +50,11 @@ fn probe_bge_latency() {
     let first = backend
         .embed_query(queries[0])
         .expect("first query must embed");
-    println!("PROBE first_query_ms={} dim={}", t1.elapsed().as_millis(), first.values().len());
+    println!(
+        "PROBE first_query_ms={} dim={}",
+        t1.elapsed().as_millis(),
+        first.values().len()
+    );
 
     let mut total = 0u128;
     for (i, q) in queries.iter().enumerate() {
@@ -60,8 +62,11 @@ fn probe_bge_latency() {
         let vec = backend.embed_query(q).expect("query must embed");
         let ms = t.elapsed().as_millis();
         total += ms;
-        println!("PROBE query{i}_ms={ms} dim={} norm={:.4}", vec.values().len(),
-            vec.values().iter().map(|v| v * v).sum::<f32>().sqrt());
+        println!(
+            "PROBE query{i}_ms={ms} dim={} norm={:.4}",
+            vec.values().len(),
+            vec.values().iter().map(|v| v * v).sum::<f32>().sqrt()
+        );
     }
     println!("PROBE avg_query_ms={}", total / queries.len() as u128);
 
@@ -80,10 +85,20 @@ fn probe_bge_latency() {
         let qv = backend.embed_query(q).expect("query");
         let mut best = (0usize, -1.0f32);
         for (di, dv) in doc_vecs.iter().enumerate() {
-            let dot: f32 = qv.values().iter().zip(dv.values().iter()).map(|(a, b)| a * b).sum();
-            if dot > best.1 { best = (di, dot); }
+            let dot: f32 = qv
+                .values()
+                .iter()
+                .zip(dv.values().iter())
+                .map(|(a, b)| a * b)
+                .sum();
+            if dot > best.1 {
+                best = (di, dot);
+            }
         }
-        println!("PROBE match q{qi} -> doc{} score={:.4} text={}", best.0, best.1, docs[best.0]);
+        println!(
+            "PROBE match q{qi} -> doc{} score={:.4} text={}",
+            best.0, best.1, docs[best.0]
+        );
     }
 }
 
@@ -101,8 +116,8 @@ fn probe_e5_latency_for_comparison() {
     }
 
     let t0 = Instant::now();
-    let backend = OnnxE5SmallBackend::shared_from_env()
-        .expect("e5 backend must load with configured paths");
+    let backend =
+        OnnxE5SmallBackend::shared_from_env().expect("e5 backend must load with configured paths");
     println!("PROBE-E5 load_ms={}", t0.elapsed().as_millis());
 
     let queries = [
@@ -127,10 +142,7 @@ fn probe_e5_latency_for_comparison() {
         total += ms;
         println!("PROBE-E5 query{i}_ms={ms} dim={}", vec.values().len());
     }
-    println!(
-        "PROBE-E5 avg_query_ms={}",
-        total / queries.len() as u128
-    );
+    println!("PROBE-E5 avg_query_ms={}", total / queries.len() as u128);
 
     let docs = [
         "苏晚母亲的耳朵不太好，声音小了听不见。",
@@ -146,8 +158,15 @@ fn probe_e5_latency_for_comparison() {
         let qv = backend.embed_query(q).expect("e5 query");
         let mut best = (0usize, -1.0f32);
         for (di, dv) in doc_vecs.iter().enumerate() {
-            let dot: f32 = qv.values().iter().zip(dv.values().iter()).map(|(a, b)| a * b).sum();
-            if dot > best.1 { best = (di, dot); }
+            let dot: f32 = qv
+                .values()
+                .iter()
+                .zip(dv.values().iter())
+                .map(|(a, b)| a * b)
+                .sum();
+            if dot > best.1 {
+                best = (di, dot);
+            }
         }
         println!(
             "PROBE-E5 match q{qi} -> doc{} score={:.4} text={}",

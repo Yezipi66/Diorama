@@ -271,6 +271,7 @@ impl PendingStore {
         Ok(to)
     }
 
+    /// 删掉一份提案的整个目录（驳回）；目录不在时报 `NotFound`。
     pub fn remove(&self, proposal_id: &str) -> Result<(), PendingError> {
         match std::fs::remove_dir_all(self.proposal_dir(proposal_id)) {
             Ok(()) => Ok(()),
@@ -316,7 +317,9 @@ pub fn withdraw_proposal(
         .map_err(PendingError::WrongState)?;
     //  有卡就进草稿箱，没卡才删意图。卡是花过钱的资产 —— 「不落盘」不等于「不存在」。
     match proposal.status {
-        crate::card_gen::ProposalStatus::Generated => Ok(Withdrawal::Parked(pending.park(proposal_id)?)),
+        crate::card_gen::ProposalStatus::Generated => {
+            Ok(Withdrawal::Parked(pending.park(proposal_id)?))
+        }
         crate::card_gen::ProposalStatus::Draft => {
             pending.remove(proposal_id)?;
             Ok(Withdrawal::Removed)
@@ -379,19 +382,25 @@ fn staged_expression_images(
     proposal_id: &str,
 ) -> Vec<(dio_core::expression::StandardExpression, String, Vec<u8>)> {
     let root = pending.proposal_dir(proposal_id);
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
-    entries.filter_map(|entry| {
-        let entry = entry.ok()?;
-        let path = entry.path();
-        let name = path.file_name()?.to_str()?.to_owned();
-        let rest = name.strip_prefix("expression_")?;
-        let (label, ext) = rest.split_once('.')?;
-        let label = dio_core::expression::StandardExpression::parse_label(label)?;
-        let bytes = std::fs::read(path).ok()?;
-        Some((label, ext.to_ascii_lowercase(), bytes))
-    }).collect()
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?.to_owned();
+            let rest = name.strip_prefix("expression_")?;
+            let (label, ext) = rest.split_once('.')?;
+            let label = dio_core::expression::StandardExpression::parse_label(label)?;
+            let bytes = std::fs::read(path).ok()?;
+            Some((label, ext.to_ascii_lowercase(), bytes))
+        })
+        .collect()
 }
 
+/// 批准一份提案：按 `namespace` 铸新 id，先写图再写卡，记下首个基线修订，
+/// 最后清掉提案。任何一步失败都撤回本次写入，提案留着可重试。
 pub fn approve_proposal(
     pending: &PendingStore,
     proposal_id: &str,
@@ -414,8 +423,8 @@ pub fn approve_proposal(
         .status
         .then(crate::card_gen::ProposalAction::Save)
         .map_err(PendingError::WrongState)?;
-    let id = mint_id(pending.cards_dir(), namespace)
-        .map_err(|e| PendingError::Mint(e.to_string()))?;
+    let id =
+        mint_id(pending.cards_dir(), namespace).map_err(|e| PendingError::Mint(e.to_string()))?;
     let mut card = proposal
         .to_card(&id)
         .map_err(|e| PendingError::Card(e.to_string()))?;
@@ -464,7 +473,9 @@ pub fn approve_proposal(
         .into_iter()
         .map(|(label, ext, bytes)| {
             let file = format!("{id}_expression_{}.{}", label.as_str(), ext);
-            card.extensions.expression_refs.insert(label.as_str().to_string(), file.clone());
+            card.extensions
+                .expression_refs
+                .insert(label.as_str().to_string(), file.clone());
             (file, bytes)
         })
         .collect();
@@ -684,7 +695,10 @@ mod tests {
         let drafts = store.list_drafts().expect("list drafts");
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].proposal_id, "prop-parked");
-        assert_eq!(store.read_draft("prop-parked").expect("read").card, proposal("prop-parked", 3).card);
+        assert_eq!(
+            store.read_draft("prop-parked").expect("read").card,
+            proposal("prop-parked", 3).card
+        );
 
         store.restore_draft("prop-parked").expect("restore");
         assert!(store.list_drafts().expect("drafts").is_empty());
@@ -713,7 +727,11 @@ mod tests {
             listed[0].card.as_object().is_some_and(|o| o.is_empty()),
             "草稿没有卡体"
         );
-        assert_eq!(listed[0].name_hint.as_deref(), Some("苏晚"), "预填提示要留着");
+        assert_eq!(
+            listed[0].name_hint.as_deref(),
+            Some("苏晚"),
+            "预填提示要留着"
+        );
         assert!(
             !f.cards
                 .join(".pending")
@@ -777,7 +795,11 @@ mod tests {
         let read = store.read(&draft.proposal_id).expect("read");
         assert_eq!(read.intent, "一个在渡口等了三天的信使");
         assert_eq!(read.importance, Importance::Major);
-        assert_eq!(read.name_hint.as_deref(), Some("苏晚"), "没改的那一行要留着");
+        assert_eq!(
+            read.name_hint.as_deref(),
+            Some("苏晚"),
+            "没改的那一行要留着"
+        );
         assert!(
             !f.cards
                 .join(".pending")
@@ -797,7 +819,10 @@ mod tests {
         let err = store
             .rewrite_draft(&proposal("prop-1", 0))
             .expect_err("成品不能原地改写");
-        assert!(matches!(err, PendingError::Card(_)), "错误类别要是卡，不是 IO");
+        assert!(
+            matches!(err, PendingError::Card(_)),
+            "错误类别要是卡，不是 IO"
+        );
     }
 
     /// 批准时把预览里改过的字段落进卡 —— 与角色管理页同一个校验器。
@@ -819,7 +844,10 @@ mod tests {
             IdNamespace::Cast,
             &[
                 ("core.name".to_string(), "林小晚".to_string()),
-                ("core.core_personality".to_string(), "沉静; 嘴硬".to_string()),
+                (
+                    "core.core_personality".to_string(),
+                    "沉静; 嘴硬".to_string(),
+                ),
             ],
         )
         .expect("approve");
@@ -855,7 +883,11 @@ mod tests {
         .expect_err("闭集字段写错要被拒");
         assert!(matches!(err, PendingError::Card(_)), "错误类别要是卡");
         assert!(
-            CardLibrary::load_dir(&f.cards).expect("library").iter().next().is_none(),
+            CardLibrary::load_dir(&f.cards)
+                .expect("library")
+                .iter()
+                .next()
+                .is_none(),
             "拒绝之后一张卡都不该落盘"
         );
         assert!(
@@ -985,7 +1017,7 @@ mod tests {
             IdNamespace::Cast,
             &[],
         )
-            .expect("approve");
+        .expect("approve");
         assert!(f.cards.join(format!("{id}.json")).is_file());
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         assert_eq!(library.len(), 1);
@@ -1032,8 +1064,16 @@ mod tests {
             avatar_crop: Some(serde_json::json!({"x": 0.25, "y": 0.0, "size": 0.5})),
         };
 
-        let id = approve_proposal(&store, "prop-1", &f.repo, 42, assets, IdNamespace::Cast, &[])
-            .expect("approve");
+        let id = approve_proposal(
+            &store,
+            "prop-1",
+            &f.repo,
+            42,
+            assets,
+            IdNamespace::Cast,
+            &[],
+        )
+        .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");
         assert_eq!(
@@ -1083,7 +1123,7 @@ mod tests {
             IdNamespace::Cast,
             &[],
         )
-            .expect("approve");
+        .expect("approve");
         let library = CardLibrary::load_dir(&f.cards).expect("library");
         let loaded = library.get(&id).expect("card loaded");
         assert_eq!(loaded.card.extensions.raw_ref, None);
@@ -1190,11 +1230,12 @@ mod world_book_tests {
 
         let file = cards.join(format!("{id}_worldbook.json"));
         assert!(file.exists(), "the world book lands beside the card");
-        let entries: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&file).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(entries[0]["content"], "灯塔在渡口以北", "entries stay verbatim");
+        let entries: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            entries[0]["content"], "灯塔在渡口以北",
+            "entries stay verbatim"
+        );
 
         let saved = crate::cards::load_card(cards.join(format!("{id}.json"))).unwrap();
         assert_eq!(
@@ -1234,7 +1275,10 @@ mod world_book_tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|name| name.contains("worldbook"))
             .collect();
-        assert!(entries.is_empty(), "no world book file without a book: {entries:?}");
+        assert!(
+            entries.is_empty(),
+            "no world book file without a book: {entries:?}"
+        );
         let saved = crate::cards::load_card(cards.join(format!("{id}.json"))).unwrap();
         assert!(saved.extensions.world_book_ref.is_none());
     }
