@@ -2383,6 +2383,35 @@ fn resync_kernel_from_store(
     }
 }
 
+/// 会话卡实例也从库里读回（v48）：删除发言撤回了长期评估存下的卡、桌面端手改了
+/// 卡，下一轮开口用的就是库里的那张。kernel 与角色表（下游读卡都从这里取）一起换。
+fn resync_instance_cards(
+    repo: &SqliteCharacterMemoryRepository,
+    session: &SessionId,
+    kernel: &mut SessionKernel,
+    characters: &mut [(CharacterId, CharacterCard, CharacterPosition, HealthStatus)],
+) {
+    for (id, card, ..) in characters.iter_mut() {
+        let Ok(Some(stored)) = repo.load_card_instance(session, id) else {
+            continue;
+        };
+        let live = kernel
+            .instance(id)
+            .ok()
+            .flatten()
+            .map(|i| i.content_hash.clone());
+        if live.as_deref() == Some(stored.content_hash.as_str()) {
+            continue;
+        }
+        if kernel
+            .replace_instance_card(id, stored.card.clone(), Some(stored.base_version))
+            .is_ok()
+        {
+            *card = stored.card;
+        }
+    }
+}
+
 /// Multi-character conversation loop.
 ///
 /// Runs a conversation where multiple characters share the same session.
@@ -2608,7 +2637,12 @@ where
                 let head = crate::card_apply::head_revision(&repo, id)
                     .map_err(|e| AppError::Turn(format!("cannot read the head of {id}: {e}")))?;
                 let instance = CardInstance::new(head.version, head.card);
-                if let Err(e) = repo.save_card_instance(&resolved.session, id, &instance) {
+                if let Err(e) = repo.save_card_instance_by(
+                    &resolved.session,
+                    id,
+                    &instance,
+                    &dio_store::StateSource::system(),
+                ) {
                     eprintln!("⚠ 无法持久化 {id} 的会话卡实例: {e}");
                 }
                 instance
@@ -4937,6 +4971,7 @@ where
         //  库是现在的真相：删除发言撤回的状态、设置页的手改都只写库。每轮开口前
         //  把绑定角色的健康、位置、心情、内在、关系从库里读回 kernel。
         resync_kernel_from_store(&repo, &resolved.session, &mut kernel, &mut director);
+        resync_instance_cards(&repo, &resolved.session, &mut kernel, &mut characters);
         for (id, pos) in sync_companions(&repo, &resolved.session, &mut kernel) {
             writeln!(out, "→ {id} 跟到了 {}", pos.scene_path()).map_err(io_failed)?;
         }
@@ -7892,11 +7927,12 @@ where
                     owner: action.owner.clone(),
                     body: action.body.clone(),
                 };
-                match crate::self_write::commit(
+                match crate::self_write::commit_from(
                     &mut repo,
                     &resolved.session,
                     &write,
                     recorded as u64,
+                    Some(character_turn_id.as_str()),
                 ) {
                     Ok(_) => {
                         //  M2: the character wrote, so it has not gone silent.
@@ -7979,8 +8015,17 @@ where
                             if known_bodies.iter().any(|k| crate::note_slot::is_near_duplicate(k, &body)) {
                                 continue;
                             }
-                            let write = crate::self_write::SelfWrite { owner: owner.clone(), body: body.clone() };
-                            match crate::self_write::commit(&mut repo, &resolved.session, &write, recorded as u64) {
+                            let write = crate::self_write::SelfWrite {
+                                owner: owner.clone(),
+                                body: body.clone(),
+                            };
+                            match crate::self_write::commit_from(
+                                &mut repo,
+                                &resolved.session,
+                                &write,
+                                recorded as u64,
+                                Some(character_turn_id.as_str()),
+                            ) {
                                 Ok(_) => {
                                     self_write_counter.record_write(&owner);
                                     known_bodies.push(body);
