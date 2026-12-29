@@ -142,13 +142,21 @@ fn renaming_a_zone_in_the_place_tree_rewrites_every_place_that_names_it() {
         .scene_trail(&SessionId::new(SESSION), &CharacterId::new(A))
         .expect("it reads");
     assert!(
-        stops.iter().all(|(_, p, _)| p == "城/钟楼广场/夜"),
-        "轨迹跟着改：{stops:?}"
+        stops.iter().all(|(_, p, _)| p == "城/钟楼广场/夜/顶层"),
+        "轨迹跟着改（v46 起轨迹存含 detail 的完整路径）：{stops:?}"
     );
     let scenes = column(&path, "SELECT scene_id FROM turns ORDER BY seq");
-    assert_eq!(scenes, vec!["城/钟楼广场/夜", "城/钟楼广场/夜"]);
+    assert_eq!(
+        scenes,
+        vec!["城/钟楼广场/夜/顶层", "城/钟楼广场/夜/顶层"],
+        "消息地点跟着改：隔音处的 scene_id 是含 detail 的四段路径（v46）"
+    );
     let cluster_paths = column(&path, "SELECT path FROM clusters ORDER BY since_seq");
-    assert_eq!(cluster_paths, vec!["城/钟楼广场/夜"]);
+    assert_eq!(
+        cluster_paths,
+        vec!["城/钟楼广场/夜"],
+        "簇按在场分组，路径只含三层（presence_events 取 realm/zone/scene），跟 detail 无关"
+    );
     let pending = repo.list_pending_map_changes(SESSION).expect("it lists");
     assert_eq!(pending[0].name, "城/钟楼广场/广场");
 }
@@ -178,9 +186,9 @@ fn renaming_the_realm_rewrites_the_first_segment() {
     assert_eq!(scenes, vec!["人间/钟楼/夜"]);
 }
 
-/// 改处：只动 detail 列，消息地点与簇路径不含 detail，不碰。
+/// 改处：动 detail 列；消息地点是隔音处的四段路径（v46），第四段也跟着改。
 #[test]
-fn renaming_the_detail_touches_only_the_detail_columns() {
+fn renaming_the_detail_rewrites_detail_columns_and_scene_ids() {
     let dir = tempdir();
     let path = dir.join("s.db");
     {
@@ -210,7 +218,11 @@ fn renaming_the_detail_touches_only_the_detail_columns() {
         "别处的 detail 不碰"
     );
     let scenes = column(&path, "SELECT scene_id FROM turns ORDER BY seq");
-    assert_eq!(scenes, vec!["城/钟楼/夜"], "消息地点不含 detail");
+    assert_eq!(
+        scenes,
+        vec!["城/钟楼/夜/钟楼顶层"],
+        "消息地点的第四段跟着改：隔音处的 scene_id 含 detail（v46），改名必须级联"
+    );
 }
 
 /// 同一层已经有叫新名字的地方 → 拒绝，一个字节不改。

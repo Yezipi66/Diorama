@@ -4411,7 +4411,10 @@ fn rename_segment(
     to: &str,
 ) -> Option<String> {
     let mut parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 3 {
+    //  v46 起隔音处的路径是四段（scene_id / 簇路径 / 排队路径都可能是）：
+    //  三段与四段都要命中，只认三段会把隔音处说的话留在旧名字上。
+    //  三段路径没有第四段，index=3 时自然不命中，不用另判。
+    if !matches!(parts.len(), 3 | 4) {
         return None;
     }
     for (at, expected) in guards {
