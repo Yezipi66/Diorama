@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use dio_app::cards::{create_card_in, IdNamespace};
 use dio_app::chat::{run_chat_extracting, ChatArgs, PipedLines};
-use dio_llm::StubChatModel;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -15,7 +14,8 @@ struct Fixture {
     db: PathBuf,
     hero: String,
     me: String,
-    side: String,
+    //  配角卡要建出来（dump 里才有第二个角色的存在感），但 id 本身没用到。
+    _side: String,
 }
 
 fn fixture() -> Fixture {
@@ -55,7 +55,7 @@ fn fixture() -> Fixture {
         db,
         hero: hero.card.character_id.to_string(),
         me: me.card.character_id.to_string(),
-        side: side.card.character_id.to_string(),
+        _side: side.card.character_id.to_string(),
     }
 }
 
@@ -90,7 +90,10 @@ fn play(f: &Fixture, dump: &str, script: &str) -> String {
     String::from_utf8(out).expect("output is utf-8")
 }
 
+/// 手动测量入口：`DUMP_PATH=/tmp/prompt.txt cargo test -p dio_app --test perf_probe -- --ignored`
+/// 没有 `DUMP_PATH` 就没法落盘，所以默认 `#[ignore]`，不挡全量 `cargo test`。
 #[test]
+#[ignore = "手动测量用：需要 DUMP_PATH 指出 dump 落盘位置（见文件头）"]
 fn dump_three_turns_with_state_changes() {
     let f = fixture();
     let dump = std::env::var("DUMP_PATH").expect("DUMP_PATH");

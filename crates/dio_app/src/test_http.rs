@@ -6,7 +6,7 @@
 //! connection carries one request and is closed after the reply, so the
 //! blocking client never waits on a keep-alive the server does not honour.
 
-#![cfg(test)]
+#![cfg(all(test, feature = "llm-http"))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
