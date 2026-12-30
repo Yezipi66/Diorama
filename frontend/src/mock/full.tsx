@@ -94,8 +94,8 @@ const SETTINGS: AppSettingsDto = {
   director_key_set: true,
   state_key_set: false,
   card_key_set: false,
-  chat_endpoint: "https://api.example.invalid/v1",
-  chat_model: "chat-model",
+  chat_endpoint: "https://api.shusheng.example/v1",
+  chat_model: "deepseek-v4.1-flash-1214",
   write_endpoint: "https://api.example.invalid/v1",
   write_model: "write-model",
   director_endpoint: "https://api.example.invalid/v1",
@@ -196,6 +196,34 @@ const DEFAULTS: Record<string, () => unknown> = {
   get_retrieval_attribution: () => [],
   get_cold_start_status: () => ({ active: false }),
   get_settings: () => SETTINGS,
+  list_endpoints: () => [
+    {
+      id: "ep1",
+      name: "书生端砚",
+      base_url: "https://api.shusheng.example/v1",
+      api_key: "",
+      key_set: true,
+      kind: "openai",
+      models: ["deepseek-v4.1-flash-1214", "deepseek-v4.1-mini"],
+    },
+    {
+      id: "ep2",
+      name: "云上推理",
+      base_url: "https://api.cloud.example/v1",
+      api_key: "",
+      key_set: true,
+      kind: "openai",
+      models: ["glm-5-air", "qwen4-72b"],
+    },
+  ],
+  try_lane: () => ({ summary: "连接正常，模型可正常调用。", millis: 820 }),
+  get_semantic_model_status: () => ({
+    supported: true,
+    platform: "linux",
+    model: { installed: false, path: "", files: [], bytes: 0 },
+    runtime: { installed: false, variant: "cpu", path: "", bytes: 0 },
+  }),
+  get_semantic_download_state: () => ({ variant: "cpu", downloaded: 64000000, total: 128000000 }),
   // 返回完整的 WorldView 形状，不是空数组：调用方按对象读 chapters / history，
   // 给数组会让 `[].chapters.map` 抛 TypeError，界面只能显示英文异常。
   get_world_lorebook: () => ({ present: false, chapters: [], enabled: {}, history: [] }),
@@ -256,6 +284,11 @@ function simulateReply() {
   }, 1100);
 }
 
+(window as unknown as { __TAURI_EVENT_PLUGIN_INTERNALS__: unknown }).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+  unregisterListener(_event: string, id: number) {
+    listeners.delete(id);
+  },
+};
 (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   transformCallback(cb: Handler) {
     callbackSeq += 1;
@@ -265,6 +298,11 @@ function simulateReply() {
   },
   unregisterCallback(id: number) {
     callbacks.delete(id);
+  },
+  // @tauri-apps/api v2 的 unlisten 清理走 __TAURI_EVENT_PLUGIN_INTERNALS__，
+  // mock 里事件表自己管理，空实现即可。
+  unregisterListener(_event: string, id: number) {
+    listeners.delete(id);
   },
   convertFileSrc: (p: string) => p,
   async invoke(cmd: string, args: Record<string, unknown>) {

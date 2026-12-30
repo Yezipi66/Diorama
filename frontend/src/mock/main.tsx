@@ -16,6 +16,7 @@ import ReactDOM from "react-dom/client";
 import "../index.css";
 import { NarrativeStream } from "../narrative/NarrativeStream";
 import { StartChatDialog } from "../narrative/StartChatDialog";
+import { SessionView } from "../sessions/SessionView";
 import { Toaster } from "../components/ui/sonner";
 import recorded from "./fixtures/recorded-session.json";
 
@@ -89,6 +90,11 @@ const COMMANDS: Record<string, () => unknown> = {
   start_chat: () => "Chat started",
 };
 
+(window as unknown as { __TAURI_EVENT_PLUGIN_INTERNALS__: unknown }).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+  unregisterListener(_event: string, id: number) {
+    listeners.delete(id);
+  },
+};
 (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   transformCallback(cb: Handler) {
     callbackSeq += 1;
@@ -98,6 +104,11 @@ const COMMANDS: Record<string, () => unknown> = {
   },
   unregisterCallback(id: number) {
     callbacks.delete(id);
+  },
+  // @tauri-apps/api v2 的 unlisten 清理走 __TAURI_EVENT_PLUGIN_INTERNALS__，
+  // mock 里事件表自己管理，空实现即可。
+  unregisterListener(_event: string, id: number) {
+    listeners.delete(id);
   },
   convertFileSrc: (p: string) => p,
   async invoke(cmd: string, args: Record<string, unknown>) {
@@ -143,13 +154,26 @@ function Mock({ running, sessionId }: { running: boolean; sessionId: string | nu
         </div>
         <StartChatDialog onStarted={() => {}} defaultOpen={SCENE === "5"} />
       </header>
-      <NarrativeStream
-        sessionId={sessionId}
-        running={running}
-        roster={ROSTER}
-        avatars={AVATARS}
-        positions={POSITIONS}
-      />
+      {SCENE === "7" ? (
+        // 只读预览（真机 2026-12-30：窗口对齐修复的验收页）。
+        <SessionView
+          session={{
+            session_id: SESSION,
+            title: "世界1",
+            turn_count: FIXTURE.history.length,
+            last_user_message_at: Date.now() - 60000,
+            last_reply_at: Date.now() - 30000,
+          }}
+        />
+      ) : (
+        <NarrativeStream
+          sessionId={sessionId}
+          running={running}
+          roster={ROSTER}
+          avatars={AVATARS}
+          positions={POSITIONS}
+        />
+      )}
       <Toaster />
     </div>
   );
@@ -170,6 +194,7 @@ function mount(running: boolean, sessionId: string | null) {
 // 4 = 世界注记
 // 5 = 打开开局对话框（未开局状态）
 // 6 = 运行时状态行（chat-note：`…世界正在变化...`）
+// 7 = 只读预览（SessionView：历史 + 分组走同一份 fixture）
 
 const SCENE = new URLSearchParams(location.search).get("scene") ?? "1";
 const scene = SCENE;
