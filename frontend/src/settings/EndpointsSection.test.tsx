@@ -159,7 +159,7 @@ describe("连接与模型：端点清单", () => {
     expect(keyInput.placeholder).toBe("已保存密钥，留空表示不改");
   });
 
-  it("五路行窄屏路名独占一行、端点/模型一整行，sm 起恢复单行网格", async () => {
+  it("五路卡片：路名与「测试连接」同在头部行，字段网格不再给路名留列", async () => {
     mount();
     await waitFor(() => expect(comboText("对话")).toContain("A 网关"));
     const chatRow = (screen.getByLabelText("对话端点与模型") as HTMLElement).closest(
@@ -167,13 +167,15 @@ describe("连接与模型：端点清单", () => {
     ) as HTMLElement;
     const chatClasses = chatRow.className.split(/\s+/);
     expect(chatClasses).toContain("grid-cols-2");
-    expect(chatClasses).toContain("sm:grid-cols-[56px_minmax(0,1fr)_72px_84px]");
-    expect((chatRow.firstElementChild as HTMLElement).className).toContain("col-span-2");
-    expect((chatRow.firstElementChild as HTMLElement).className).toContain("sm:col-span-1");
+    expect(chatClasses).toContain("sm:grid-cols-[minmax(0,1fr)_72px_84px]");
+    // 路名与按钮同在头部行：按钮不独占一行（真机 2026-12-30）。
+    const header = chatRow.previousElementSibling as HTMLElement;
+    expect(header.textContent).toContain("对话");
+    expect(header.querySelector('[data-testid="routing-chat-try"]')).toBeTruthy();
     const writeRow = (screen.getByLabelText("写入端点与模型") as HTMLElement).closest(
       ".grid",
     ) as HTMLElement;
-    expect(writeRow.className.split(/\s+/)).toContain("sm:grid-cols-[56px_minmax(0,1fr)_72px]");
+    expect(writeRow.className.split(/\s+/)).toContain("sm:grid-cols-[minmax(0,1fr)_72px]");
   });
 
   it("新敲的密钥默认遮住，可以显式显示", async () => {
@@ -737,15 +739,15 @@ describe("连接与模型：导演的决策模型", () => {
   });
 });
 
-describe("连接与模型：试一下与导演用", () => {
-  it("绑了端点的一路可以试一下，结论显示在那一行；没绑的一路按钮不可用", async () => {
-    tryLane.mockResolvedValue({ summary: "通了：「好」", millis: 820 });
+describe("连接与模型：测试连接与导演用", () => {
+  it("绑了端点的一路可以测试连接，结论显示在路名一行；没绑的一路按钮不可用", async () => {
+    tryLane.mockResolvedValue({ summary: "连接正常，模型可正常调用。", millis: 820 });
     mount();
     const chatTry = await screen.findByTestId("routing-chat-try");
     expect((screen.getByTestId("routing-write-try") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(chatTry);
     await waitFor(() => expect(tryLane).toHaveBeenCalledWith("chat", undefined));
-    expect((await screen.findByTestId("routing-chat-try-result")).textContent).toBe("通了：「好」（0.8 秒）");
+    expect((await screen.findByTestId("routing-chat-try-result")).textContent).toBe("连接正常，模型可正常调用。（0.8 秒）");
   });
 
   it("失败的原因原样显示", async () => {

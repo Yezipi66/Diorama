@@ -7,14 +7,15 @@ import { render, screen, waitFor } from "@testing-library/react";
  * 前端测试**不碰后端**：mock 掉 api 模块。
  */
 
-const getSessionHistoryMock = vi.fn();
+const getSessionHistoryPageMock = vi.fn();
 const groupTurnsMock = vi.fn();
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
-    getSessionHistory: (id: string) => getSessionHistoryMock(id),
+    getSessionHistoryPage: (id: string, beforeSeq: number | null, rounds: number) =>
+      getSessionHistoryPageMock(id, beforeSeq, rounds),
     groupTurns: (id: string, limit: number) => groupTurnsMock(id, limit),
   };
 });
@@ -32,30 +33,34 @@ const SESSION: SessionSummaryDto = {
 
 describe("SessionView", () => {
   beforeEach(() => {
-    getSessionHistoryMock.mockReset();
+    getSessionHistoryPageMock.mockReset();
     groupTurnsMock.mockReset();
-    getSessionHistoryMock.mockResolvedValue([
-      // `getSessionHistory` 返回的**已经是** Message[]（api 层把后端的
-      // ChatOutput 转换过了），不是后端的原始 DTO —— mock 要照着真实
-      // 契约给，否则渲染层拿到的字段全是 undefined。
-      {
-        id: "t1",
-        turn_id: "t1",
-        role: "user",
-        text: "这雨停得急。",
-        character_id: null,
-        timestamp: 0,
-      },
-      {
-        id: "t2",
-        turn_id: "t2",
-        role: "character",
-        text: "无妨。",
-        character_id: "char_001",
-        characterName: "剑修",
-        timestamp: 0,
-      },
-    ]);
+    // `getSessionHistoryPage` 返回的**已经是** HistoryPage（api 层把后端的
+    // ChatOutput 转换过了），不是后端的原始 DTO —— mock 要照着真实
+    // 契约给，否则渲染层拿到的字段全是 undefined。
+    getSessionHistoryPageMock.mockResolvedValue({
+      messages: [
+        {
+          id: "t1",
+          turn_id: "t1",
+          role: "user",
+          text: "这雨停得急。",
+          character_id: null,
+          timestamp: 0,
+        },
+        {
+          id: "t2",
+          turn_id: "t2",
+          role: "character",
+          text: "无妨。",
+          character_id: "char_001",
+          characterName: "剑修",
+          timestamp: 0,
+        },
+      ],
+      hasMore: false,
+      firstSeq: null,
+    });
     groupTurnsMock.mockResolvedValue([
       {
         group_id: "g_1",
@@ -109,8 +114,15 @@ describe("SessionView", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("历史与分组用同一把尺子：回合数给到发言记录数，靠前的组不再只剩场景行", async () => {
+    render(<SessionView session={SESSION} />);
+    await waitFor(() => expect(screen.getByText("这雨停得急。")).toBeTruthy());
+    expect(getSessionHistoryPageMock).toHaveBeenCalledWith("story_00000042", null, 2);
+    expect(groupTurnsMock).toHaveBeenCalledWith("story_00000042", 3);
+  });
+
   it("空会话给出空态，不是空白", async () => {
-    getSessionHistoryMock.mockResolvedValue([]);
+    getSessionHistoryPageMock.mockResolvedValue({ messages: [], hasMore: false, firstSeq: null });
     groupTurnsMock.mockResolvedValue([]);
     render(<SessionView session={SESSION} />);
     await waitFor(() =>
@@ -119,7 +131,7 @@ describe("SessionView", () => {
   });
 
   it("读失败时说明原因", async () => {
-    getSessionHistoryMock.mockRejectedValue(new Error("no such table"));
+    getSessionHistoryPageMock.mockRejectedValue(new Error("no such table"));
     render(<SessionView session={SESSION} />);
     await waitFor(() => expect(screen.getByText(/读取失败/)).toBeTruthy());
   });

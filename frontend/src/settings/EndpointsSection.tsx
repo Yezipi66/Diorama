@@ -792,13 +792,13 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
   const syncedSettings = useRef<AppSettingsDto | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** 每一路「试一下」的结果；只在这一页里有意义。 */
+  /** 每一路「测试连接」的结果；只在这一页里有意义。 */
   const [probes, setProbes] = useState<Partial<Record<LaneId, { busy: boolean; text: string; ok: boolean }>>>({});
   /** 语音一路试读用的声音名；空 = 后端默认（alloy）。 */
   const [probeVoice, setProbeVoice] = useState("");
 
   const runProbe = async (id: LaneId) => {
-    setProbes((prev) => ({ ...prev, [id]: { busy: true, text: "正在试…", ok: true } }));
+    setProbes((prev) => ({ ...prev, [id]: { busy: true, text: "正在测试连接…", ok: true } }));
     try {
       const result = await tryLane(id, id === "tts" ? probeVoice : undefined);
       const seconds = (result.millis / 1000).toFixed(1);
@@ -1351,12 +1351,51 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
               const usable = (cards ?? []).filter((card) => laneAccepts(lane.id, card.kind));
               // 手机竖屏放不下一行五格：端点被截成半个字、模型名缩成小方块。
               // 窄屏改成「路名独占一行做标题，字段两两一行」；`sm:` 起恢复单行网格。
+              // 真机 2026-12-30：「试一下」独占一行不像样，按钮挪进路名那一行，
+              // 字段网格去掉路名占的那列，端点/模型拿回完整宽度。
               const rowClass = lane.thinking
-                ? "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_72px_84px]"
-                : "grid grid-cols-2 items-end gap-2 rounded-lg border border-border-hairline p-3 sm:grid-cols-[56px_minmax(0,1fr)_72px]";
+                ? "grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_72px_84px]"
+                : "grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_72px]";
               return (
-                <div key={lane.id} className={rowClass}>
-                  <div className="col-span-2 pb-1 text-xs text-muted-foreground sm:col-span-1">{lane.label}</div>
+                <div key={lane.id} className="space-y-2 rounded-lg border border-border-hairline p-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="text-xs text-muted-foreground">{lane.label}</span>
+                    {lane.id === "tts" ? (
+                      <Input
+                        aria-label="测试用的声音"
+                        value={probeVoice}
+                        onChange={(e) => setProbeVoice(e.target.value)}
+                        placeholder="声音名，默认 alloy"
+                        className="h-7 w-40 text-xs"
+                      />
+                    ) : null}
+                    {probes[lane.id] ? (
+                      <span
+                        role="status"
+                        data-testid={`routing-${lane.id}-try-result`}
+                        className={`min-w-0 flex-1 basis-48 break-all text-caption ${
+                          probes[lane.id]?.ok ? "text-muted-foreground" : "text-destructive"
+                        }`}
+                      >
+                        {probes[lane.id]?.text}
+                      </span>
+                    ) : null}
+                    {lane.id !== "portrait" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="ml-auto h-7 px-2 text-xs"
+                        data-testid={`routing-${lane.id}-try`}
+                        disabled={dirty || probes[lane.id]?.busy || !draft.endpointId}
+                        title={dirty ? "先保存连接配置再测试" : !draft.endpointId ? "这一路还没有绑端点" : undefined}
+                        onClick={() => void runProbe(lane.id)}
+                      >
+                        测试连接
+                      </Button>
+                    ) : null}
+                  </div>
+                <div className={rowClass}>
                   <div className="col-span-2 min-w-0 space-y-1 sm:col-span-1">
                     <Label className="whitespace-nowrap text-micro text-muted-foreground">
                       端点/模型
@@ -1461,39 +1500,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       </div>
                     </div>
                   ) : null}
-                  {lane.id !== "portrait" ? (
-                    <div className="col-span-2 flex flex-wrap items-center gap-2 sm:col-span-full">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid={`routing-${lane.id}-try`}
-                        disabled={dirty || probes[lane.id]?.busy || !draft.endpointId}
-                        title={dirty ? "先保存连接配置再试" : !draft.endpointId ? "这一路还没有绑端点" : undefined}
-                        onClick={() => void runProbe(lane.id)}
-                      >
-                        试一下
-                      </Button>
-                      {lane.id === "tts" ? (
-                        <Input
-                          aria-label="试读用的声音"
-                          value={probeVoice}
-                          onChange={(e) => setProbeVoice(e.target.value)}
-                          placeholder="声音名，默认 alloy"
-                          className="h-8 w-40 text-xs"
-                        />
-                      ) : null}
-                      {probes[lane.id] ? (
-                        <span
-                          role="status"
-                          data-testid={`routing-${lane.id}-try-result`}
-                          className={`min-w-0 break-all text-caption ${probes[lane.id]?.ok ? "text-muted-foreground" : "text-destructive"}`}
-                        >
-                          {probes[lane.id]?.text}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
+                </div>
                 </div>
               );
             })}

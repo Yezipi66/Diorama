@@ -10858,6 +10858,30 @@ fn semantic_model_urls(source: Option<&str>) -> Vec<(&'static str, String)> {
 const ORT_RELEASE_BASE: &str = "https://github.com/microsoft/onnxruntime/releases/download/v1.21.0";
 const SEMANTIC_PROGRESS_EVENT: &str = "semantic-model-progress";
 
+/// 下载进行中的共享状态：界面关掉再打开，从这里恢复进度条（真机 2026-12-30：
+/// 进度原来只走事件，切出去再回来就「不知道下载了没有」）。`None` = 没有下载在跑。
+static SEMANTIC_DOWNLOAD: std::sync::Mutex<Option<SemanticDownloadLive>> =
+    std::sync::Mutex::new(None);
+
+/// 一次进行中的下载给界面看的最小事实：哪个变体、到哪了。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SemanticDownloadLive {
+    variant: String,
+    downloaded: u64,
+    total: u64,
+}
+
+/// 离开作用域就清掉「下载中」标记：提前出错、成功收尾，都走这一个出口。
+struct SemanticDownloadGuard;
+impl Drop for SemanticDownloadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut live) = SEMANTIC_DOWNLOAD.lock() {
+            *live = None;
+        }
+    }
+}
+
 const ERR_CACHE: &str = "缓存目录暂不可用，操作未开始。";
 const ERR_VARIANT: &str = "运行时版本参数无效，下载未开始。";
 const ERR_PLATFORM: &str = "当前系统架构的运行时版本暂未支持，桌面 x86_64 可用。";
@@ -11210,6 +11234,12 @@ impl Drop for DirSwap {
 }
 
 fn emit_progress(app: &tauri::AppHandle, downloaded: u64, total: u64) {
+    if let Ok(mut live) = SEMANTIC_DOWNLOAD.lock() {
+        if let Some(state) = live.as_mut() {
+            state.downloaded = downloaded;
+            state.total = total;
+        }
+    }
     let _ = app.emit(
         SEMANTIC_PROGRESS_EVENT,
         SemanticProgress { downloaded, total },
@@ -11390,6 +11420,21 @@ fn download_semantic_model_blocking(
     if variant != "cpu" && variant != "gpu" {
         return Err(ERR_VARIANT.to_string());
     }
+    //  防重闸：前一次下载还在后台跑时再点一次，会出现两个下载同时装目录。
+    {
+        let mut live = SEMANTIC_DOWNLOAD
+            .lock()
+            .map_err(|_| ERR_INSTALL.to_string())?;
+        if live.is_some() {
+            return Err("已有下载在进行中，等它结束再试。".to_owned());
+        }
+        *live = Some(SemanticDownloadLive {
+            variant: variant.clone(),
+            downloaded: 0,
+            total: 0,
+        });
+    }
+    let _download_guard = SemanticDownloadGuard;
     let asset = runtime_asset(&variant, source)?;
     let (model_dir, runtime_dir) = semantic_model_paths()?;
     let models_root = model_dir
@@ -11455,6 +11500,13 @@ fn download_semantic_model_blocking(
     let _ = wire_env_from_paths(&model_dir, &runtime_dir);
     emit_progress(app, downloaded, total.max(downloaded));
     Ok(())
+}
+
+/// 界面重开时从这里恢复下载进度；没有下载在跑就是 None。
+#[tauri::command]
+fn get_semantic_download_state() -> Option<SemanticDownloadLive> {
+    let live = SEMANTIC_DOWNLOAD.lock().ok()?;
+    live.clone()
 }
 
 /// 只读查询状态，绝不下载。
@@ -11989,6 +12041,7 @@ pub fn run() {
             reject_card_proposal,
             approve_and_join,
             get_card_proposal_raw,
+            get_semantic_download_state,
             get_semantic_model_status,
             download_semantic_model,
             delete_semantic_model,

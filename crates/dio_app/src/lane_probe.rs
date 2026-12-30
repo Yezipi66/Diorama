@@ -1,4 +1,4 @@
-//! 设置页每一路旁边的「试一下」：用这一路**已保存**的设置发一次最短的请求，
+//! 设置页每一路旁边的「测试连接」：用这一路**已保存**的设置发一次最短的请求，
 //! 当场说清通不通、错在哪。
 //!
 //! 所有者 2026-12-26：语音和决策模型以前只在测试机上用环境变量验过，从没从设置
@@ -13,7 +13,7 @@ use crate::config::Settings;
 /// 一次试探的结果，给界面直接显示。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaneProbe {
-    /// 一句给人看的结论（「通了：……」）。
+    /// 一句给人看的结论（「连接正常，……」）。
     pub summary: String,
     /// 用了多少毫秒。
     pub millis: u64,
@@ -44,7 +44,7 @@ pub fn try_lane(settings: &Settings, lane: &str, voice: Option<&str>) -> Result<
             (try_decision(settings)?, None)
         }
         "chat" | "write" | "director" | "state" | "card" => (try_text(settings, lane)?, None),
-        other => return Err(format!("这一路不支持试一下：{other}")),
+        other => return Err(format!("不支持测试这一路：{other}")),
     };
     Ok(LaneProbe {
         summary,
@@ -81,9 +81,9 @@ fn try_text(settings: &Settings, lane: &str) -> Result<String, String> {
         .map_err(|e| format!("请求失败：{}", crate::chat::chat_error_label(&e)))?;
     let text: String = reply.text.trim().chars().take(40).collect();
     if text.is_empty() {
-        return Err("通了，但模型回了空内容。".to_owned());
+        return Err("连接正常，但模型返回了空回复。".to_owned());
     }
-    Ok(format!("通了：「{text}」"))
+    Ok("连接正常，模型可正常调用。".to_owned())
 }
 
 #[cfg(feature = "llm-http")]
@@ -108,13 +108,9 @@ fn try_decision(settings: &Settings) -> Result<String, String> {
         "probe": {"type": "noul", "instructions": "下面这句话是不是一句问候：你好"}
     });
     use crate::director_decider::DecisionBackend as _;
-    let answers = backend.ask("连接测试", &question)?;
-    let shown: String = serde_json::Value::Object(answers)
-        .to_string()
-        .chars()
-        .take(80)
-        .collect();
-    Ok(format!("通了：决策接口回答 {shown}"))
+    //  回答内容只用来证明接口真的在工作；给用户的结论一句话就够。
+    let _answers = backend.ask("连接测试", &question)?;
+    Ok("连接正常，决策接口可正常调用。".to_owned())
 }
 
 #[cfg(feature = "llm-http")]
@@ -133,7 +129,7 @@ fn try_tts(settings: &Settings, voice: Option<&str>) -> Result<(String, Option<S
     let req = lane.request_for(&profile, PROBE_SPEECH, "", None);
     let bytes = lane.post(&req.body)?;
     if bytes.is_empty() {
-        return Err("通了，但语音接口回了空音频。".to_owned());
+        return Err("连接正常，但语音接口返回了空音频。".to_owned());
     }
     let audio = crate::tts_lane::Audio {
         bytes,
@@ -145,9 +141,9 @@ fn try_tts(settings: &Settings, voice: Option<&str>) -> Result<(String, Option<S
     };
     Ok((
         format!(
-            "通了：合成了 {} KB 音频，声音 {}",
-            audio.bytes.len() / 1024,
-            profile.voice
+            "连接正常，语音合成可正常调用（声音 {}，{} KB）。",
+            profile.voice,
+            audio.bytes.len() / 1024
         ),
         Some(audio.data_url()),
     ))

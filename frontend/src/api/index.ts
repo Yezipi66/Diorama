@@ -852,7 +852,7 @@ export async function setPlaceOpenToParent(
   });
 }
 
-/** 「试一下」的结果：一句结论、耗时，语音一路另带可播放的音频。 */
+/** 「测试连接」的结果：一句结论、耗时，语音一路另带可播放的音频。 */
 export interface LaneProbeDto {
   summary: string;
   millis: number;
@@ -1664,6 +1664,18 @@ export interface SemanticModelStatus {
 /** 只读查询，绝不下载。 */
 export async function getSemanticModelStatus(): Promise<SemanticModelStatus> {
   return invoke<SemanticModelStatus>("get_semantic_model_status", {});
+}
+
+/** 进行中的一场下载：界面重开时从这里恢复进度条；没有下载就是 null。 */
+export interface SemanticDownloadLive {
+  variant: string;
+  downloaded: number;
+  total: number;
+}
+
+/** 后端有没有下载在跑、到哪了（进度同时仍走 `semantic-model-progress` 事件）。 */
+export async function getSemanticDownloadState(): Promise<SemanticDownloadLive | null> {
+  return invoke<SemanticDownloadLive | null>("get_semantic_download_state", {});
 }
 
 /** 模型下载源：`hf` 直连 huggingface.co，`hf-mirror` 走国内镜像 hf-mirror.com。 */

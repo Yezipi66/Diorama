@@ -6,9 +6,10 @@ import { SettingsDialog } from "./SettingsDialog";
 
 type ProgressHandler = (event: { payload: { downloaded: number; total: number } }) => void;
 
-const { getSemanticModelStatus, downloadSemanticModel, deleteSemanticModel, progressHandlers, isAndroid } =
+const { getSemanticModelStatus, getSemanticDownloadState, downloadSemanticModel, deleteSemanticModel, progressHandlers, isAndroid } =
   vi.hoisted(() => ({
     getSemanticModelStatus: vi.fn(),
+    getSemanticDownloadState: vi.fn(),
     downloadSemanticModel: vi.fn(),
     deleteSemanticModel: vi.fn(),
     progressHandlers: [] as ProgressHandler[],
@@ -23,6 +24,7 @@ vi.mock("../layout/windowApi", () => ({
 // SettingsDialog 整页渲染还要这几路；缺一路它会在读取设置时抛错，新页根本出不来。
 vi.mock("../api", () => ({
   getSemanticModelStatus: () => getSemanticModelStatus(),
+  getSemanticDownloadState: () => getSemanticDownloadState(),
   downloadSemanticModel: (variant: "cpu" | "gpu", source?: string) => downloadSemanticModel(variant, source),
   deleteSemanticModel: () => deleteSemanticModel(),
   getSettings: () =>
@@ -93,6 +95,9 @@ const INSTALLED = makeStatus({
 beforeEach(() => {
   isAndroid.value = false;
   getSemanticModelStatus.mockReset();
+  // 没有下载在跑（null）：有下载在跑的恢复，单独的用例里再改。
+  getSemanticDownloadState.mockReset();
+  getSemanticDownloadState.mockResolvedValue(null);
   downloadSemanticModel.mockReset();
   deleteSemanticModel.mockReset();
   progressHandlers.length = 0;
@@ -152,6 +157,22 @@ describe(
     expect(screen.queryByTestId("semantic-download")).toBeNull();
     finishDownload();
     await waitFor(() => expect(downloadSemanticModel).toHaveBeenCalledWith("cpu", "hf"));
+  });
+
+  it("切出去再回来：进行中的下载从后端恢复，不等下一次事件", async () => {
+    // 挂载时后端报告还有一场下载在跑：进度条直接按上报的数字恢复。
+    getSemanticDownloadState.mockResolvedValue({ variant: "cpu", downloaded: 50, total: 100 });
+    render(<SemanticModelSection />);
+    expect(await screen.findByTestId("semantic-progress")).toBeTruthy();
+    expect(screen.getByTestId("semantic-progress-text").textContent).toContain("50%");
+    expect(screen.queryByTestId("semantic-download")).toBeNull();
+  });
+
+  it("已有下载在跑时再点下载，给出后端的具体原因", async () => {
+    downloadSemanticModel.mockRejectedValue("已有下载在进行中，等它结束再试。");
+    render(<SemanticModelSection />);
+    fireEvent.click(await screen.findByTestId("semantic-download"));
+    expect(await screen.findByText(/已有下载在进行中/)).toBeTruthy();
   });
 
   it("已安装但当前未启用时照实显示未启用", async () => {

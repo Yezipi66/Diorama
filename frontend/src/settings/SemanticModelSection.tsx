@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   deleteSemanticModel,
   downloadSemanticModel,
+  getSemanticDownloadState,
   getSemanticModelStatus,
   type SemanticModelSource,
   type SemanticModelStatus,
@@ -71,6 +72,12 @@ function SemanticModelPanel() {
     setLoadError(null);
     try {
       setStatus(await getSemanticModelStatus());
+      //  真机 2026-12-30：下载在后台继续跑，进度却只存在组件内存里——切出去
+      //  再回来，「下载了没有」无从知道。重开页面时先问后端：有下载在跑就恢复
+      //  进度条；事件随后照常来刷新数字。
+      const live = await getSemanticDownloadState().catch(() => null);
+      setDownloading(live !== null);
+      setProgress(live ? { downloaded: live.downloaded, total: live.total } : null);
     } catch {
       setStatus(null);
       setLoadError("读取语义召回模型状态失败。");
@@ -92,10 +99,12 @@ function SemanticModelPanel() {
     try {
       await downloadSemanticModel(variant, source);
       await refresh();
-    } catch {
-      setActionError("下载模型失败，操作未生效。");
+    } catch (e) {
+      //  后端给的是具体原因（网络中断 / 已有下载在进行中），照实说。
+      setActionError(String(e));
     } finally {
       setDownloading(false);
+      setProgress(null);
     }
   };
 

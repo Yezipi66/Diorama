@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { ScrollArea } from "../components/ui/scroll-area";
-import { getSessionHistory, groupTurns, type SessionSummaryDto } from "../api";
+import { getSessionHistoryPage, groupTurns, type SessionSummaryDto } from "../api";
 import { buildStreamSections } from "../narrative/mergeSpeakerRuns";
 import { joinTurnGroups, type TurnGroupDto } from "../narrative/joinTurnGroups";
 import { TurnGroup } from "../narrative/TurnGroup";
@@ -47,13 +47,17 @@ export function SessionView({ session, onBack, onEnter }: SessionViewProps) {
     setGroups([]);
 
     void Promise.all([
-      getSessionHistory(session.session_id),
-      groupTurns(session.session_id, 50) as Promise<TurnGroupDto[]>,
+      //  分组与历史必须**同一把尺子**：实时流按用户回合取页，这里一次取全
+      //  （回合数给到发言记录数即可，行数 ≥ 回合数）。原先「最近 50 行 + 最近
+      //  50 组」两把尺子对不上：行窗口只盖住靠后的组，靠前的组 join 不到
+      //  消息，整屏只剩组头场景行（真机 2026-12-30）。
+      getSessionHistoryPage(session.session_id, null, session.turn_count),
+      groupTurns(session.session_id, session.turn_count + 1),
     ])
-      .then(([history, groupDtos]) => {
+      .then(([page, groupDtos]) => {
         if (cancelled) return;
-        setMessages(history);
-        setGroups(groupDtos ?? []);
+        setMessages(page.messages);
+        setGroups((groupDtos ?? []) as TurnGroupDto[]);
       })
       .catch((e) => {
         if (!cancelled) setError(String(e));
