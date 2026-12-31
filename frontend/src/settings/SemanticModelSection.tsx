@@ -197,7 +197,7 @@ function SemanticModelPanel() {
       <SectionFrame>
         <p className="text-sm">{missing}</p>
         <p className="text-xs text-muted-foreground">
-          来源：bge-small-zh-v1.5 的 ONNX 导出（Xenova）与 ONNX Runtime 官方发布（MIT 许可）。
+          来源：bge-small-zh-v1.5（Xenova ONNX）与 ONNX Runtime（MIT 许可）。
         </p>
         <p className="text-xs text-muted-foreground">
           {android

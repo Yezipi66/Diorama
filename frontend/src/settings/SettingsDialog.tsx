@@ -779,7 +779,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                     field="note_slot_enabled"
                     title="角色演变"
                     label="角色自己记下变化"
-                    description="开启时，角色每说完一句，顺手记下这一回合值得带走的事，以及对他人看法、自己心情的变化，之后开口时用得上；记下的内容只给运行时看，不出现在台词里。关闭后角色只在主动调用记忆工具时才记，多数模型很少这样做。"
+                    description="开启后角色每回合自动记笔记，供之后参考；记的内容不进台词。"
                     onSaved={reload}
                   />
                 ) : null}
@@ -793,7 +793,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                     title="代演"
                     label="代演后立即让角色接话"
                     defaultOn={false}
-                    description="开启时，用 /as 替角色写下一句后，导演立即安排下一位接话；关闭时只记下这句台词，等玩家下一句再继续。"
+                    description="用 /as 代演后，导演立即安排下一位接话，而不是等玩家的下一句。"
                     onSaved={reload}
                   />
                 ) : null}
@@ -807,7 +807,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                     title="自动朗读"
                     label="新台词自动朗读"
                     defaultOn={false}
-                    description="开启时，角色说完一句就用该角色的声音读出来；关闭时长按台词选「朗读」。先在「连接与模型」接好语音一路，并在角色页给角色配好声音。"
+                    description="角色说完就用她的声音读出来；需先接好语音一路并给角色配好声音。"
                     onSaved={reload}
                   />
                 ) : null}
@@ -831,7 +831,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                       title="删除时撤回"
                       label="删除发言时撤回发言带来的变化"
                       effect="删除立即按新设置处理；重说最近一个用户回合从下次开始对话起按新设置处理。"
-                      description="开启时，删除发言会一并撤回所删发言带来的变化：健康、位置、心情、关系与内在。之后另有发言或手动修改改过的项，以最后一次修改为准；手动修改本身不会因删除发言而撤回。重新生成同样按此处理。关闭后只删除发言，角色状态保持现在的样子。撤回功能启用之前的旧发言没有变化记录，删除后状态保持不变。"
+                      description="开启时删除发言会一并撤回所删发言带来的状态变化；撤回启用前的旧发言没有记录。关闭后只删除发言，状态保持现在的样子。"
                       onSaved={reload}
                     />
                     <LaneSwitch
@@ -841,7 +841,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                       label="位置也一并撤回"
                       disabled={settings.retract_on_delete === false}
                       effect="删除立即按新设置处理；重说最近一个用户回合从下次开始对话起按新设置处理。"
-                      description="关闭后撤回时跳过位置，角色停在现在的场景，其余照常撤回。追随者与寄宿者的位置跟随玩家，不单独撤回。仅在上一项开启时可用。"
+                      description="关闭后位置不撤回，角色停在原地；其余照常撤回。"
                       onSaved={reload}
                     />
                   </>
@@ -853,10 +853,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
               <section data-slot="settings-semantic-recall" className="grid gap-2">
                 <h3 className="font-serif text-sm font-semibold">记忆召回</h3>
                 <p className="text-xs text-muted-foreground">
-                  查询与记忆分别编码为向量并做 L2 归一化，查询带 bge 指令前缀。两者用余弦相似度比较。
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  相似度达到门槛的记忆按相似度排序，最多 5 条进入对话。默认值 0.5 经五类角色扮演场景实测：正确召回 15 条，误召回 0 条。
+                  按语义相似度找回与当前对话相关的记忆，最多 5 条进入对话；门槛在下方调整。
                 </p>
               </section>
               <SemanticModelSection active={activePage === "semantic-model"} />

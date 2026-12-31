@@ -409,14 +409,13 @@ describe(
     await waitFor(() => expect(save.hasAttribute("disabled")).toBe(true));
   });
 
-  it("语义召回页说明召回方式并展示实测门槛", async () => {
+  it("语义召回页一句话说明召回方式与门槛位置", async () => {
     await openPage("语义召回模型");
     const page = screen.getByTestId("settings-page-semantic-model");
     const text = page.textContent ?? "";
-    expect(text).toContain("L2 归一化");
-    expect(text).toContain("余弦相似度");
+    expect(text).toContain("按语义相似度找回");
     expect(text).toContain("最多 5 条进入对话");
-    expect(text).toContain("正确召回 15 条，误召回 0 条");
+    expect(text).toContain("门槛在下方调整");
     expect((screen.getByTestId("field-semantic-recall-threshold") as HTMLInputElement).value).toBe("0.5");
   });
 

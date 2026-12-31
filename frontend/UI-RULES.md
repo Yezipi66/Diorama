@@ -94,6 +94,7 @@
 | #10 | 「正在读取…」文字 → 结构骨架条（9 处） | NumberField / ImageReplay / SemanticModel / ReplyRewrite / Context / Session / Portrait / EndpointsSection / SettingsDialog(无人回应) / StartChatDialog |
 | ⚙️ | styleguard 增加「彩色左框」检查 | styleguard.test.ts |
 | #2 | 砍掉两条堆叠说明（每块一句） | EndpointsSection（模型分配、采样参数页脚） |
+| #2/#5 | 第二批：删除确认弹窗（130 字→一句）、删除撤回与常用页四条开关说明、记忆召回技术段（→一句话） | deleteCopy.ts / SettingsDialog.tsx / SessionSection.tsx |
 | #10/#7 | 第二批：剩余 28 处「正在读取 / 加载中」文字 → 结构骨架（共用 `SkeletonList` / `SkeletonBar`） | CardProposalPanel ×2 / ExpressionManagerModal / SessionInstanceDialog / CharExchange / CharacterManager（整页） / HeartbeatLanes / LeftPanel ×2 / LorebookManager ×4 / SceneManager ×2 / SessionListColumn / SessionPicker / SessionView / WorldCreationWizard ×2 / PortraitSection / PromptSection / MemoryPanel / StoryBook ×3 / WorldManager ×2 |
 | #10 | 内容加载的 Loader2 → 骨架（3 处） | SessionPicker / SessionView / WorldCreationWizard（读取态；「创建世界」按钮内的转圈保留） |
 | #1 | 选中行左侧彩条 → 只留底色（3 处） | CharacterManager 角色行 / 用户卡行、LorebookManager `.lb-tree-row` |

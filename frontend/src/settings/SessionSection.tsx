@@ -49,9 +49,6 @@ export function SessionSection({
     <section data-slot="settings-session" className="space-y-3">
       <div>
         <h3 className="text-sm font-medium">{SESSION_SECTION_TITLE}</h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          删除世界时，默认一并清除该世界的记忆。
-        </p>
       </div>
 
       {shown === null ? (
@@ -78,8 +75,8 @@ export function SessionSection({
               <span className="block text-sm">{DELETE_MEMORIES_LABEL}</span>
               <span className="mt-0.5 block text-xs text-muted-foreground">
                 {shown
-                  ? "删除世界将一并清除该世界的发言记录、角色状态、记忆、修订与待写提案。角色卡不受影响。"
-                  : "删除世界仅移除该世界在列表中的条目；发言记录与记忆保留。启用该设置后，删除世界将一并清除记忆。"}
+                  ? "删除世界会一并清除该世界的发言记录、状态与记忆；角色卡不受影响。"
+                  : "删除世界仅从列表移除；发言记录与记忆保留。"}
               </span>
             </span>
           </label>
