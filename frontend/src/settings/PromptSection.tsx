@@ -307,8 +307,7 @@ function PromptEditor({
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
             <span>
               {misspelled.map((name) => `{%${name}%}`).join("、")}{" "}
-              不是此提示词可用的变量，
-              可能拼写有误。它会按原文发送给模型，可能出现在输出中。
+              不是此提示词可用的变量，可能拼写有误；会按原文发送给模型。
             </span>
           </p>
         ) : null}

@@ -221,14 +221,14 @@ const CHAT_FIELDS: NumberField[] = [
   {
     key: "max_tool_calls_per_iteration",
     label: "单次工具调用上限（次）",
-    hint: "模型单次回复可调用的工具数量上限。超出的调用被忽略，结果段会列出已回答的调用。",
+    hint: "模型一次回复可调用的工具数上限，超出的忽略。",
     min: 1,
     testId: "field-max-tool-calls",
   },
   {
     key: "max_tool_iterations",
     label: "工具循环次数（次）",
-    hint: "一次回复里最多连续调用工具的次数；用尽后强制收尾，输出台词。填写 0 时按最小值 2 计算。",
+    hint: "一次回复里连续调用工具的次数上限，用尽后强制收尾输出台词。",
     min: 0,
     testId: "field-max-tool-iterations",
   },
@@ -282,7 +282,7 @@ const DIRECTOR_KIND_FIELDS: NumberField[] = [
   {
     key: "director_api_kind",
     label: "接口类型",
-    hint: "决策模型只答固定题目、给出概率，响应快；端点与密钥沿用导演一路。「连接与模型」的导演一行也能切换。",
+    hint: "只答固定题目、给出概率，响应快；沿用导演一路的端点与密钥。",
     min: 0,
     testId: "field-director-api-kind",
     options: [
@@ -297,7 +297,7 @@ const DECIDER_FIELDS: NumberField[] = [
   {
     key: "director_decide_ratio",
     label: "选人倍数门槛",
-    hint: "第一名的概率达到第二名的该倍数时直接由第一名发言；未达到时，在概率不低于第一名除以该倍数的角色里选发言最少者。最小为 1。",
+    hint: "决定导演多果断地让概率最高的角色接话；越大越果断，最小 1。",
     min: 1,
     decimal: true,
     testId: "field-director-decide-ratio",
@@ -306,7 +306,7 @@ const DECIDER_FIELDS: NumberField[] = [
     key: "director_named_threshold",
     max: 1,
     label: "点名判定门槛",
-    hint: "玩家这句被判定为点名某角色的最低概率（0 到 1）。被点名的角色按点名先后依次先发言。",
+    hint: "玩家这句话算「点名」的最低概率；被点名的角色先发言。",
     min: 0,
     decimal: true,
     testId: "field-director-named-threshold",
@@ -333,7 +333,7 @@ const STATE_FIELDS: NumberField[] = [
   {
     key: "state_max_retries",
     label: "失败重试次数（次）",
-    hint: "状态结算的单次调用失败重试上限；用尽后任务搁置并保留，待下次启动重放。填写 0 表示失败后不重试。",
+    hint: "状态结算失败后的重试次数，用尽后搁置、下次启动重放；填 0 不重试。",
     min: 0,
     testId: "field-state-retries",
   },
@@ -350,14 +350,14 @@ const WRITE_FIELDS: NumberField[] = [
   {
     key: "divergence_threshold",
     label: "立场重写阈值（次）",
-    hint: "同一角色的单一设定字段连续偏离设定基线达到该观测次数后，重写角色立场；未偏离时计数归零。",
+    hint: "同一角色连续多次偏离设定基线后，自动重写其角色立场。",
     min: 1,
     testId: "field-divergence",
   },
   {
     key: "self_write_rounds",
     label: "自动写入间隔（用户回合）",
-    hint: "每个角色各记一份；只在该角色说过话的用户回合计数，连续没有写入记忆的用户回合达到该值后补写一次，写入后归零。默认与上下文窗口一致，与窗口相同时随窗口变化。最小为 1。",
+    hint: "该角色连续开口的用户回合没记笔记达到设定次数，就补记一次；默认随上下文窗口变化。",
     min: 1,
     testId: "field-self-write-rounds",
   },
@@ -374,7 +374,7 @@ const SEMANTIC_FIELDS: NumberField[] = [
   {
     key: "semantic_recall_threshold",
     label: "记忆召回相似度门槛",
-    hint: "只对 bge 模型生效。提高门槛使召回更保守，降低门槛会增加误召回。e5 模型沿用其独立门槛。",
+    hint: "提高更保守，降低误召回更多；只对 bge 模型生效。",
     min: 0.3,
     decimal: true,
     testId: "field-semantic-recall-threshold",
@@ -685,16 +685,14 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   settings={settings}
                   field="director_enabled"
                   title="导演"
-                  description="开启时由导演模型决定下一位发言者；关闭时按名单顺序发言。端点与模型的配置保留。"
+                  description="开启时导演决定下一位发言者；关闭时按名单顺序发言。配置保留。"
                   onSaved={reload}
                 />
               ) : null}
               <div className="space-y-1">
                 <h3 className="text-sm font-medium">决策模型（导演接口）</h3>
                 <p className="text-caption text-muted-foreground">
-                  接入三步：① 在上方「连接」里给导演一路绑定端点与模型（密钥一起保存）；②
-                  在下面「接口类型」里切成「决策模型」；③ 判定门槛在「高级 · 决策模型门槛」里调。
-                  切回「对话模型」即恢复由模型自由判断选人。
+                  先在「连接」给导演一路绑定决策模型端点，再在「接口类型」切换。
                 </p>
               </div>
               <NumberFieldSection
@@ -730,7 +728,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                   settings={settings}
                   field="state_enabled"
                   title="状态结算"
-                  description="开启时由状态模型定期结算角色的健康与位置；关闭时不结算，/heal 与 /move 照常可用。端点与模型的配置保留。"
+                  description="开启时定期结算角色健康与位置；关闭时 /heal、/move 照常可用，配置保留。"
                   onSaved={reload}
                 />
               ) : null}
@@ -830,7 +828,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                       field="retract_on_delete"
                       title="删除时撤回"
                       label="删除发言时撤回发言带来的变化"
-                      effect="删除立即按新设置处理；重说最近一个用户回合从下次开始对话起按新设置处理。"
+                      effect="删除立即生效；重说回合从下次对话起按新设置处理。"
                       description="开启时删除发言会一并撤回所删发言带来的状态变化；撤回启用前的旧发言没有记录。关闭后只删除发言，状态保持现在的样子。"
                       onSaved={reload}
                     />
@@ -840,7 +838,7 @@ export function SettingsDialog({ open, onOpenChange, focusSection }: SettingsDia
                       title="位置撤回"
                       label="位置也一并撤回"
                       disabled={settings.retract_on_delete === false}
-                      effect="删除立即按新设置处理；重说最近一个用户回合从下次开始对话起按新设置处理。"
+                      effect="删除立即生效；重说回合从下次对话起按新设置处理。"
                       description="关闭后位置不撤回，角色停在原地；其余照常撤回。"
                       onSaved={reload}
                     />

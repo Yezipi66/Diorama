@@ -258,7 +258,7 @@ export function RetryPanel({ sessionId, target, speakers = [], onClose, onReplac
           <DialogTitle>编辑「{activeSpeakerName}」的发言</DialogTitle>
           <DialogDescription>
             {isCharacter
-              ? "手改文字会把原文字留作上一版；挑模型候选是重新生成，直接顶替。位置与回合都不变，之后的发言不重新生成。"
+              ? "手改保留原文字为上一版；选候选则直接顶替。位置与之后的发言都不变。"
               : "手改文字，原文字留作上一版。位置与回合都不变，之后的发言不重新生成。"}
           </DialogDescription>
         </DialogHeader>

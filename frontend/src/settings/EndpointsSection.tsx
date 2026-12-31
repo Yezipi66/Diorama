@@ -1474,7 +1474,7 @@ export function EndpointsSection({ settings, onSaved }: EndpointsSectionProps) {
                       </select>
                       <span className="text-caption text-muted-foreground">
                         {directorKind === "decision"
-                          ? "只答固定题目、给出概率，响应快；端点与密钥沿用这一路，OpenRouter 自动换成决策接口地址。"
+                          ? "只答固定题目、给出概率，响应快；沿用这一路的端点与密钥。"
                           : "按提示词判断谁接话。"}
                       </span>
                     </div>

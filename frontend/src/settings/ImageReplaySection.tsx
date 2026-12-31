@@ -82,7 +82,7 @@ export function ImageReplaySection({
       <div>
         <h3 className="font-serif text-sm font-semibold">历史图片</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          发送时带上「保留回合数」以内玩家贴过的图。更早的图不重发，只留在记录里。
+          只重发「保留回合数」以内玩家贴过的图，更早的留档不重发。
         </p>
       </div>
 
@@ -101,7 +101,7 @@ export function ImageReplaySection({
           <option value="character">按角色回合</option>
         </select>
         <p className="text-caption text-muted-foreground">
-          按用户回合：从最近几条玩家发言算起，与角色是否开口无关。按角色回合：从该角色自己最近几次开口算起。
+          「用户回合」数玩家的发言；「角色回合」数该角色自己的发言。
         </p>
       </div>
 

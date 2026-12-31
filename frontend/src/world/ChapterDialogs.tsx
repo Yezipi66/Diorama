@@ -394,7 +394,7 @@ export function WriteMemoryDialog({
           <p className="text-xs text-muted-foreground">
             {mode === "each"
               ? "每个角色只记下自己看到、听到的部分，允许误解。AI 预填，确认后保存。"
-              : "上帝视角：每个角色得到一条完整的记忆，包括不在场时发生的事。AI 预填，确认后保存。统一记忆带有专门标记，可以批量管理。"}
+              : "上帝视角：每个角色各得一条完整记忆（含不在场发生的事）；AI 预填、确认后保存，可批量管理。"}
           </p>
 
           {mode === "unified" ? (

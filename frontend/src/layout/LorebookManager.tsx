@@ -259,7 +259,7 @@ export function LorebookManager({ sessionId, onClose }: LorebookManagerProps) {
     if (locked || !view?.present || !selectedSession || !beginWrite()) return;
     try {
       await armWorldReplay(selectedSession);
-      setNotice("已安排重播设定集，在下一个角色回合生效；生效时使用那一刻已保存的内容与开关状态。");
+      setNotice("已安排重播设定集，下一个角色回合生效；生效时用当时已保存的内容。");
     } catch (e) { setError(`安排重播失败：${failureText(e)}`); }
     finally { endWrite(); }
   };

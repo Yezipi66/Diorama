@@ -1598,7 +1598,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
           >
             <p className="text-sm mb-1" >检测到有未保存的改动</p>
             <p className="text-xs text-muted-foreground mb-[18px]" >
-              {portraitDirty ? "立绘管理里还有没保存的暂存（不保存就等于放弃这次操作）。" : ""}
+              {portraitDirty ? "立绘管理里有未保存的暂存，不保存即放弃。" : ""}
               是否保存后再继续？
             </p>
             <div className="flex gap-2 justify-end" >
@@ -1700,8 +1700,7 @@ export function CharacterManager({ sessionId, onClose, selectedId, onSelect, ini
             {genForm.proposalId ? (
               /* 审阅一张草稿：生成对象由提案决定（角色或导演提的），不在这里选。 */
               <p className="text-micro text-subtle-foreground" >
-                这是一张待批准的提案。下面的四行可以在生成前改；点「生成」才真的花这笔钱，
-                生成后还要在提案里看过再保存。
+                下面的四行可在生成前修改；点「生成」才开始调用模型。
               </p>
             ) : (
             /* 一个选择，不是两张表单：字段、生成链、预览完全共用，差别只有发号与

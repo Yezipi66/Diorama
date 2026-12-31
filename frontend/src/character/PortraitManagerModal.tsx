@@ -531,7 +531,7 @@ export function PortraitManagerModal({
                 onClick={() =>
                   setPending({
                     title: "清除当前立绘",
-                    detail: "原图、立绘、头像三项一并清空，并生成一条版本记录。已归档的世代不受影响。",
+                    detail: "清空原图、立绘、头像并记一条版本；已归档世代不受影响。",
                     action: "清除并保存",
                     run: async () => {
                       const clearing: Staging = { ...base(), cleared: true };
@@ -591,9 +591,7 @@ export function PortraitManagerModal({
                           detail:
                             "整张卡片回到 v" +
                             r.version +
-                            "（不只是立绘），并把这一代当前立绘归档、把 v" +
-                            r.version +
-                            " 的世代从归档恢复回来。回滚是追加一条新版本，历史不会被抹掉。",
+                            "（不只是立绘）；回滚追加一条新版本，历史不删除。",
                           action: "回滚这一版",
                           run: async () => rollbackTo(r.version),
                         })
@@ -666,7 +664,7 @@ export function PortraitManagerModal({
                     onClick={() =>
                       setPending({
                         title: `删除归档 v${a.version}`,
-                        detail: "永久删除该世代的归档目录，操作不可撤销。当前立绘不受影响；回滚到更早版本时，该世代的图片无法恢复。",
+                        detail: "永久删除该世代的归档，不可撤销；当前立绘不受影响。",
                         action: "删除",
                         run: async () => deleteArchive(a.version),
                       })
